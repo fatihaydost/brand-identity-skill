@@ -467,6 +467,7 @@ class TestPartialAndLocked(unittest.TestCase):
         self.assertEqual([(b["id"], b["hex"]) for b in pal["brand"]],
                          [("brand-2", "#f6d84a"), ("brand-3", "#4f8cff"), ("brand-1", "#10161d")])
         self.assertFalse(any(b.get("role") == "extended" for b in pal["brand"]))
+        self.assertEqual(pal["modes"]["light"]["primary"], "#895a06")
 
     def test_ground_leaving_one_colour_invents_no_accent_hue(self):
         # Fernhill C: whinstone ground + one lichen green; the family rule would add a gold the designer never chose
@@ -542,7 +543,7 @@ class TestDarkFirst(unittest.TestCase):
     ground, because a bright primary chosen for the night ground nearly vanishes on white."""
 
     @staticmethod
-    def night_lime(modes=None):
+    def night_lime(modes=None, dark_bg="#0b0f0a"):
         doc = {"schema": cl.SCHEMA_ID, "name": "Night", "brand": [
             {"id": "brand-1", "name": "Night", "hex": "#0b0f0a", "source": "chosen", "locked": True},
             {"id": "brand-2", "name": "Lime", "hex": "#c6ff3d", "source": "chosen", "locked": True}]}
@@ -550,7 +551,7 @@ class TestDarkFirst(unittest.TestCase):
             doc["modes"] = modes
         partial = cl.validate_palette(doc, partial=True)
         with contextlib.redirect_stderr(io.StringIO()):
-            return pb.build_palette(None, partial=partial, dark_bg="#0b0f0a")
+            return pb.build_palette(None, partial=partial, dark_bg=dark_bg)
 
     def test_light_fills_are_readable_when_the_night_ground_is_a_brand_colour(self):
         pal = self.night_lime()
@@ -564,6 +565,10 @@ class TestDarkFirst(unittest.TestCase):
         self.assertIn("#c6ff3d", [b["hex"] for b in pal["brand"]])
         self.assertTrue(any(a.get("mode") == "light" and a.get("role") == "primary"
                             for a in pal["build"]["adjustments"]))
+        self.assertTrue(any(a.get("mode") == "light" and a.get("role") == "primary" and a["reason"].startswith(
+            "dark-first palette:") for a in pal["build"]["adjustments"]))
+        self.assertGreaterEqual(cl.contrast_ratio(self.night_lime({"dark": {"background": "#0b0f0a"}}, dark_bg=None)[
+            "modes"]["light"]["primary"], "#ffffff"), 3.0)      # dark-first found through modes.dark.background
 
     def test_bright_primary_without_a_dark_first_ground_is_unchanged(self):
         self.assertEqual(build("#ffd23f")["modes"]["light"]["primary"], "#ffd23f")
@@ -571,6 +576,41 @@ class TestDarkFirst(unittest.TestCase):
     def test_given_light_primary_is_kept_in_a_dark_first_palette(self):
         pal_given = self.night_lime({"light": {"primary": "#c6ff3d"}})
         self.assertEqual(pal_given["modes"]["light"]["primary"], "#c6ff3d")
+
+
+class TestAccentDistance(unittest.TestCase):
+    """The accent role stays at least CIEDE2000 ACCENT_MIN_DE from the primary role in both modes (it could
+    collapse onto the primary, e.g. a mono palette in dark mode)."""
+
+    def assert_apart(self, pal):
+        for m in ("light", "dark"):
+            r = pal["modes"][m]
+            self.assertGreaterEqual(cl.delta_e2000(r["primary"], r["accent"]), pb.ACCENT_MIN_DE, m)
+            self.assertIn(r["accent"], scale_hexes(pal, "accent"))
+            self.assertGreaterEqual(cl.contrast_ratio(r["onAccent"], r["accent"]), 4.5)
+
+    def test_mono_accent_role_keeps_distance_in_dark_mode(self):
+        self.assert_apart(build("#968efa", strategy="mono"))
+
+    def test_analogous_accent_role_keeps_distance(self):
+        self.assert_apart(build("#011828", strategy="analogous"))
+
+    def test_accent_distance_holds_across_hues(self):
+        for st in ("family", "analogous", "complement", "mono"):
+            for L in (0.35, 0.55, 0.75):
+                for h in range(0, 360, 45):
+                    seed = cl.oklch_to_hex(L, cl.max_chroma(L, h) * 0.9, h)
+                    if not pb.achromatic_extreme(seed):
+                        with self.subTest(st=st, seed=seed):
+                            self.assert_apart(build(seed, strategy=st))
+
+    def test_given_accent_role_is_kept(self):
+        partial = cl.validate_palette({"schema": cl.SCHEMA_ID, "name": "Given", "brand": [
+            {"id": "brand-1", "hex": "#968efa", "source": "chosen", "locked": True}],
+            "modes": {"dark": {"accent": "#958cfb"}}}, partial=True)
+        with contextlib.redirect_stderr(io.StringIO()):
+            pal = pb.build_palette(None, partial=partial, strategy="mono")
+        self.assertEqual(pal["modes"]["dark"]["accent"], "#958cfb")      # given roles are never moved
 
 
 class TestCLI(unittest.TestCase):

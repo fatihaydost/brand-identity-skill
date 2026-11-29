@@ -67,6 +67,7 @@ SEMANTIC = {
 }
 SEMANTIC_ORDER = ("success", "warning", "danger", "info")   # order in the output
 SEMANTIC_MIN_DE = 10.0         # CIEDE2000 floor between a semantic role and brand roles (heuristic, uncalibrated)
+ACCENT_MIN_DE = 10.0           # CIEDE2000 floor between the accent role and the primary role (each mode)
 
 TEXT_AA = 4.5
 UI_AA = 3.0
@@ -532,6 +533,27 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
                 steps[role] = k
                 r[role] = fill
                 put(on_role, lambda on=on: on)
+        if not route_fill and "accent" not in g and \
+                cl.delta_e2000(r["accent"], r["primary"]) < ACCENT_MIN_DE:
+            # the accent fill was chosen alone and can collapse onto the primary (a mono or analogous palette,
+            # mostly in dark mode): pick it again, also keeping CIEDE2000 ACCENT_MIN_DE from the primary role
+            def extra_ok2(c, extra_ok=extra_ok, primary=r["primary"]):
+                return (extra_ok is None or extra_ok(c)) and cl.delta_e2000(c, primary) >= ACCENT_MIN_DE
+
+            def label_ok(c):
+                return cl.contrast_ratio(cl.best_text_on(c, on_cands), c) >= TEXT_AA and extra_ok2(c)
+            if pick_step(scales["accent"]["steps"], accent_anchor, label_ok, order) is not None:
+                k, fill, on = rb.fill_pair(mode, "accent", "accent", accent_anchor, on_cands, order, extra_ok2,
+                                           f"within CIEDE2000 {ACCENT_MIN_DE:g} of the primary role",
+                                           prefer_white_label=(mode == "light"))
+                steps["accent"] = k
+                r["accent"] = fill
+                if "onAccent" not in g:
+                    r["onAccent"] = on
+            else:
+                reason = f"no accent step is CIEDE2000 >= {ACCENT_MIN_DE:g} from the primary; kept {steps['accent']}"
+                log(f"warning: {mode}.accent: {reason}")
+                adjustments.append({"mode": mode, "role": "accent", "reason": reason})
         text_scale = "accent" if route_to_accent else "primary"
         tk = steps["accent"] if route_to_accent else steps["primary"]
         # (a near-black fill kept in light mode still sends link/focus to the accent: a near-black link is body text)
