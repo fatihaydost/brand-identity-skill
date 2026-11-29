@@ -12,10 +12,10 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
-EXAMPLE = os.path.join(ROOT, "skills", "brand-identity", "templates", "sets.example.json")
-FONTS = os.path.join(ROOT, "tests", "fixtures", "fonts")
 sys.path.insert(0, SCRIPTS)
+sys.path.append(os.path.join(ROOT, "tools"))
 
+import bench_build  # noqa: E402
 import render_png  # noqa: E402
 import pipeline  # noqa: E402
 
@@ -24,20 +24,7 @@ HAS_BROWSER = bool(render_png.find_browser())
 
 def offline_sets(n=2):
     """sets.example.json with every face pointed at a fixture file (no downloads)."""
-    with open(EXAMPLE, encoding="utf-8") as fh:
-        draft = json.load(fh)
-    draft["sets"] = draft["sets"][:n]
-    files = {"Outfit": os.path.join(FONTS, "Outfit[wght].ttf"), "Arvo": os.path.join(FONTS, "Arvo-Regular.ttf")}
-    for s in draft["sets"]:
-        for role in ("display", "text"):
-            face = s["identity"]["type"][role]
-            face["file"] = files.get(face["family"], files["Outfit"])
-            face["source"] = "user"
-            face["license"] = "OFL-1.1"
-            if face["family"] == "Arvo":
-                face["location"] = {}
-                face["weights"] = [400]
-    return draft
+    return bench_build.offline_draft(n)
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")

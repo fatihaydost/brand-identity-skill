@@ -297,6 +297,7 @@ def _render_page(html_path, png_path, width, height, scale):
         raise RuntimeError(f"no page rendered from {html_path}")
     shutil.move(r["pages"][0], png_path)
     shutil.rmtree(tmp, ignore_errors=True)
+    identity_card.note_render(png_path)
     r["png"] = png_path
     return r
 

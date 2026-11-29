@@ -468,6 +468,7 @@ def run_build(work, sets=None, site=True):
         last = (buf.getvalue().strip().splitlines() or [""])[-1][:120]
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
         board = identity_board.render(work)
+    board["skipped"] = []  # nothing is skipped yet
     return states, board, site_line
 
 
@@ -508,10 +509,14 @@ def cli_build(args):
     if not os.path.isfile(os.path.join(work, "sets.json")):
         print(f"error: {work}/sets.json not found (run brand.py init)", file=sys.stderr)
         return 2
+    import identity_card
+    n0 = len(identity_card.RENDERS)
     states, board, site_line = run_build(work, sets)
     if getattr(args, "json", False):
-        print(json.dumps({sid: {"findings": st.get("final"), "defaults": st["hits"]} for sid, st in states.items()},
-                         indent=1, default=str))
+        out = {sid: {"findings": st.get("final"), "defaults": st["hits"]} for sid, st in states.items()}
+        out["rendered"] = [os.path.relpath(p, work).replace(os.sep, "/") for p in identity_card.RENDERS[n0:]]
+        out["skipped"] = board.get("skipped") or []
+        print(json.dumps(out, indent=1, default=str))
         return 0
     text, failed = _summary(states, board, site_line, getattr(args, "full", False))
     print(text)

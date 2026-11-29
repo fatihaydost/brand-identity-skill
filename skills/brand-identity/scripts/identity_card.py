@@ -480,6 +480,14 @@ def card_findings(result, faces, ident, tr=None):
     return out
 
 
+RENDERS = []  # absolute path of every card/board/review PNG drawn in this process, in order, repeats included
+
+
+def note_render(path):
+    """Log one drawn PNG in RENDERS (list.append is thread-safe)."""
+    RENDERS.append(path)
+
+
 def render(set_dir, probe=True, out=None, scale=2.0, date_str=None):
     """Write <set>/card.html and card.png. Returns {html, png, findings, passed, probe, fonts}."""
     info = pl.load_set(set_dir)
@@ -494,10 +502,12 @@ def render(set_dir, probe=True, out=None, scale=2.0, date_str=None):
 
     write(None)
     result = render_png.render(html_path, png, W, H, probe=probe, scale=scale)
+    note_render(png)
     findings = card_findings(result, faces, info["identity"], tr) if probe else tr.findings("card")
     if any(f["severity"] == "gate" for f in findings):  # second pass so the card shows its own failure
         write(findings)
         result = render_png.render(html_path, png, W, H, probe=probe, scale=scale)
+        note_render(png)
     gates = [f for f in findings if f["severity"] == "gate"]
     if probe:  # remembered for the board when the card is not re-rendered
         cache = os.path.join(info["work"], ".cache", "cards")
