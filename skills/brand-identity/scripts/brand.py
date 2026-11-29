@@ -293,6 +293,9 @@ def build_parser():
     p.add_argument("targets", nargs="+", help="extract URL WORK | competitors WORK URL... | apply URL WORK")
     p.add_argument("--sets")
     p.add_argument("--full", action="store_true")
+    p.add_argument("--ignore-cert-errors", action="store_true", dest="ignore_cert_errors",
+                   help="accept an untrusted TLS certificate in the browser (your own local site with a "
+                        "self-signed certificate only; logo downloads are still verified)")
     p.set_defaults(func=_delegate("site_preview", "cli_site", "brand.py site"))
 
     p = sub.add_parser("fonts", help="search the font catalogue or audit a family")

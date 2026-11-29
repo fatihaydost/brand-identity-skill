@@ -253,6 +253,11 @@ class EngineUnits(unittest.TestCase):
         self.assertEqual(a["out"], "o")
         self.assertEqual(M.parse_args(["x", "--palettes=a.json,b.json"])["palette"], ["a.json", "b.json"])
 
+    def test_ignore_cert_errors_takes_no_value(self):
+        a = M.parse_args(["extract", "--ignore-cert-errors", "https://x.test", "--out", "o"])
+        self.assertEqual(a["_"], ["extract", "https://x.test"])
+        self.assertIs(a["ignore-cert-errors"], True)
+
     def test_confidence_stays_in_range_and_fallbacks_are_capped(self):
         c = lambda **k: self.eng.call("confidence", k)  # noqa: E731
         self.assertLessEqual(c(dominance=1, n=100), 0.97)
@@ -879,6 +884,74 @@ class Integration(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(self.tmp, "logo.svg")))
         finally:
             srv.close()
+            tls.close()
+
+    @staticmethod
+    def _tls_site():
+        """The Evil Co page and its logo (/logo.svg), both served over HTTPS with an untrusted certificate."""
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+        html = ('<!doctype html><title>Evil Co</title><style>body{font-family:Arial;margin:0}header{display:flex;gap:20px;'
+                'padding:16px 40px;align-items:center}</style>\n<header><a href="/" class="logo"><img src="/logo.svg" '
+                'alt="Evil Co" width="120" height="32"></a><nav><a href="#a">About</a> <a href="#b">Shop</a></nav></header>\n'
+                '<h1 style="margin:40px">Evil Co sells things</h1><p style="margin:0 40px">'
+                f'{"Plenty of words on the page so it is not empty. " * 6}</p>').encode()
+
+        class T(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path.startswith("/logo.svg"):
+                    _send(self, 200, svg, {"content-type": "image/svg+xml"})
+                else:
+                    _send(self, 200, html)
+
+        return _TlsServer(T)
+
+    @needs_openssl
+    def test_untrusted_certificate_stops_extract_with_exit_6(self):
+        tls = self._tls_site()
+        try:
+            r = run_tool("extract", tls.base + "/", "--out", self.tmp, "--no-dark")
+            self.assertEqual(r.returncode, 6, r.stderr)
+            self.assertIn("ERR_CERT", r.stderr)
+            self.assertIn("--ignore-cert-errors", r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "extract.json")))
+        finally:
+            tls.close()
+
+    @needs_openssl
+    def test_ignore_cert_errors_loads_the_page_and_says_so(self):
+        tls = self._tls_site()
+        try:
+            r = run_tool("extract", tls.base + "/", "--out", self.tmp, "--no-dark", "--ignore-cert-errors")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("warning: --ignore-cert-errors: the headless browser accepts any TLS certificate in this run",
+                          r.stderr)
+            ex = read_json(os.path.join(self.tmp, "extract.json"))
+            self.assertTrue(ex["logo"]["sourceSkipped"].startswith("skipped: TLS certificate not verified ("), ex["logo"])
+        finally:
+            tls.close()
+
+    @needs_openssl
+    def test_competitors_workers_honour_ignore_cert_errors(self):
+        tls = self._tls_site()
+        try:
+            r = run_tool("competitors", tls.base + "/a", tls.base + "/b", "--out", self.tmp, "--concurrency", "2",
+                         "--ignore-cert-errors")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            d = read_json(os.path.join(self.tmp, "competitors.json"))
+            self.assertEqual(len(d["sites"]), 2, d)
+            self.assertEqual(d["errors"], [])
+            # without the flag an untrusted certificate is an error, never a silent retry over plain http
+            r = run_tool("competitors", tls.base + "/a", "--out", self.tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            d = read_json(os.path.join(self.tmp, "competitors.json"))
+            self.assertEqual(d["sites"], [])
+            self.assertEqual([e["url"] for e in d["errors"]], [tls.base + "/a"])
+            self.assertIn("ERR_CERT", d["errors"][0]["error"])
+            self.assertIn("--ignore-cert-errors", d["errors"][0]["error"])
+        finally:
             tls.close()
 
 

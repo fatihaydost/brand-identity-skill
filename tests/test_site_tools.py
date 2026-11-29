@@ -2,6 +2,9 @@
 
 Browser-dependent tests are skipped when no Chromium-based browser is found.
 """
+import contextlib
+import http.server
+import io
 import json
 import os
 import re
@@ -54,11 +57,13 @@ def make_set(work, sid="A", logo="new", type_="new", logo_type="symbol+wordmark"
     return d
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import colorlib as cl  # noqa: E402
 import palette_audit as pa  # noqa: E402
 import palette_board as pb  # noqa: E402
 import render_png as rp  # noqa: E402
 import site_preview as sp  # noqa: E402
+from tls_server import _TlsServer, needs_openssl  # noqa: E402
 
 BROWSER = rp.find_browser()
 
@@ -340,6 +345,41 @@ class TestSiteToolChecks(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 sp.run_site(["extract", "https://x.test/", "--out", tmp], expect=[os.path.join(tmp, "extract.json")])
             self.assertEqual(cm.exception.code, 1)
+        finally:
+            sp.SITE_TOOL = saved
+            shutil.rmtree(tmp)
+
+    def _stub(self, tmp, code):
+        stub = os.path.join(tmp, "stub.py")
+        with open(stub, "w") as fh:
+            fh.write(code)
+        sp.SITE_TOOL = stub
+
+    def test_run_site_passes_ignore_cert_errors_last(self):
+        tmp = tempfile.mkdtemp()
+        saved = sp.SITE_TOOL
+        try:
+            argv_file = os.path.join(tmp, "argv.json")
+            self._stub(tmp, f"import json, sys\njson.dump(sys.argv[1:], open({argv_file!r}, 'w'))\nprint('{{}}')\n")
+            sp.run_site(["extract", "https://x.test/", "--out", tmp], ignore_cert_errors=True)
+            self.assertEqual(read(argv_file, True)[-1], "--ignore-cert-errors")
+            sp.run_site(["extract", "https://x.test/", "--out", tmp], ignore_cert_errors=False)
+            self.assertNotIn("--ignore-cert-errors", read(argv_file, True))
+        finally:
+            sp.SITE_TOOL = saved
+            shutil.rmtree(tmp)
+
+    def test_exit_6_is_a_certificate_error_with_the_flag_hint(self):
+        tmp = tempfile.mkdtemp()
+        saved = sp.SITE_TOOL
+        try:
+            self._stub(tmp, "import sys\nsys.exit(6)\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                sp.run_site(["extract", "https://x.test/", "--out", tmp])
+            self.assertEqual(cm.exception.code, 6)
+            self.assertIn("--ignore-cert-errors", err.getvalue())
+            self.assertIn("TLS certificate is not trusted", err.getvalue())
         finally:
             sp.SITE_TOOL = saved
             shutil.rmtree(tmp)
@@ -674,6 +714,36 @@ class TestSiteCommand(unittest.TestCase):
         for k in ("desktop", "mobile", "full", "header"):
             self.assertTrue(os.path.isfile(os.path.join(self.work, st["shots"][k])), k)
         self.assertTrue(os.path.isfile(os.path.join(self.work, man["current"]["header"])))
+
+    @needs_openssl
+    def test_brand_site_extract_forwards_ignore_cert_errors(self):
+        html = ('<!doctype html><title>Evil Co</title><header><a href="/" class="logo"><img src="/logo.svg" alt="Evil Co" '
+                'width="120" height="32"></a></header><h1>Evil Co sells things</h1><p>'
+                f'{"Plenty of words on the page so it is not empty. " * 6}</p>').encode()
+
+        class T(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                body, typ = (LOCKUP.encode(), "image/svg+xml") if self.path.startswith("/logo.svg") else (html, "text/html")
+                self.send_response(200)
+                self.send_header("content-type", typ)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        tls = _TlsServer(T)
+        try:
+            r = self.brand("site", "extract", tls.base + "/", self.work, "--ignore-cert-errors")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(self.work, "site", "extract.json")))
+            os.remove(os.path.join(self.work, "site", "extract.json"))
+            r = self.brand("site", "extract", tls.base + "/", self.work)
+            self.assertEqual(r.returncode, 6, r.stderr)
+            self.assertIn(sp.CERT_HINT, r.stderr)
+        finally:
+            tls.close()
 
 
 if __name__ == "__main__":

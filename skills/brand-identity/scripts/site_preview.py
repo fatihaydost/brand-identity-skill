@@ -24,7 +24,8 @@ direction on one board. --board writes board.html, board.png and audit.md (the t
 Output (both cases): OUT/preview.json (manifest the board reads), OUT/current/ (the site as it is, or --current
 palette), OUT/<palette-slug>/ per palette with desktop (1440x900) and mobile (390x844 @2x) PNGs. Live site:
 desktop.png, mobile.png, full.png. Mocks: <template>-desktop.png, <template>-mobile.png. Dark adds a "-dark" suffix. Exit codes: 0 ok, 1 failure, 2 bad input, 3 browser or site tool missing,
-5 the site blocks automated browsers (OUT/blocked.json).
+5 the site blocks automated browsers (OUT/blocked.json), 6 the site's TLS certificate is not trusted
+(--ignore-cert-errors for your own local site).
 """
 import argparse
 import json
@@ -59,6 +60,8 @@ ROLE_KEYS = getattr(colorlib, "ROLE_KEYS", (
 VIEWS = {"desktop": dict(width=1440, height=900, scale=1.0, mobile=False),
          "mobile": dict(width=390, height=844, scale=2.0, mobile=True)}
 MOCK_FALLBACK = "python3 scripts/brand.py site apply mock WORK   (mock pages instead of the live site)"
+CERT_HINT = ("the site's TLS certificate is not trusted; for your own local site with a self-signed certificate, "
+             "run brand.py site again with --ignore-cert-errors")
 
 
 def log(msg):
@@ -95,15 +98,20 @@ def site_problems():
     return probs
 
 
-def run_site(args, timeout=1800, expect=()):
+def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
     """Run site_palette.py; diagnostics stream to our stderr, the JSON summary is returned. Files in `expect`
-    must exist afterwards: a tool that exits 0 without doing anything is an error, not a success."""
+    must exist afterwards: a tool that exits 0 without doing anything is an error, not a success.
+    ignore_cert_errors: pass --ignore-cert-errors (the browser accepts an untrusted certificate; the user's own site)."""
+    if ignore_cert_errors:
+        args = [*args, "--ignore-cert-errors"]
     proc = subprocess.run([sys.executable, SITE_TOOL, *args], stdout=subprocess.PIPE, stderr=None,
                           stdin=subprocess.DEVNULL, timeout=timeout)
     out = proc.stdout.decode("utf-8", errors="replace").strip()
     if proc.returncode == 5:
         fail("the site blocks automated browsers (bot wall / captcha; see blocked.json). Ask the user for screenshots "
              f"or their colours, or preview on mock pages: {MOCK_FALLBACK}", 5)
+    if proc.returncode == 6:
+        fail(CERT_HINT, 6)
     if proc.returncode != 0:
         fail(f"site_palette.py {args[0]} failed (exit {proc.returncode}). If the site cannot be read headless, "
              f"fall back to mocks: {MOCK_FALLBACK}", 3 if proc.returncode in (3, 4) else 1)
@@ -365,7 +373,7 @@ def site_preview(a):
         if a.roles and not os.path.isfile(a.roles):
             fail(f"roles file not found: {a.roles}", 2)
         ext = os.path.join(a.out, "extract.json")
-        run_site(["extract", a.url, "--out", a.out, "--json"], expect=[ext])
+        run_site(["extract", a.url, "--out", a.out, "--json"], expect=[ext], ignore_cert_errors=a.ignore_cert_errors)
         if not a.extract_only and not read_json(ext).get("rolesConfirmed"):
             log("warning: roles were extracted just now and are NOT confirmed; previews use the proposal as-is")
     directions = {}
@@ -377,7 +385,7 @@ def site_preview(a):
                 args += ["--palette", p]
             if a.recolor_logo:
                 args.append("--recolor-logo")
-            summary = run_site(args)
+            summary = run_site(args, ignore_cert_errors=a.ignore_cert_errors)
             items = summary.get("palettes") or []
             if len(items) != len(a.palettes):
                 fail(f"site_palette.py apply returned {len(items)} of {len(a.palettes)} palettes (no JSON summary on "
@@ -673,7 +681,8 @@ def _site_extract(args, work, url):
     out = os.path.join(work, "site")
     os.makedirs(out, exist_ok=True)
     require_site()
-    run_site(["extract", url, "--out", out, "--json"], expect=[os.path.join(out, "extract.json")])
+    run_site(["extract", url, "--out", out, "--json"], expect=[os.path.join(out, "extract.json")],
+             ignore_cert_errors=getattr(args, "ignore_cert_errors", False))
     ex = read_json(os.path.join(out, "extract.json"))
     roles, det = ex.get("roles") or {}, ex.get("roleDetails") or {}
     lines = [f"extract {ex.get('url') or url} -> {os.path.join(out, 'extract.json')} (roles are a proposal; "
@@ -709,7 +718,8 @@ def _site_competitors(args, work, urls):
     for u in urls:
         if not re.match(r"^(https?|file)://", u):
             fail(f"not an http(s) or file URL: {u}", 2)
-    run_site(["competitors", *urls, "--out", out, "--json"], expect=[os.path.join(out, "competitors.json")])
+    run_site(["competitors", *urls, "--out", out, "--json"], expect=[os.path.join(out, "competitors.json")],
+             ignore_cert_errors=getattr(args, "ignore_cert_errors", False))
     d = read_json(os.path.join(out, "competitors.json"))
     print(_cap(competitor_lines(d, out), args.full))
     return 0
@@ -749,7 +759,7 @@ def _apply_live(args, work, url, dirs):
         cmd += ["--roles", ext]
     for d in dirs:
         cmd += ["--identity", os.path.join(d, "identity.json")]
-    summary = run_site(cmd)
+    summary = run_site(cmd, ignore_cert_errors=getattr(args, "ignore_cert_errors", False))
     items = summary.get("sets") or []
     if len(items) != len(dirs):
         fail(f"site_palette.py apply returned {len(items)} of {len(dirs)} sets; see stderr")
@@ -976,6 +986,9 @@ def main(argv=None):
     ap.add_argument("--extract-only", action="store_true", help="[site] only read the site and print the role proposal")
     ap.add_argument("--re-extract", action="store_true", help="[site] read the site again even if extract.json exists")
     ap.add_argument("--recolor-logo", action="store_true", help="[site] also recolour an inline-SVG logo")
+    ap.add_argument("--ignore-cert-errors", action="store_true",
+                    help="[site] accept an untrusted TLS certificate in the browser (your own local site with a "
+                    "self-signed certificate only; logo downloads are still verified)")
     ap.add_argument("--current", help="[mock] existing palette.json shown as the 'current' column")
     ap.add_argument("--brand-name", default="Your Brand", help="[mock] brand name in the templates")
     ap.add_argument("--tagline", default="A short line about what you do.", help="[mock] tagline")
