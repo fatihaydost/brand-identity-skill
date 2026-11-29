@@ -537,6 +537,42 @@ class TestPartialAndLocked(unittest.TestCase):
         self.assertTrue(pal2["brand"][1]["locked"])
 
 
+class TestDarkFirst(unittest.TestCase):
+    """A dark-first palette (its night ground is a brand colour): light-mode fills must hold 3:1 on the light
+    ground, because a bright primary chosen for the night ground nearly vanishes on white."""
+
+    @staticmethod
+    def night_lime(modes=None):
+        doc = {"schema": cl.SCHEMA_ID, "name": "Night", "brand": [
+            {"id": "brand-1", "name": "Night", "hex": "#0b0f0a", "source": "chosen", "locked": True},
+            {"id": "brand-2", "name": "Lime", "hex": "#c6ff3d", "source": "chosen", "locked": True}]}
+        if modes:
+            doc["modes"] = modes
+        partial = cl.validate_palette(doc, partial=True)
+        with contextlib.redirect_stderr(io.StringIO()):
+            return pb.build_palette(None, partial=partial, dark_bg="#0b0f0a")
+
+    def test_light_fills_are_readable_when_the_night_ground_is_a_brand_colour(self):
+        pal = self.night_lime()
+        lt, dk = pal["modes"]["light"], pal["modes"]["dark"]
+        for role in ("primary", "accent"):
+            for ground in (lt["background"], lt["surface"]):
+                self.assertGreaterEqual(cl.contrast_ratio(lt[role], ground), 3.0, role)
+            self.assertGreaterEqual(cl.contrast_ratio(lt["on" + role.title()], lt[role]), 4.5)
+        self.assertIn(lt["primary"], scale_hexes(pal, "primary"))
+        self.assertEqual(dk["primary"], "#c6ff3d")
+        self.assertIn("#c6ff3d", [b["hex"] for b in pal["brand"]])
+        self.assertTrue(any(a.get("mode") == "light" and a.get("role") == "primary"
+                            for a in pal["build"]["adjustments"]))
+
+    def test_bright_primary_without_a_dark_first_ground_is_unchanged(self):
+        self.assertEqual(build("#ffd23f")["modes"]["light"]["primary"], "#ffd23f")
+
+    def test_given_light_primary_is_kept_in_a_dark_first_palette(self):
+        pal_given = self.night_lime({"light": {"primary": "#c6ff3d"}})
+        self.assertEqual(pal_given["modes"]["light"]["primary"], "#c6ff3d")
+
+
 class TestCLI(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, os.path.join(SCRIPTS, "palette_build.py"), *args],

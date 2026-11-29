@@ -450,14 +450,18 @@ def achromatic_extreme(hex_):
     return C < ACHROMATIC_C and (L <= lo or L >= hi)
 
 
-def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, grounds=None, seed=None):
+def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, grounds=None, seed=None,
+                dark_first=False):
     """Neutral and brand roles for both modes (semantic roles are added by semantic_roles).
     `given` = {mode: {role: hex}} from a partial palette: those values are kept and the other roles are derived
     against them (e.g. a given background changes which text step passes).
     `grounds` = {"light": hex, "dark": hex} page backgrounds (--light-bg / --dark-bg).
     A near-black/near-white grey primary (C < 0.03 at the lightness extremes) cannot carry links and focus (they
     would read as body text or vanish): those use the accent. The button fill moves to the accent too, except a
-    near-black primary in light mode, which keeps its charcoal button with a white label. All moves are logged."""
+    near-black primary in light mode, which keeps its charcoal button with a white label. All moves are logged.
+    `dark_first` = the dark ground is one of the core brand colours: the brand colours were chosen for the night
+    ground, so in light mode the primary and accent fills also need UI_AA on the light background and surface
+    (a darker step of the same scale); the brand hex and the dark-mode roles are unchanged."""
     rb = RoleBuilder(scales, adjustments)
     N = scales["neutral"]["steps"]
     route_to_accent = seed is not None and achromatic_extreme(seed)
@@ -483,7 +487,13 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
             on_cands, order, text_order = (N["950"], "#ffffff"), "only-lighter", "lighter"
         for role, v in defaults.items():
             put(role, lambda v=v: v)
-        if mode == "light":
+        if mode == "light" and dark_first:
+            light_bgs = (r["background"], r["surface"])
+
+            def extra_ok(c, light_bgs=light_bgs):
+                return _min_contrast(c, light_bgs) >= UI_AA
+            extra_why = f"is below {UI_AA:g}:1 on the light background (darkened derivative)"
+        elif mode == "light":
             extra_ok, extra_why = None, ""
         else:
             dark_bgs = (r["background"], r["surface"])
@@ -512,8 +522,13 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
                                               f"(OKLCH C < {ACHROMATIC_C}); it stays the identity colour, but in "
                                               f"{mode} mode buttons use the accent"})
             else:
+                n_adj = len(adjustments)
                 k, fill, on = rb.fill_pair(mode, role, scale, anchor, on_cands, order, extra_ok, extra_why,
                                            prefer_white_label=(mode == "light"))
+                if mode == "light" and dark_first and len(adjustments) > n_adj \
+                        and not extra_ok(scales[scale]["steps"][anchor]):
+                    # the 3:1 rule moved this fill (a later white-label step may follow it): name that cause
+                    adjustments[-1]["reason"] = f"dark-first palette: step {anchor} {extra_why}"
                 steps[role] = k
                 r[role] = fill
                 put(on_role, lambda on=on: on)
@@ -813,7 +828,11 @@ def build_palette(seed, accent=None, strategy=None, neutral_tint=None, neutral_c
     for m, v in (("light", light_bg), ("dark", dark_bg)):
         if v is not None:
             given_modes[m].pop("background", None)   # an explicit flag beats a background from --from
-    modes = brand_roles(scales, primary["anchor"], accent_sc["anchor"], adjustments, given_modes, grounds, seed)
+    # dark-first: the night ground is itself a core brand colour, so the brand colours were picked for it
+    dark_ground = _ground_colour(dark_bg) or _ground_colour(given_bgs[1])
+    dark_first = dark_ground is not None and dark_ground in {cl.normalize_hex(b["hex"]) for b in core}
+    modes = brand_roles(scales, primary["anchor"], accent_sc["anchor"], adjustments, given_modes, grounds, seed,
+                        dark_first=dark_first)
     sem, notes = semantic_roles(modes, [b["hex"] for b in brand if b.get("role") != "extended"], hue_drift)
     for k, v in sem.items():
         scales[k] = keep_or_build(k, lambda v=v: v)
