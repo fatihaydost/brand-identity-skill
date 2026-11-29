@@ -29,8 +29,10 @@ LOCKUP_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 48"><cir
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdplib  # noqa: E402
 import site_palette as M  # noqa: E402
+from tls_server import _TlsServer, needs_openssl  # noqa: E402
 
 BROWSER = (cdplib.browser_candidates() or [None])[0]
 needs_browser = unittest.skipUnless(BROWSER, "no Chromium-based browser found")
@@ -839,6 +841,45 @@ class Integration(unittest.TestCase):
         finally:
             srv.close()
             shutil.rmtree(secret_dir, ignore_errors=True)
+
+    @needs_openssl
+    def test_logo_over_untrusted_tls_is_skipped_and_extract_continues(self):
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+
+        class T(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                _send(self, 200, svg, {"content-type": "image/svg+xml"})
+
+        tls = _TlsServer(T)
+        html = (f'<!doctype html><title>Evil Co</title><style>body{{font-family:Arial;margin:0}}header{{display:flex;gap:20px;'
+                f'padding:16px 40px;align-items:center}}</style>\n<header><a href="/" class="logo"><img src="{tls.base}/logo.svg" '
+                f'alt="Evil Co" width="120" height="32"></a><nav><a href="#a">About</a> <a href="#b">Shop</a></nav></header>\n'
+                f'<h1 style="margin:40px">Evil Co sells things</h1><p style="margin:0 40px">'
+                f'{"Plenty of words on the page so it is not empty. " * 6}</p>').encode()
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                _send(self, 200, html)
+
+        srv = _Server(H)
+        try:
+            r = run_tool("extract", srv.base + "/", "--out", self.tmp, "--no-dark")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ex = read_json(os.path.join(self.tmp, "extract.json"))
+            self.assertEqual(ex["logo"]["kind"], "img")
+            self.assertNotIn("source", ex["logo"])
+            self.assertTrue(ex["logo"]["sourceSkipped"].startswith("skipped: TLS certificate not verified ("), ex["logo"])
+            self.assertRegex(r.stderr, r"logo source skipped: TLS certificate not verified")
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "logo.svg")))
+        finally:
+            srv.close()
+            tls.close()
 
 
 if __name__ == "__main__":

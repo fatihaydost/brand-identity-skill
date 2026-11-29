@@ -381,12 +381,8 @@ def _lenient_b64(text):
 
 
 def _download(url, user_agent):
-    """context.request.get(url, {timeout: 20 s, maxRedirects: 5}) with ignoreHTTPSErrors: (status, final url,
-    headers, body)."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-
+    """context.request.get(url, {timeout: 20 s, maxRedirects: 5}), TLS verified: (status, final url, headers,
+    body)."""
     class Redirects(urllib.request.HTTPRedirectHandler):
         max_redirections = 5
 
@@ -395,7 +391,7 @@ def _download(url, user_agent):
                 return None
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), Redirects())
+    opener = urllib.request.build_opener(Redirects())
     req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*",
                                                "Accept-Encoding": "gzip, deflate"})
     try:
@@ -492,6 +488,14 @@ def save_logo_source(S, page, raw, out):
             with open(os.path.join(out, name), "wb") as fh:
                 fh.write(buf)
         lg["source"] = name
+    except urllib.error.URLError as e:
+        if not isinstance(e.reason, ssl.SSLError):
+            log(f"logo source not saved: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+            return
+        reason = (getattr(e.reason, "verify_message", None) or str(e.reason)).splitlines()[0][:120]
+        lg["sourceSkipped"] = f"skipped: TLS certificate not verified ({reason})"
+        log(f"logo source skipped: TLS certificate not verified ({reason})")
+        return
     except Exception as e:  # noqa: BLE001
         log(f"logo source not saved: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
 
