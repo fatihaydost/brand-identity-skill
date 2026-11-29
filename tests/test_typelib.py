@@ -20,6 +20,23 @@ from fontTools.ttLib import TTFont  # noqa: E402
 NETWORK = os.environ.get("BI_NETWORK_TESTS") == "1"
 
 
+def no_wght_font(dest_dir):
+    """Outfit with its wght axis renamed to XROT: a variable font that has no wght axis (like Tilt Neon)."""
+    font = TTFont(OUTFIT)
+    for axis in font["fvar"].axes:
+        if axis.axisTag == "wght":
+            axis.axisTag = "XROT"
+    for inst in font["fvar"].instances:
+        if "wght" in inst.coordinates:
+            inst.coordinates["XROT"] = inst.coordinates.pop("wght")
+    for table in ("STAT", "avar", "HVAR", "MVAR"):
+        if table in font:
+            del font[table]
+    out = os.path.join(dest_dir, "NoWght[XROT].ttf")
+    font.save(out)
+    return out
+
+
 class TempCache(unittest.TestCase):
     """Every test gets its own XDG cache so nothing touches ~/.cache."""
 
@@ -206,6 +223,16 @@ class TestResolveFont(TempCache):
             tl.resolve_font("Outfit", {"wght": 1000}, file=OUTFIT)
         with self.assertRaisesRegex(tl.FontError, "not found"):
             tl.resolve_font("X", file=os.path.join(self.tmp, "missing.ttf"))
+
+    def test_weight_on_a_font_without_wght_is_ignored(self):
+        vf = no_wght_font(self.tmp)
+        p = tl.resolve_font("NoWght", {"wght": 400}, file=vf)
+        self.assertNotIn("fvar", TTFont(str(p)))
+        self.assertEqual(p, tl.resolve_font("NoWght", {}, file=vf))  # same instance: wght did not count
+
+    def test_other_unknown_axes_still_fail_on_a_font_without_wght(self):
+        with self.assertRaisesRegex(tl.FontError, "XROT 100..900"):
+            tl.resolve_font("NoWght", {"opsz": 14}, file=no_wght_font(self.tmp))
 
     def test_sources_that_are_not_downloaded(self):
         for src in ("fontshare", "commercial", "user"):

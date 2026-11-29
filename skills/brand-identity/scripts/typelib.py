@@ -331,6 +331,8 @@ def _full_location(path, axes, location):
     for tag, value in (location or {}).items():
         if tag == "ital" and tag not in axes:
             continue  # file selector (italic file), not an axis of this file
+        if tag == "wght" and tag not in axes:
+            continue  # a variable font without a wght axis has one weight; like a static file, the requested weight does not apply
         if tag not in axes:
             raise FontError(f"location axis {tag!r} is not in {Path(path).name}; its axes: {valid}")
         lo, _, hi = axes[tag]

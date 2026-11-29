@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -18,6 +19,9 @@ sys.path.insert(0, SCRIPTS)
 
 import render_png  # noqa: E402
 import pipeline  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_typelib import no_wght_font  # noqa: E402
 
 HAS_BROWSER = bool(render_png.find_browser())
 
@@ -89,6 +93,30 @@ class Build(unittest.TestCase):
             ident = json.load(fh)
         self.assertTrue(any(f["id"] == "cohesion.mixed" for f in ident["audit"]["findings"]) or
                         "mix" in ident["set"]["name"])
+
+
+class TypeWithoutWeightAxis(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-nowght-")
+        self.env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp, "cache")})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_build_type_resolves_a_font_without_wght(self):
+        vf = no_wght_font(self.tmp)
+        set_dir = os.path.join(self.tmp, "set")
+        face = {"family": "NoWght", "source": "user", "license": "OFL-1.1", "file": vf,
+                "weights": [400, 700], "location": {}}
+        ident = {"type": {"display": face, "text": dict(face)}, "brand": {"languages": ["en"]},
+                 "components": {"type": {"mode": "new"}}}
+        findings = pipeline.build_type(set_dir, ident)
+        self.assertEqual([f["id"] for f in findings if f["id"].endswith(".resolve")], [])
+        with open(os.path.join(set_dir, "type", "fonts.json"), encoding="utf-8") as fh:
+            fonts = json.load(fh)
+        self.assertEqual(sorted(fonts), ["display", "text"])
 
 
 class Critique(unittest.TestCase):
