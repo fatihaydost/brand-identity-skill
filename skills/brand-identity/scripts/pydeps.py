@@ -30,10 +30,7 @@ MODULES = (
     ("uharfbuzz", "uharfbuzz>=0.40", "kerned wordmark outlines"),
     ("pathops", "skia-pathops>=0.8", "boolean shapes in symbols, false-hole checks"),
 )
-UV_INSTALL = {
-    "posix": "curl -LsSf https://astral.sh/uv/install.sh | sh",
-    "nt": 'powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"',
-}
+UV_INSTALL_URL = "https://docs.astral.sh/uv/getting-started/installation/"
 
 
 def missing():
@@ -111,7 +108,7 @@ def install_lines():
     d = venv_dir()
     py = os.path.join(d, "Scripts", "python.exe") if os.name == "nt" else os.path.join(d, "bin", "python")
     base = "py -3" if os.name == "nt" else "python3"
-    return [f"install uv (then run the command again; it sets itself up): {UV_INSTALL.get(os.name, UV_INSTALL['posix'])}",
+    return [f"install uv from {UV_INSTALL_URL} (then run the command again; it sets itself up)",
             f"or with pip, in a venv the scripts find by themselves: {base} -m venv \"{d}\" && \"{py}\" -m pip install "
             f"-r \"{req}\""]
 
