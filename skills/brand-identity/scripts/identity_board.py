@@ -54,14 +54,6 @@ def _frame_font():
         return ""
 
 
-def recorded_card_sha(identity):
-    """The card.png inputs hash identity.json records in `derived`, or None."""
-    for d in identity.get("derived") or []:
-        if isinstance(d, dict) and d.get("file") == "card.png":
-            return d.get("inputs_sha256")
-    return None
-
-
 # ----------------------------------------------------------------------------- table
 
 def table_components(infos):
@@ -367,19 +359,17 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
         if info["dir"] in given:
             results[info["dir"]] = given[info["dir"]].get("findings") or []
             continue
-        png = os.path.join(info["dir"], "card.png")
         cached = None
-        if not rerender and os.path.isfile(png):
+        if not rerender:
             try:
-                fresh = identity_card.inputs_sha(info["dir"]) == recorded_card_sha(info["identity"])
+                cached = identity_card.fresh_findings(info["dir"], identity_card.inputs_sha(info["dir"]))
             except Exception:  # noqa: BLE001 - cannot hash: draw it (the render reports the problem)
-                fresh = False
-            cached = identity_card.cached_findings(info["dir"]) if fresh else None
+                cached = None
         if cached is None:
             card(info)
         else:
             results[info["dir"]] = cached
-            skipped.append(rel(png))
+            skipped.append(rel(os.path.join(info["dir"], "card.png")))
     t = _t(infos)
     page, width = board_page(infos, results, work, date_str, t)
     css, font = pl.read_template("board", "board.css"), _frame_font()

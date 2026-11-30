@@ -486,10 +486,32 @@ def _cache_path(set_dir):
     return os.path.join(identitylib.work_dir_of(set_dir), ".cache", "cards", f"{os.path.basename(set_dir)}.json")
 
 
+def _cache(set_dir):
+    """<work>/.cache/cards/<SET>.json as {"inputs_sha256", "findings"}; the pre-hash list format reads as a cache
+    with no hash (stale)."""
+    data = freshness.read_cache(_cache_path(set_dir))
+    if isinstance(data, list):
+        return {"inputs_sha256": None, "findings": data}
+    return data if isinstance(data, dict) and isinstance(data.get("findings"), list) else None
+
+
 def cached_findings(set_dir):
     """The findings of the set's last probed card render (<work>/.cache/cards/<SET>.json), or None."""
-    data = freshness.read_cache(_cache_path(set_dir))
-    return data if isinstance(data, list) else None
+    data = _cache(set_dir)
+    return data["findings"] if data else None
+
+
+def card_sha(set_dir):
+    """inputs_sha of the card.png on disk, as its last finished render recorded it; None when unknown."""
+    data = _cache(set_dir)
+    return data.get("inputs_sha256") if data else None
+
+
+def fresh_findings(set_dir, h):
+    """The cached card findings when card.png exists and was drawn from inputs hashing to `h`; None = draw it."""
+    if not h or not os.path.isfile(os.path.join(set_dir, "card.png")) or card_sha(set_dir) != h:
+        return None
+    return cached_findings(set_dir)
 
 
 def inputs_sha(set_dir, identity=None, scale=2.0, probe=True):
@@ -528,6 +550,14 @@ def render(set_dir, probe=True, out=None, scale=2.0, date_str=None):
         with open(html_path, "w", encoding="utf-8") as fh:
             fh.write(build_html(info, faces, os.path.dirname(html_path), findings, date_str=date_str, tr=tr))
 
+    try:
+        h = inputs_sha(info["dir"], scale=scale, probe=probe) if out is None else None
+    except Exception:  # noqa: BLE001 - unknown inputs: the card is drawn but never counted as fresh
+        h = None
+    try:  # the card on disk is about to change: until this render finishes, nothing counts as fresh
+        os.remove(_cache_path(info["dir"]))
+    except FileNotFoundError:
+        pass
     write(None)
     result = render_png.render(html_path, png, W, H, probe=probe, scale=scale)
     note_render(png)
@@ -538,7 +568,7 @@ def render(set_dir, probe=True, out=None, scale=2.0, date_str=None):
         note_render(png)
     gates = [f for f in findings if f["severity"] == "gate"]
     if probe:  # remembered for the board and the build when the card is not re-rendered
-        freshness.write_if_changed(_cache_path(info["dir"]), findings)
+        freshness.write_if_changed(_cache_path(info["dir"]), {"inputs_sha256": h, "findings": findings})
     return {"html": html_path, "png": png, "findings": findings, "passed": not gates and not first_gate(info["identity"], findings),
             "probe": {k: result.get(k) for k in ("fonts", "roles", "overflow", "logo_px")} if probe else None,
             "fonts": [{k: f[k] for k in ("role", "family", "weight", "path", "how")} for f in faces]}

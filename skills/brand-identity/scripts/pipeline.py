@@ -427,27 +427,23 @@ def _card_sha(set_dir, ident):
 
 
 def _card(state, cross, skipped):
-    """Audit the set in memory and draw its card unless card.png is fresh (same inputs hash as identity.json
-    records, cached findings present). Writes identity.json (only when changed) and returns
-    (final findings, card findings, card inputs hash)."""
-    import identity_board
+    """Audit the set in memory and draw its card unless card.png is fresh (drawn from inputs with the same hash, as
+    the card cache records). Writes identity.json (only when changed) and returns (final findings, card findings,
+    inputs hash of the card on disk, None when unknown or the render failed)."""
     import identity_card
     ident, sid = state["ident"], state["id"]
     base = state["findings"] + cross
-    prev = identity_board.recorded_card_sha(ident)  # identity.json as loaded from disk
     _audit(ident, base, state.get("hits"))
-    h = _card_sha(state["dir"], ident)
-    png = os.path.join(state["dir"], "card.png")
-    card = identity_card.cached_findings(state["dir"]) if h and h == prev and os.path.isfile(png) else None
+    card = identity_card.fresh_findings(state["dir"], _card_sha(state["dir"], ident))
     if card is not None:
         skipped.append(f"sets/{sid}/card.png")
     else:
         _save(state, base)  # the card reads identity.json from disk
-        h = h or _card_sha(state["dir"], ident)
         try:
             card = identity_card.render(state["dir"])["findings"]
         except Exception as exc:  # noqa: BLE001
             card = [error_finding("card.render-error", "card", exc)]
+    h = identity_card.card_sha(state["dir"])  # the card actually on disk; None after a failed render
     req = [c for c in identitylib.COMPONENTS if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
     ident["derived"] = [{"file": "card.png", "requires": req, "inputs_sha256": h}]
     final = _save(state, base + [f for f in card if f["severity"] != "info"])

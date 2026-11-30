@@ -46,12 +46,14 @@ def sha_files(paths: list) -> str:
 @functools.lru_cache(maxsize=None)
 def tool_fingerprint() -> str:
     """Relative path + bytes of every file under scripts/, templates/, assets/i18n/ and assets/ai-defaults.json,
-    sorted. Bytecode caches are left out: they come and go without the source changing."""
+    sorted. Bytecode caches, dotfiles and editor backups (`*~`) are left out: they come and go without the source
+    changing."""
     files = []
     for top in ("scripts", "templates", os.path.join("assets", "i18n")):
         for root, dirs, names in os.walk(os.path.join(SKILL, top)):
             dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
-            files += [os.path.join(root, n) for n in names if not n.endswith(".pyc")]
+            files += [os.path.join(root, n) for n in names
+                      if not (n.endswith((".pyc", "~")) or n.startswith("."))]
     files.append(os.path.join(SKILL, "assets", "ai-defaults.json"))
     rels = sorted(os.path.relpath(p, SKILL).replace(os.sep, "/") for p in files)
     h = hashlib.sha256()

@@ -128,12 +128,17 @@ class Legacy(unittest.TestCase):
         work, env, _draft = make_work(tmp, 3)
         cold = run_brand("build", work, "--json", env=env)
         self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
-        for sid in "ABC":  # a v1.1 work folder: derived hashes the old way
+        for sid in "ABC":  # a v1.1 work folder: derived hashes the old way, the card cache is a bare list
             path = os.path.join(work, "sets", sid, "identity.json")
             ident = identity(work, sid)
             ident["derived"][0]["inputs_sha256"] = "0" * 64
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(ident, fh, indent=2)
+            cache = os.path.join(work, ".cache", "cards", f"{sid}.json")
+            with open(cache, encoding="utf-8") as fh:
+                findings = json.load(fh)["findings"]
+            with open(cache, "w", encoding="utf-8") as fh:
+                json.dump(findings, fh)
         again = run_brand("build", work, "--json", env=env)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertEqual(card_renders(again), {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
@@ -242,6 +247,45 @@ class Broken(unittest.TestCase):
         self.assertNotIn("Traceback", js.stderr)
         self.assertTrue(json.loads(js.stdout)["board"]["error"], js.stdout)
 
+    @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+    def test_failed_card_render_redraws_on_the_next_build(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, draft = make_work(tmp, 2)
+        cold = run_brand("build", work, "--json", env=env)
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        draft["sets"][0]["identity"]["set"]["name"] += " II"  # set A's card inputs change
+        write_draft(work, draft)
+        broken = run_brand("build", work, "--json", env={**env, "BRAND_IDENTITY_BROWSER": shutil.which("false")})
+        self.assertEqual(broken.returncode, 1, broken.stdout + broken.stderr)
+        fixed = run_brand("build", work, "--json", env=env)
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        self.assertEqual(card_renders(fixed)["sets/A/card.png"], 1, fixed.stdout)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Revert(unittest.TestCase):
+    def test_card_drawn_by_a_one_set_build_is_redrawn_after_a_revert(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 3)
+        for _ in range(2):  # cold, then one more so the font cache settles
+            r = run_brand("build", work, "--json", env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pal = os.path.join(work, "sets", "A", "palette.json")
+        with open(pal, encoding="utf-8") as fh:
+            orig = fh.read()
+        edited = json.loads(orig)
+        edited["modes"]["light"]["primary"] = "#123456"
+        with open(pal, "w", encoding="utf-8") as fh:
+            json.dump(edited, fh, indent=2)
+        sets_b = run_brand("build", work, "--sets", "B", "--json", env=env)
+        self.assertEqual(card_renders(sets_b)["sets/A/card.png"], 1, sets_b.stdout)  # the board drew A's edit
+        with open(pal, "w", encoding="utf-8") as fh:
+            fh.write(orig)
+        full = run_brand("build", work, "--json", env=env)
+        self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
+        self.assertEqual(card_renders(full)["sets/A/card.png"], 1, full.stdout)
 
 if __name__ == "__main__":
     unittest.main()
