@@ -572,6 +572,14 @@ def cli_mix(args):
 
 # ---------------------------------------------------------------- critique
 
+def critique_slug(site):
+    """Work-folder name for one critique input: a readable 40-character prefix plus a hash of the whole input,
+    so inputs that share a prefix (or have no host) never land in, and wipe, the same folder."""
+    from urllib.parse import urlparse
+    prefix = re.sub(r"[^a-z0-9]+", "-", (urlparse(site).netloc or site).lower()).strip("-")[:40] or "site"
+    return prefix + "-" + hashlib.sha256(site.encode("utf-8")).hexdigest()[:8]
+
+
 def cli_critique(args):
     """Audit existing assets: fonts, palette, logo SVG, site. Prints findings grouped by component."""
     identitylib.utf8_console()
@@ -581,8 +589,7 @@ def cli_critique(args):
         sp = _optional("site_preview")
         if sp:
             buf = io.StringIO()
-            from urllib.parse import urlparse
-            host = re.sub(r"[^a-z0-9]+", "-", (urlparse(args.site).netloc or args.site).lower()).strip("-")[:40] or "site"
+            host = critique_slug(args.site)
             crit = os.path.abspath(os.path.join("brand-identity", ".critique", host))
             shutil.rmtree(crit, ignore_errors=True)  # a fresh read per run: no stale logo from an earlier site
             os.makedirs(crit, exist_ok=True)

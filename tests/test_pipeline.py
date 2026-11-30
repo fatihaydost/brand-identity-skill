@@ -150,6 +150,24 @@ class Critique(unittest.TestCase):
         self.assertIn(code, (0, 1))
 
 
+class CritiqueFolder(unittest.TestCase):
+    A = "file:///home/user/projects/clients/acme/site-v1/index.html"
+    B = "file:///home/user/projects/clients/acme/site-v2/index.html"
+
+    def test_inputs_sharing_40_characters_get_different_folders(self):
+        self.assertNotEqual(pipeline.critique_slug(self.A), pipeline.critique_slug(self.B))
+
+    def test_same_input_same_folder(self):
+        self.assertEqual(pipeline.critique_slug(self.A), pipeline.critique_slug(self.A))
+
+    def test_name_is_short_and_safe(self):
+        for s in (self.A, "https://example.com/a", "C:\\Sites\\x.html", ""):
+            name = pipeline.critique_slug(s)
+            self.assertRegex(name, r"^[a-z0-9-]+$")
+            self.assertLessEqual(len(name), 49)
+        self.assertTrue(pipeline.critique_slug("https://example.com/a").startswith("example-com-"))
+
+
 class Slug(unittest.TestCase):
     def test_turkish_and_accents_fold(self):
         sys.path.insert(0, SCRIPTS)
