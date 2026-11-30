@@ -282,9 +282,10 @@ stdout: one row per set (name · mechanism · gates ✔/✘ · warnings · flags
   (licence unconfirmed), never committed. Fontshare entries: `license: "ITF-FFL-2.0"`, `render: false`.
   `ai_default` flag from `ai-defaults.json`.
 - **`resolve_font(family, location=None, source=None, file=None) -> Path`**: downloads/caches the family, returns a
-  **static instance** with every fvar axis pinned (`fontTools.varLib.instancer`, overlaps removed). Instances live only
-  in caches: they are OFL Modified Versions and are never written to user outputs as font files.
-  `font_info(path) -> dict` (names, metrics, axes, features, cmap size).
+  **static instance** with every fvar axis pinned (`fontTools.varLib.instancer`, overlaps removed on non-CJK glyphs;
+  CJK-block glyphs keep their overlaps flagged `OVERLAP_SIMPLE`). Instances live only in caches: they are OFL Modified
+  Versions and are never written to user outputs as font files. `font_info(path) -> dict` (names, metrics, axes,
+  features, cmap size).
 - **Coverage:** for each brief language, map to a gflanguages id via its default script (`tr` → `tr_Latn`; data from
   the bundled `assets/languages.json.gz`); **gate**:
   100% of the precomposed **base** exemplars (combining-mark entries skipped); auxiliary + punctuation: warn;
@@ -312,13 +313,15 @@ stdout: one row per set (name · mechanism · gates ✔/✘ · warnings · flags
   height, not the box.
 - `variants(identity, palette, out_dir) -> dict`: full colour, one-colour dark, one-colour light, on each palette surface,
   symbol only, favicon 16/32/48 (uses `symbol-small.svg` when present), app icon 512 with safe area; SVG + PNG.
-  Roles resolve in the mode of the surface they sit on.
+  Roles resolve in the mode of the surface they sit on; coloured role grounds try full colour (in the brand's locked
+  hexes) first and fall back to one colour if the largest painted part of either the symbol or the wordmark is below
+  3:1 (unless a tile/outline device carries the symbol).
 - `logo_audit.audit(identity, palette, build_dir) -> list[finding]`. Gates: master has no `<text>/<image>/filter/
   foreignObject` and has a viewBox; colours only from palette roles; 16 and 32 px renders exist; every coloured part
-  ≥ 3:1 against each surface it is placed on, or a tile/outline device declared (largest-area part is the main check,
-  the others warn). Warns (heuristic, uncalibrated): more than 3 colours without a reason; smallest feature narrower
-  than 1 px at 16 px (raster erosion test); false holes (non-zero vs even-odd raster difference); wordmark font licence
-  missing.
+  ≥ 3:1 against each surface it is placed on, or a tile/outline device declared (largest painted part (`data-area`) is
+  the main check, the others warn). Warns (heuristic, uncalibrated): more than 3 colours without a reason; smallest
+  feature narrower than 1 px at 16 px (raster erosion test); false holes (non-zero vs even-odd raster difference);
+  wordmark font licence missing.
 - `cli_logos`: sync, build all sets, render **one contact sheet** (each set: primary large, 32 and 16 px, one-colour on
   light and dark) ≤ 1600 px long edge.
 
