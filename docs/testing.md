@@ -11,9 +11,9 @@
   tools ran the same 25 cases on fixture and mock pages (extract, palette and identity apply, dark mode, bot walls,
   competitors); all 204 output files, stdout and exit codes were identical (PNGs byte for byte, JSON apart from
   timestamps). Live sites vary run to run with either tool.
-- **Smoke test** (`python tools/smoke_test.py`): every script runs end to end the way an agent calls it, the plugin
-  manifests agree, SKILL.md stays under 8 KB with a description under 600 characters, and each reference card stays
-  under its byte cap.
+- **Smoke test** (`python tools/smoke_test.py`): every script runs end to end the way an agent calls it, every agent
+  manifest carries the same version, no shipped script disables TLS or pipes a download into a shell, SKILL.md stays
+  under 8 KB with a description under 600 characters, and each reference card stays under its byte cap.
 - **Rendered-output probes**: every card, board and kit page is checked in the browser after it is drawn: fonts
   actually loaded (not a fallback), no clipped text, text contrast, logo size, logo contrast against its own ground,
   fonts embedded in the PDF.

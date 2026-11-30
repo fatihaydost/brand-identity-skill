@@ -58,7 +58,7 @@ Board + table (+ site preview). **Stop and wait for the user's pick.** Then the 
 ## 2. Repository layout (repo root = plugin root = marketplace root)
 
 ```
-.claude-plugin/{plugin.json, marketplace.json}      # name "brand-identity", version 1.1.1
+.claude-plugin/{plugin.json, marketplace.json}  .codex-plugin/plugin.json  .agents/plugins/marketplace.json  .antigravity-plugin/plugin.json  .cursor-plugin/plugin.json  gemini-extension.json   # name "brand-identity", one version (smoke test)
 .claude/ (.gitkeep, eval guard)   .github/workflows/test.yml
 README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt
 docs/{architecture.md, testing.md}
@@ -66,7 +66,7 @@ evals/   tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalo
                ai_defaults_experiment.py}
 tests/   tests/fixtures/fonts/{Arvo-Regular.ttf (static, lacks Turkish), Outfit[wght].ttf (variable), OFL-*.txt}
 skills/brand-identity/
-  SKILL.md (≤ 8 KB)   references/*.md (§8)   scripts/ (§4)
+  SKILL.md (≤ 8 KB)   references/*.md (§8)   scripts/ (§4)   agents/openai.yaml
   templates/{identity.example.json, palette.example.json, sets.example.json, card/, board/, kit/, mock-sites/}
   assets/{fonts/catalog.json, fonts/gf-latin-core.txt, languages.json.gz, ai-defaults.json, library/ (website palettes),
           i18n/{en.json (canonical tool text), tr.json} (§3.6)}
@@ -489,5 +489,5 @@ Measured with `tools/measure_run.py` (turn = unique assistant `message.id`; toke
 ## 10. Quality gates
 
 Unit tests (Linux, macOS, Windows; Python 3.10 and 3.12; they include the live-site tool on fixture pages), the smoke test,
-`claude plugin validate`, byte caps for SKILL.md and references, and the end-to-end checks described in
-`docs/testing.md`.
+`claude plugin validate --strict` and `agy plugin validate --strict` (smoke test, when the CLIs are installed; not in
+CI), byte caps for SKILL.md and references, and the end-to-end checks described in `docs/testing.md`.

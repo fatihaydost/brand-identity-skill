@@ -4,6 +4,7 @@
 The parser is deliberately small: it understands the flat `key: value` frontmatter that Agent Skills use and
 reports anything fancier (folded scalars, continuation lines) as a problem instead of guessing.
 """
+import json
 import os
 import re
 
@@ -176,3 +177,31 @@ def script_hazards(skill_dir):
             for n, line in enumerate(lines, 1):
                 hits += [f"{rel}:{n}: {label}" for label, rx in HAZARDS if rx.search(line)]
     return hits
+
+
+# Manifests that carry the plugin version, relative to the repository root. .agents/plugins/marketplace.json and
+# skills/brand-identity/agents/openai.yaml have no version field in their formats.
+MANIFESTS = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
+             ".antigravity-plugin/plugin.json", ".cursor-plugin/plugin.json", "gemini-extension.json")
+
+
+def manifest_versions(root):
+    """Map every version field of MANIFESTS to its value: "<path>" for a top-level `version`, "<path>#<json-pointer>"
+    inside a marketplace. A missing or unreadable file, or a missing field, maps to None."""
+    found = {}
+    for rel in MANIFESTS:
+        try:
+            with open(os.path.join(root, *rel.split("/")), encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            found[rel] = None
+        elif rel.endswith("marketplace.json"):
+            metadata = data.get("metadata")
+            found[rel + "#/metadata/version"] = metadata.get("version") if isinstance(metadata, dict) else None
+            for i, entry in enumerate(data.get("plugins") or []):
+                found[f"{rel}#/plugins/{i}/version"] = entry.get("version") if isinstance(entry, dict) else None
+        else:
+            found[rel] = data.get("version")
+    return found
