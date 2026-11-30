@@ -215,9 +215,9 @@ gives embed code. Licences are checked per family (OFL by default; Fontshare and
 
 **What the scripts run.** `brand.py` starts the skill's own scripts as subprocesses. When the font packages are missing,
 `brand.py` and the other entry scripts run themselves once more under uv, or under the skill's cached environment if one
-exists (on Linux and macOS the script replaces its own process to do so). They never download or install uv; `brand.py
-check` gives the address of uv's installation page. In the headless browser the scripts run their own measuring
-JavaScript in the pages you name, and never click, type or submit anything.
+exists (on Linux and macOS the script replaces its own process to do so). They never download or install uv;
+`brand.py check` gives the address of uv's installation page. In the headless browser the scripts run their own
+measuring JavaScript in the pages you name, and never click, type or submit anything.
 
 **TLS.** Certificates are checked. A logo that fails the check is skipped with a warning and the site reading goes
 on; a page whose certificate is not trusted stops with an error. For your own local site with a self-signed
