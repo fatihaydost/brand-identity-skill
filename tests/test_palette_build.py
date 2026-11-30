@@ -604,6 +604,30 @@ class TestAccentDistance(unittest.TestCase):
                         with self.subTest(st=st, seed=seed):
                             self.assert_apart(build(seed, strategy=st))
 
+    def test_one_logged_accent_move_per_mode(self):
+        for seed, st in (("#968efa", "mono"), ("#011828", "analogous")):
+            adj = build(seed, strategy=st)["build"]["adjustments"]
+            for m in ("light", "dark"):
+                with self.subTest(seed=seed, mode=m):
+                    self.assertLessEqual(sum(1 for a in adj if (a.get("mode"), a.get("role")) == (m, "accent")
+                                             and "to_step" in a), 1)
+
+    def test_no_distant_accent_step_keeps_the_first_pick_and_warns(self):
+        # a given dark primary equal to a very light accent: in dark mode only lighter accent steps are tried,
+        # and none of them is CIEDE2000 10 away
+        partial = cl.validate_palette({"schema": cl.SCHEMA_ID, "name": "Close", "brand": [
+            {"id": "brand-1", "hex": "#1f5f7a", "source": "chosen", "locked": True},
+            {"id": "brand-2", "hex": "#fff4e0", "source": "chosen", "locked": True}],
+            "modes": {"dark": {"primary": "#fff4e0"}}}, partial=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            pal = pb.build_palette(None, partial=partial)
+        self.assertEqual(pal["modes"]["dark"]["accent"], "#fff4e0")
+        self.assertIn({"mode": "dark", "role": "accent",
+                       "reason": "no accent step is CIEDE2000 >= 10 from the primary; kept 50"},
+                      pal["build"]["adjustments"])
+        self.assertIn("warning: dark.accent: no accent step", err.getvalue())
+
     def test_given_accent_role_is_kept(self):
         partial = cl.validate_palette({"schema": cl.SCHEMA_ID, "name": "Given", "brand": [
             {"id": "brand-1", "hex": "#968efa", "source": "chosen", "locked": True}],

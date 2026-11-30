@@ -506,6 +506,7 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
         put("text", lambda: rb.select(mode, "text", "neutral", sel["text"], bgs, 7.0)[1])
         put("textMuted", lambda: rb.select(mode, "textMuted", "neutral", sel["textMuted"], bgs, TEXT_AA)[1])
         steps = {}
+        accent_move = None      # index of this mode's logged accent move, if the first pick moved it
         for role, scale, anchor in (("accent", "accent", accent_anchor), ("primary", "primary", primary_anchor)):
             on_role = "on" + role[0].upper() + role[1:]
             if role in g:
@@ -530,6 +531,8 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
                         and not extra_ok(scales[scale]["steps"][anchor]):
                     # the 3:1 rule moved this fill (a later white-label step may follow it): name that cause
                     adjustments[-1]["reason"] = f"dark-first palette: step {anchor} {extra_why}"
+                if role == "accent" and len(adjustments) > n_adj:
+                    accent_move = n_adj
                 steps[role] = k
                 r[role] = fill
                 put(on_role, lambda on=on: on)
@@ -542,15 +545,27 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
 
             def label_ok(c):
                 return cl.contrast_ratio(cl.best_text_on(c, on_cands), c) >= TEXT_AA and extra_ok2(c)
+            repicked = False
             if pick_step(scales["accent"]["steps"], accent_anchor, label_ok, order) is not None:
+                n_adj = len(adjustments)
                 k, fill, on = rb.fill_pair(mode, "accent", "accent", accent_anchor, on_cands, order, extra_ok2,
                                            f"within CIEDE2000 {ACCENT_MIN_DE:g} of the primary role",
                                            prefer_white_label=(mode == "light"))
-                steps["accent"] = k
-                r["accent"] = fill
-                if "onAccent" not in g:
-                    r["onAccent"] = on
-            else:
+                new_moves = adjustments[n_adj:]
+                del adjustments[n_adj:]
+                # the white-label preference may step darker without the distance rule: check the final fill
+                if cl.delta_e2000(fill, r["primary"]) >= ACCENT_MIN_DE:
+                    repicked = True
+                    steps["accent"] = k
+                    r["accent"] = fill
+                    if "onAccent" not in g:
+                        r["onAccent"] = on
+                    # one logged move per role and mode: the re-pick replaces the first pick's entry
+                    if accent_move is not None:
+                        adjustments[accent_move:accent_move + 1] = new_moves
+                    else:
+                        adjustments.extend(new_moves)
+            if not repicked:
                 reason = f"no accent step is CIEDE2000 >= {ACCENT_MIN_DE:g} from the primary; kept {steps['accent']}"
                 log(f"warning: {mode}.accent: {reason}")
                 adjustments.append({"mode": mode, "role": "accent", "reason": reason})
