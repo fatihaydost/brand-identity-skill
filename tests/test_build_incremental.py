@@ -137,6 +137,44 @@ class Isolation(unittest.TestCase):
         self.assertIn("card.render-error", ids_b | ids_c)
 
 
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Exit(unittest.TestCase):
+    """`build --json` exits 1 on a gate or a failed board, like the text summary."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, cls.env, draft = make_work(cls.tmp, 1)
+        draft["sets"][0]["symbol_svg"] = '<svg viewBox="0 0 100 100"><text x="10" y="50">F</text></svg>'
+        write_draft(cls.work, draft)
+        cls.first = run_brand("build", cls.work, "--json", env=cls.env)
+        cls.second = run_brand("build", cls.work, "--json", env=cls.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_json_exit_code_is_nonzero_on_a_gate(self):
+        self.assertEqual(self.first.returncode, 1, self.first.stdout + self.first.stderr)
+        findings = json.loads(self.first.stdout)["A"]["findings"]
+        self.assertTrue([f for f in findings if f["severity"] == "gate"], findings)
+        self.assertEqual(self.second.returncode, 1, self.second.stdout + self.second.stderr)
+
+    def test_json_board_findings_on_success(self):
+        self.assertEqual(json.loads(self.first.stdout)["board"], {"findings": []})
+
+    def test_json_reports_no_readable_set(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, draft = make_work(tmp, 1)
+        draft["sets"][0]["identity"]["axes"] = {"warm_cool": 9, "quiet_loud": 1}
+        write_draft(work, draft)
+        r = run_brand("build", work, "--json", env=env)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no readable set", json.loads(r.stdout)["board"]["error"])
+
+
 @unittest.skipIf(os.name == "nt" or not shutil.which("false"), "needs a `false` executable")
 class Broken(unittest.TestCase):
     def test_broken_browser_is_a_gate_per_set(self):

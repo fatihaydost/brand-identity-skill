@@ -120,8 +120,7 @@ class Build(unittest.TestCase):
         self.assertIn(code, (0, 1))
         with open(os.path.join(self.work, "sets", "D", "identity.json"), encoding="utf-8") as fh:
             ident = json.load(fh)
-        self.assertTrue(any(f["id"] == "cohesion.mixed" for f in ident["audit"]["findings"]) or
-                        "mix" in ident["set"]["name"])
+        self.assertIn("cohesion.mixed", {f["id"] for f in ident["audit"]["findings"]})
 
 
 class Critique(unittest.TestCase):

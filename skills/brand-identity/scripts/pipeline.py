@@ -460,7 +460,8 @@ def _board(work):
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
-def run_build(work, sets=None, site=True):
+def run_build(work, sets=None, site=True, extra=None):
+    """extra: {set id: [finding]} added to that set's findings before the audit (disk and card)."""
     import identity_card
     import logolib
     draft = _json(os.path.join(work, "sets.json"), {}) or {}
@@ -476,6 +477,7 @@ def run_build(work, sets=None, site=True):
             st = build_set(work, rec, entries.get(rec["id"]), brief)
         except Exception as exc:  # noqa: BLE001 - one set's crash must not take down the others
             st = _failed_state(rec, exc)
+        st["findings"] += (extra or {}).get(rec["id"]) or []
         states[rec["id"]] = st
         _finish(st, [], None)  # identity.json on disk before the card reads it
     all_states = dict(states)
@@ -572,7 +574,7 @@ def cli_build(args):
         out["board"] = {"error": board["error"]} if board.get("error") else {
             "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"]}
         print(json.dumps(out, indent=1, default=str))
-        return 0
+        return 1 if _summary(states, board, site_line)[1] else 0
     text, failed = _summary(states, board, site_line, getattr(args, "full", False))
     print(text)
     return 1 if failed else 0
@@ -622,9 +624,9 @@ def cli_mix(args):
                         differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
     draft["sets"].append(base)
     _write_json(path, draft)
-    states, board, site_line = run_build(work, [new_id], site=False)
-    states[new_id]["final"].append(finding("cohesion.mixed", "cohesion", "warn",
-                                           f"set {new_id} mixes parts ({names}); the mechanism may no longer hold"))
+    mixed = finding("cohesion.mixed", "cohesion", "warn",
+                    f"set {new_id} mixes parts ({names}); the mechanism may no longer hold")
+    states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
     text, failed = _summary(states, board, site_line)
     print(text)
     return 1 if failed else 0
