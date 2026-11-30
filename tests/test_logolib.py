@@ -382,6 +382,59 @@ class Variants(unittest.TestCase):
             self.assertIn("viewBox", text)
 
 
+def coloured_ground_palette():
+    """The light primary UI tone differs from brand-1. On it the wordmark (text #111e24) reads 3.07:1 and the
+    symbol (brand-1 #1f5f7a) 1.27:1; on the light accent the symbol reads 3.84:1 and the wordmark 9.26:1."""
+    pal = example_palette()
+    pal["modes"]["light"]["primary"] = "#24708f"
+    pal["modes"]["light"]["accent"] = "#f2b36b"
+    return pal
+
+
+class ColouredGround(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._px = L.DELIVERY_PX
+        L.DELIVERY_PX = 128  # keep the test fast; the size does not change what is built
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.pal = coloured_ground_palette()
+        cls.man = cls._build("full", example_identity())
+        ident = example_identity()
+        ident["logo"]["type"] = "symbol"
+        cls.man_sym = cls._build("symbol", ident)
+
+    @classmethod
+    def _build(cls, name, identity):
+        set_dir = os.path.join(cls.tmp.name, name)
+        os.makedirs(os.path.join(set_dir, "logo"))
+        with open(os.path.join(set_dir, "logo", "symbol.svg"), "w", encoding="utf-8") as fh:
+            fh.write(DISC_WITH_HOLE)
+        return L.variants(identity, cls.pal, os.path.join(set_dir, "logo", "build"))
+
+    @classmethod
+    def tearDownClass(cls):
+        L.DELIVERY_PX = cls._px
+        cls.tmp.cleanup()
+
+    def test_full_colour_on_accent_when_symbol_and_wordmark_both_pass(self):
+        v = self.man["versions"]["on-light-accent"]
+        self.assertFalse(v["one_color"])
+        hexes = {p["role"]: p["hex"] for p in v["parts"]}
+        self.assertEqual(hexes["primary"], "#1f5f7a")             # brand-1, not the UI tone
+        self.assertEqual(hexes["text"], self.pal["modes"]["light"]["text"])
+        self.assertIn({"mode": "light", "ground": "accent", "on": "full colour"}, self.man["grounds"])
+
+    def test_one_colour_when_only_the_wordmark_passes(self):
+        v = self.man["versions"]["on-light-primary"]              # wordmark 3.07:1, symbol 1.27:1
+        self.assertTrue(v["one_color"])
+        self.assertEqual({p["hex"] for p in v["parts"]}, {self.pal["modes"]["light"]["onPrimary"]})
+        self.assertIn({"mode": "light", "ground": "primary", "on": "onPrimary"}, self.man["grounds"])
+
+    def test_symbol_only_logo_judges_its_one_part(self):
+        self.assertFalse(self.man_sym["versions"]["on-light-accent"]["one_color"])
+        self.assertTrue(self.man_sym["versions"]["on-light-primary"]["one_color"])
+
+
 STRIPED = ('<svg viewBox="0 0 100 100"><rect id="block" width="100" height="100" data-color="text"/>'
            '<rect id="stripe" y="40" width="100" height="20" data-color="textMuted"/></svg>')
 

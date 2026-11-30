@@ -37,6 +37,20 @@ CLEAN = ('<svg viewBox="0 0 100 100"><circle id="disc" cx="50" cy="50" r="40" da
          '<rect id="slot" x="0" y="55" width="100" height="8" data-op="subtract"/></svg>')
 
 
+DISC_DOT = ('<svg viewBox="0 0 100 100"><circle id="disc" cx="50" cy="50" r="40" data-color="primary"/>'
+            '<circle id="hole" cx="50" cy="50" r="15" data-op="subtract"/>'
+            '<circle id="dot" cx="50" cy="50" r="6" data-color="accent"/></svg>')
+
+
+def coloured_ground_palette():
+    """Light primary/accent UI tones that differ from brand-1/brand-2: on the accent ground #f2b36b the symbol
+    (brand-1) reads 3.84:1 and the wordmark 9.26:1, so the logo goes there in full colour."""
+    pal = example_palette()
+    pal["modes"]["light"]["primary"] = "#24708f"
+    pal["modes"]["light"]["accent"] = "#f2b36b"
+    return pal
+
+
 class AuditCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -66,6 +80,12 @@ class AuditCase(unittest.TestCase):
         build = os.path.join(set_dir, "logo", "build")
         L.variants(ident, pal, build)
         return A.audit(ident, pal, build)
+
+    def test_full_colour_on_accent_ground_warns_on_a_weak_small_part(self):
+        fs = self.run_audit(DISC_DOT, palette=coloured_ground_palette())
+        on_acc = [f for f in fs if f["id"] == "logo.contrast" and "on-light-accent" in f["message"]]
+        self.assertTrue(on_acc)                                   # the accent dot on the accent ground
+        self.assertEqual({f["severity"] for f in on_acc}, {"warn"})
 
     @staticmethod
     def ids(findings, severity=None):

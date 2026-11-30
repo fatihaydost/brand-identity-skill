@@ -1755,6 +1755,16 @@ def resolve_color(palette, ref, mode="light"):
     return None
 
 
+def _brand_hex(palette, role):
+    """The locked brand hex behind a palette role: core brand[] (role != "extended"), primary -> [0], accent -> [1];
+    None for other roles or when the palette has no such entry."""
+    idx = {"primary": 0, "accent": 1}.get(role)
+    if idx is None:
+        return None
+    core = [b for b in (palette or {}).get("brand") or [] if b.get("role") != "extended" and b.get("hex")]
+    return core[idx]["hex"] if len(core) > idx else None
+
+
 def _raw_hex(ref):
     if ref and ref.startswith("raw:"):
         v = ref[4:].strip().lower()
@@ -2436,6 +2446,25 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
                        **({"device": ids[0][len("device-"):]} if ids and ids[0].startswith("device-") else {})}
                       for r, ids, p in parts]}
 
+    def carried(role, parts, devices=True):   # a tile/outline device carries a symbol role; favicons draw none
+        return devices and device in ("tile", "outline") and not any(is_wordmark_part(ids) for r, ids, _p in parts
+                                                          if r == role)
+
+    def reads_in_full(use, paint, ground):
+        """True when the largest painted symbol part and the largest painted wordmark part each reach 3:1 on
+        `ground` (a symbol part a device carries counts as reaching it). A logo with one of the two judges that
+        one; smaller weak parts are left to the audit's warn."""
+        import colorlib
+        for wordmark_group in (False, True):
+            group = _merge_painted([t for t in use if is_wordmark_part(t[1]) == wordmark_group], paint)
+            if not group:
+                continue
+            role = max(group, key=lambda t: abs(t[2].area))[0]
+            if colorlib.contrast_ratio(paint[role], ground) < DEVICE_CONTRAST and \
+                    (wordmark_group or not carried(role, use)):
+                return False
+        return True
+
     def ground_safe(name, use, paint, ground, mode, devices=True):
         """Keep the logo readable on its ground. When the largest part (the one the contrast gate judges) is under
         3:1 on `ground` and no tile/outline device carries it, its colour is drawn in that mode's text colour: dark
@@ -2447,19 +2476,15 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
         import colorlib
         if not ground or not use:
             return paint
-
-        def carried(role, parts):   # favicons draw no device (devices=False)
-            return devices and device in ("tile", "outline") and not any(is_wordmark_part(ids) for r, ids, _p in parts
-                                                              if r == role)
         role = max(use, key=lambda t: abs(t[2].area))[0]
-        if role.startswith("raw:") or role not in paint or carried(role, use):
+        if role.startswith("raw:") or role not in paint or carried(role, use, devices):
             return paint
         ratio = colorlib.contrast_ratio(paint[role], ground)
         if ratio >= DEVICE_CONTRAST:
             return paint
         ink = ink_dark if mode == "light" else ink_light
         kept = any(r != role and not r.startswith("raw:") and r in paint and
-                   (colorlib.contrast_ratio(paint[r], ground) >= DEVICE_CONTRAST or carried(r, use))
+                   (colorlib.contrast_ratio(paint[r], ground) >= DEVICE_CONTRAST or carried(r, use, devices))
                    for r, _i, _p in use)
         manifest.setdefault(f"{mode}_swaps", []).append(
             {"version": name, "role": role, "from": paint[role], "to": ink, "ground": ground, "ratio": round(ratio, 2),
@@ -2479,17 +2504,24 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
     for role, on in (("primary", "onPrimary"), ("accent", "onAccent")):
         if light.get(role) and light.get(on):
             grounds.append(("light", role, on))
+    chosen = {}   # (mode, ground role) -> "full colour" or the on-role the logo went one colour in
     for mode, role, on in grounds:
         g = (modes.get(mode) or {}).get(role)
         if not g:
             continue
         use = dark_parts if mode == "dark" else pparts
+        mono = False
         if on:
-            paint = _paint(use, palette, mode, (modes.get(mode) or {}).get(on))
+            # a coloured ground: full colour in the locked brand hexes where it reads, else one colour in `on`
+            paint = _paint(use, palette, mode)
+            paint.update({r: _brand_hex(palette, r) for r in paint if _brand_hex(palette, r)})
+            if not reads_in_full(use, paint, g):
+                paint, mono = _paint(use, palette, mode, (modes.get(mode) or {}).get(on)), True
+                chosen[(mode, role)] = on
         else:
             paint = ground_safe(f"on-{mode}-{role}", use, _paint(use, palette, mode), g, mode)
-        version(f"on-{mode}-{role}", use, pad_view, paint, mode, ground_role=role, ground=g, one_color=bool(on))
-    manifest["grounds"] = [{"mode": m, "ground": r, "on": on or "full colour"} for m, r, on in grounds]
+        version(f"on-{mode}-{role}", use, pad_view, paint, mode, ground_role=role, ground=g, one_color=mono)
+    manifest["grounds"] = [{"mode": m, "ground": r, "on": chosen.get((m, r), "full colour")} for m, r, _on in grounds]
 
     # symbol only, favicons, app icon
     icon_svg = symbol
