@@ -8,6 +8,7 @@ import json
 import math
 import os
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -42,9 +43,9 @@ def fixture_url(name):
     return Path(os.path.join(FIXTURES, name)).as_uri()
 
 
-def run_tool(*args, timeout=300):
+def run_tool(*args, timeout=300, env=None):
     return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, encoding="utf-8",
-                          stdin=subprocess.DEVNULL, timeout=timeout)
+                          stdin=subprocess.DEVNULL, timeout=timeout, env=env)
 
 
 def read_json(path):
@@ -984,6 +985,105 @@ class Integration(unittest.TestCase):
             self.assertIn("ERR_CERT", d["errors"][0]["error"])
             self.assertIn("--ignore-cert-errors", d["errors"][0]["error"])
         finally:
+            tls.close()
+
+    def test_competitors_never_retry_over_plain_http_after_a_tls_failure(self):
+        """A plain-http server asked for https fails the TLS handshake (ERR_SSL_PROTOCOL_ERROR): the site is listed as
+        failed and nothing is fetched from it over http, with or without --ignore-cert-errors. A refused connection
+        is retried over http, and stderr names the site."""
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                hits.append(self.path)
+                with open(os.path.join(FIXTURES, "cafe.html"), "rb") as fh:
+                    _send(self, 200, fh.read())
+
+        srv = _Server(H)
+        try:
+            url = srv.base.replace("http:", "https:") + "/tls"
+            for flags in ([], ["--ignore-cert-errors"]):
+                r = run_tool("competitors", url, "--out", self.tmp, *flags)
+                msg = f"flags={flags}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}"
+                self.assertEqual(r.returncode, 0, msg)
+                d = read_json(os.path.join(self.tmp, "competitors.json"))
+                self.assertEqual(d["sites"], [], msg)
+                self.assertEqual([e["url"] for e in d["errors"]], [url], msg)
+                self.assertIn("ERR_SSL", d["errors"][0]["error"], msg)
+                self.assertEqual(hits, [], msg)
+                self.assertNotIn("over plain http", r.stderr, msg)
+        finally:
+            srv.close()
+        with socket.socket() as s:  # a port nobody listens on: connection refused, https plausibly not served
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        url = f"https://127.0.0.1:{port}/"
+        r = run_tool("competitors", url, "--out", self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"{url}: https failed (ERR_CONNECTION_REFUSED), retrying once over plain http", r.stderr)
+        self.assertEqual([e["url"] for e in read_json(os.path.join(self.tmp, "competitors.json"))["errors"]], [url])
+
+    @needs_openssl
+    def test_logo_redirected_from_https_to_http_or_without_a_tls_handshake_is_skipped(self):
+        """The logo host is trusted here (SSL_CERT_FILE points at the test certificate) and answers with a redirect
+        to plain http: the logo is skipped, never downloaded over http. A logo URL whose host does not speak TLS
+        is a failed handshake, not an untrusted certificate."""
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+        hits = []
+
+        class P(http.server.BaseHTTPRequestHandler):  # plain http: the page, and the logo the redirect points to
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                hits.append(self.path)
+                if self.path.startswith("/logo.svg"):
+                    return _send(self, 200, svg, {"content-type": "image/svg+xml"})
+                if self.path in page_html:
+                    return _send(self, 200, page_html[self.path])
+                _send(self, 404, b"")
+
+        srv = _Server(P)
+
+        class T(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                _send(self, 302, b"", {"location": srv.base + "/logo.svg"})
+
+        tls = _TlsServer(T)
+
+        def html(logo):
+            return (f'<!doctype html><title>Evil Co</title><style>body{{font-family:Arial;margin:0}}header{{display:flex;'
+                    f'gap:20px;padding:16px 40px;align-items:center}}</style>\n<header><a href="/" class="logo"><img '
+                    f'src="{logo}" alt="Evil Co" width="120" height="32"></a><nav><a href="#a">About</a> <a href="#b">'
+                    f'Shop</a></nav></header>\n<h1 style="margin:40px">Evil Co sells things</h1><p style="margin:0 40px">'
+                    f'{"Plenty of words on the page so it is not empty. " * 6}</p>').encode()
+        page_html = {"/redirect": html(tls.base + "/logo.svg"),
+                     "/notls": html(srv.base.replace("http:", "https:") + "/logo.svg")}
+        env = dict(os.environ, SSL_CERT_FILE=os.path.join(tls.dir, "cert.pem"))
+        try:
+            out = os.path.join(self.tmp, "redirect")
+            r = run_tool("extract", srv.base + "/redirect", "--out", out, "--no-dark", env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ex = read_json(os.path.join(out, "extract.json"))
+            self.assertNotIn("source", ex["logo"])
+            self.assertEqual(ex["logo"]["sourceSkipped"], "skipped: redirected from https to http", ex["logo"])
+            self.assertIn("logo source skipped: redirected from https to http", r.stderr)
+            self.assertNotIn("/logo.svg", hits)
+            self.assertFalse(os.path.exists(os.path.join(out, "logo.svg")))
+            out = os.path.join(self.tmp, "notls")
+            r = run_tool("extract", srv.base + "/notls", "--out", out, "--no-dark")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ex = read_json(os.path.join(out, "extract.json"))
+            self.assertTrue(ex["logo"]["sourceSkipped"].startswith("skipped: TLS handshake failed ("), ex["logo"])
+            self.assertRegex(r.stderr, r"logo source skipped: TLS handshake failed \(")
+        finally:
+            srv.close()
             tls.close()
 
 

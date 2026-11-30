@@ -312,6 +312,10 @@ def settle(S, page):
 
 # Chromium's certificate failures: ERR_CERT_*, a pinned key or changed server certificate, a bad client certificate.
 CERT_ERROR_RE = re.compile(r"ERR_CERT|ERR_SSL_(PINNED_KEY|SERVER_CERT)|ERR_BAD_SSL_CLIENT_AUTH_CERT")
+# Connection-level failures where https is plausibly not served at all (parked / for-sale domains): the only ones a
+# competitor is retried over plain http after. A TLS failure (ERR_SSL_*, ERR_CERT_*) never is, with or without
+# --ignore-cert-errors: that flag relaxes certificate checks, it does not allow a downgrade.
+HTTP_RETRY_RE = re.compile(r"ERR_(CONNECTION_REFUSED|CONNECTION_CLOSED|CONNECTION_RESET|EMPTY_RESPONSE|TIMED_OUT)\b")
 
 
 def open_page(S, page, url, check_block=True):
@@ -399,6 +403,10 @@ def _lenient_b64(text):
     return base64.b64decode(t) if t else b""
 
 
+class DowngradeError(Exception):
+    """A logo download over https was redirected to plain http: refused, like an unverified certificate."""
+
+
 def _download(url, user_agent):
     """context.request.get(url, {timeout: 20 s, maxRedirects: 5}), TLS verified: (status, final url, headers,
     body)."""
@@ -408,6 +416,8 @@ def _download(url, user_agent):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             if not re.match(r"^https?://", newurl, re.I):
                 return None
+            if re.match(r"^https:", req.full_url, re.I) and not re.match(r"^https:", newurl, re.I):
+                raise DowngradeError(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     opener = urllib.request.build_opener(Redirects())
@@ -507,17 +517,19 @@ def save_logo_source(S, page, raw, out):
             with open(os.path.join(out, name), "wb") as fh:
                 fh.write(buf)
         lg["source"] = name
-    except urllib.error.URLError as e:
-        if not isinstance(e.reason, ssl.SSLError):
+    except DowngradeError:
+        lg["sourceSkipped"] = "skipped: redirected from https to http"
+        log("logo source skipped: redirected from https to http")
+    except Exception as e:  # noqa: BLE001
+        err = e.reason if isinstance(e, urllib.error.URLError) else None
+        if not isinstance(err, ssl.SSLError):
             log(f"logo source not saved: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
             return
-        reason = ((getattr(e.reason, "verify_message", None) or str(e.reason)).splitlines() or
-                  [type(e.reason).__name__])[0][:120]
-        lg["sourceSkipped"] = f"skipped: TLS certificate not verified ({reason})"
-        log(f"logo source skipped: TLS certificate not verified ({reason})")
-        return
-    except Exception as e:  # noqa: BLE001
-        log(f"logo source not saved: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        what = ("TLS certificate not verified" if isinstance(err, ssl.SSLCertVerificationError) else
+                "TLS handshake failed")
+        reason = ((getattr(err, "verify_message", None) or str(err)).splitlines() or [type(err).__name__])[0][:120]
+        lg["sourceSkipped"] = f"skipped: {what} ({reason})"
+        log(f"logo source skipped: {what} ({reason})")
 
 
 def _write_text(path, text):
@@ -1139,11 +1151,13 @@ def _one_competitor(S, url, out):
             try:
                 resp = open_page(S, page, url)
             except Exception as e:  # noqa: BLE001
-                # parked / for-sale domains often have no TLS: one plain-http retry on a connection error; never on
-                # an untrusted certificate (that would bypass the check: only --ignore-cert-errors relaxes it)
-                if isinstance(e, CertError) or getattr(e, "blocked", False) or not re.match(r"^https:", url, re.I) or \
-                        not re.search(r"ERR_(CONNECTION|SSL|CERT|TIMED_OUT|NAME)|net::", str(e), re.I):
+                # parked / for-sale domains often have no TLS: one plain-http retry on a connection-level error;
+                # never after a TLS failure (HTTP_RETRY_RE)
+                m = None if isinstance(e, CertError) or getattr(e, "blocked", False) or \
+                    not re.match(r"^https:", url, re.I) else HTTP_RETRY_RE.search(str(e))
+                if not m:
                     raise
+                log(f"{url}: https failed ({m.group(0)}), retrying once over plain http")
                 resp = open_page(S, page, re.sub(r"^https:", "http:", url, flags=re.I))
             hb = S.eng.call("httpBlockReason", resp["status"], resp["headers"]) if resp else None
             if truthy(hb):

@@ -1,6 +1,7 @@
 """Shared test helper (not a test module): a local HTTPS server with a throwaway self-signed certificate.
 
 Clients that verify TLS reject it, which is the point: tests use it to check what the tools do on a certificate error.
+A client told to trust `<dir>/cert.pem` (SSL_CERT_FILE) accepts it for 127.0.0.1.
 """
 import os
 import shutil
@@ -46,7 +47,8 @@ class _TlsServer:
         self.dir = tempfile.mkdtemp(prefix="bi-tls-")
         cert, key = os.path.join(self.dir, "cert.pem"), os.path.join(self.dir, "key.pem")
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
-                        "-days", "2", "-subj", "/CN=127.0.0.1"], check=True, capture_output=True)
+                        "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+                       check=True, capture_output=True)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
         self.srv = _ThreadedTlsServer(("127.0.0.1", 0), handler, ctx)
