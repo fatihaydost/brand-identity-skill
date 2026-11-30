@@ -140,7 +140,7 @@ def check_manifests():
                 problems.append("skills/brand-identity/agents/openai.yaml lacks a display_name: line")
     except OSError:
         problems.append("missing or unreadable skills/brand-identity/agents/openai.yaml")
-    label = f"manifests: plugin '{PLUGIN}', one version ({', '.join(distinct)}) in {len(versions)} manifests"
+    label = f"manifests: plugin '{PLUGIN}', one version ({', '.join(distinct)}) in {len(versions)} version fields"
     verdict(not problems, label, "\n".join(problems))
     verdict(os.path.isfile(os.path.join(ROOT, ".claude", ".gitkeep")), ".claude/.gitkeep exists (eval project-root guard)")
 
