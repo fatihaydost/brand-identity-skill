@@ -145,7 +145,9 @@ HAZARDS = (
     ("TLS verification off (CERT_NONE)", re.compile(r"CERT_NONE")),
     ("TLS hostname check off", re.compile(r"check_hostname\s*=\s*False")),
     ("unverified TLS context", re.compile(r"_create_unverified_context")),
-    ("pipe to a shell", re.compile(r"\|\s*(sh|bash|zsh|iex)\b")),
+    ("browser TLS errors ignored (ignore_https_errors=True)",
+     re.compile(r"ignore_https_errors\s*(:\s*bool\s*)?=\s*True\b")),
+    ("pipe to a shell", re.compile(r"\|\s*(sudo\s+)?(sh|bash|zsh|iex|pwsh|python3?)\b")),
     ("import by computed name (importlib.import_module)", re.compile(r"importlib\.import_module\(")),
     ("import by computed name (__import__)", re.compile(r"__import__\(")),
 )
