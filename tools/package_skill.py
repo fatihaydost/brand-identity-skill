@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zip the skill folder for upload (for example claude.ai -> Settings -> Capabilities -> Skills).
+"""Zip the skill folder for a manual install (unzip it into an agent's skills folder).
 
   python3 tools/package_skill.py                 # dist/brand-identity.zip
   python3 tools/package_skill.py --out build/    # build/brand-identity.zip

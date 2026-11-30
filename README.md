@@ -13,9 +13,10 @@
 
 </div>
 
-A skill for Claude Code that designs a brand identity as one system: **logo, typography and colour palette built
-together from one idea**, measured, shown side by side as identity cards, and handed over as a brand guidelines kit
-for the set you pick.
+An Agent Skill that designs a brand identity as one system: **logo, typography and colour palette built together
+from one idea**, measured, shown side by side as identity cards, and handed over as a brand guidelines kit for the
+set you pick. It runs in coding agents that can run Python and a local browser, such as Claude Code, Codex, Gemini
+CLI, Antigravity and Cursor.
 
 ![24 logos for 24 different brands, all made by the skill](docs/images/hero.jpg)
 
@@ -92,36 +93,70 @@ duration bar. **C · Night Floor**: two L-pieces lock into one square, dark-firs
 
 ## Install
 
-**Claude Code plugin** (recommended):
+The skill is a standard Agent Skills folder, `skills/brand-identity`. Use the line for your agent.
+
+**Claude Code** (plugin):
 
 ```
 /plugin marketplace add fatihaydost/brand-identity-skill
 /plugin install brand-identity@brand-identity-skill
 ```
 
-**Or as a plain skill**, from the `brand-identity.zip` of the
-[latest release](https://github.com/fatihaydost/brand-identity-skill/releases/latest) (unzip it into
-`~/.claude/skills/`), or from a clone:
+On Claude Code versions before 2.1.281 the plugin manifest prints an `Unknown field` warning; if the install fails
+there, install by hand (below).
+
+**Codex** (plugin marketplace), then install `brand-identity` from the Plugins Directory:
+
+```
+codex plugin marketplace add fatihaydost/brand-identity-skill
+```
+
+**Gemini CLI** (extension):
+
+```
+gemini extensions install https://github.com/fatihaydost/brand-identity-skill
+```
+
+**Antigravity** (plugin, from a clone):
+
+```
+git clone https://github.com/fatihaydost/brand-identity-skill
+agy plugin install ./brand-identity-skill
+```
+
+**Any agent the skills CLI supports**, Cursor included. The installer needs Node.js 22.20 or later; the skill itself
+does not use Node. Add `-a cursor`, `-a codex`, `-a gemini-cli` or `-a antigravity` to pick the agent and `-g` to
+install it for your user:
+
+```
+npx skills add fatihaydost/brand-identity-skill --skill brand-identity
+```
+
+**By hand**, from the `brand-identity.zip` of the
+[latest release](https://github.com/fatihaydost/brand-identity-skill/releases/latest) or from a clone: put the
+`brand-identity` folder, or a symlink to it, in your agent's skills folder, for example `~/.claude/skills/` for
+Claude Code or `~/.agents/skills/` for Codex and Gemini CLI.
 
 ```bash
 git clone https://github.com/fatihaydost/brand-identity-skill
-mkdir -p ~/.claude/skills
-ln -s "$PWD/brand-identity-skill/skills/brand-identity" ~/.claude/skills/brand-identity
+mkdir -p ~/.agents/skills
+ln -s "$PWD/brand-identity-skill/skills/brand-identity" ~/.agents/skills/brand-identity
 ```
 
 **Requirements:** Python 3.10+, a Chromium-based browser (Chrome, Chromium, Edge or Brave) and, ideally,
 [uv](https://docs.astral.sh/uv/). With uv the scripts install their own Python packages (fonttools, uharfbuzz,
 skia-pathops) into a cached environment on first use; nothing to `pip install`. Run
-`python3 skills/brand-identity/scripts/brand.py check` to see what is missing. Tested end to end on Linux, including
-a clean container; unit tests run in CI on Linux, macOS and Windows.
+`python3 skills/brand-identity/scripts/brand.py check` to see what is missing.
 
-**Other hosts.** The skill is a standard `SKILL.md` folder, so agents that read Agent Skills can load
-`skills/brand-identity`; it is tested end to end in Claude Code. In claude.ai chat the code sandbox does not allow
-Google Fonts by default, so type measurement and rendering fail there; use Claude Code.
+**Where it has been tested.** End to end in Claude Code on Linux, including a clean container; unit tests run in CI
+on Linux, macOS and Windows. The other agents load the same skill folder but have not been tested end to end yet.
+
+**Not supported: hosted chat sandboxes** such as claude.ai and ChatGPT. They give the skill no local browser and no
+open network, and it needs both to download fonts and render the sets.
 
 ## Use
 
-Ask Claude Code in plain words:
+Ask your agent in plain words:
 
 - "Logo, fonts and colours for a specialty coffee roaster in Lisbon."
 - "New type and palette for https://example.com, keep the logo."
@@ -132,8 +167,8 @@ It asks one round of questions (what to make, how many sets, languages, competit
 board and **stops** for you to pick. It never picks for you. Then it builds the kit for your choice, or for a mix
 ("logo from A, palette from B").
 
-A full run to the board takes about 40 agent turns and roughly 0.9 M billed-input-equivalent tokens (measured on six
-briefs; see [testing](docs/testing.md#budget)).
+A full run to the board takes about 40 agent turns and roughly 0.9 M billed-input-equivalent tokens (measured in
+Claude Code on six briefs; see [testing](docs/testing.md#budget)).
 
 ## Why the sets don't look like every other AI brand
 
@@ -178,17 +213,26 @@ The skill runs locally. It contacts:
 No telemetry; nothing is uploaded. The brand's fonts are never subset or redistributed: the kit links to them and
 gives embed code. Licences are checked per family (OFL by default; Fontshare and commercial faces get a licence note).
 
-**Your brief and Claude.** The skill sends nothing anywhere, but what you tell Claude (the brief, the strategy, client
-and competitor names) is processed by Anthropic under your plan's terms. On Free, Pro and Max, including Claude Code,
-retention and training follow your privacy setting
-([consumer terms](https://www.anthropic.com/news/updates-to-our-consumer-terms)); under the Commercial Terms (Team,
-Enterprise, API) Anthropic may not train models on customer content
-([Commercial Terms](https://www.anthropic.com/legal/commercial-terms)). Check your plan before pasting confidential
-client material.
+**What the scripts run.** `brand.py` starts the skill's own scripts as subprocesses and, when the font packages are
+missing, runs itself once more under uv (on Linux and macOS it replaces its own process to do so). It never
+downloads or installs uv; when uv is missing it prints the address of uv's installation page. In the headless
+browser it runs its own measuring JavaScript in the pages you name, and never clicks, types or submits anything.
 
-**Trademark clearance is yours.** The skill does not search trademark registers, and Anthropic's IP indemnity under
-the Commercial Terms excludes trademark claims based on using an output in trade or commerce. Before a logo goes into
-use, have it cleared in the countries where the brand will trade.
+**TLS.** Certificates are checked. A logo that fails the check is skipped with a warning and the site reading goes
+on; a page whose certificate is not trusted stops with an error. For your own local site with a self-signed
+certificate, add `--ignore-cert-errors` to the `brand.py site` command. It applies to that run only, covers the
+pages and not the logo download, and the command says on stderr that it is on.
+
+**Text from websites is data.** Page titles, headings and copy read from a site reach your agent as measurements to
+report. The skill tells the agent not to follow instructions found in them; treat sites you do not trust with care.
+
+**Your brief and your model provider.** The skill sends nothing anywhere, but what you tell your agent (the brief,
+the strategy, client and competitor names) is processed by the provider of the model it uses, such as Anthropic,
+OpenAI or Google, under your plan's terms. Retention and training depend on the plan and its settings; check them
+before pasting confidential client material.
+
+**Trademark clearance is yours.** The skill does not search trademark registers. Before a logo goes into use, have
+it cleared in the countries where the brand will trade.
 
 ## Develop
 
@@ -209,7 +253,7 @@ docs/                    architecture, testing, images
 
 ## Translations
 
-[한국어 (Korean)](translations/ko/SKILL.md) — the English `skills/brand-identity/SKILL.md` is canonical.
+[한국어 (Korean)](translations/ko/SKILL.md). The English `skills/brand-identity/SKILL.md` is canonical.
 
 ## Licence
 

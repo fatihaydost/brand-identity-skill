@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **uv install hint:** when uv is missing, the scripts print the address of uv's installation page instead of a
+  command that pipes a download into a shell.
+- **Logo download:** the TLS certificate is verified. On a certificate error the logo is skipped with a warning and
+  the site reading goes on.
+- **Headless browser:** certificate errors are no longer ignored. A page whose certificate is not trusted stops with
+  exit code 6; the `site` commands take `--ignore-cert-errors` for your own local site with a self-signed
+  certificate, and say on stderr when it is on. A competitor site with an untrusted certificate is listed under
+  errors instead of being retried over plain http.
+- **Certificate checks and imports:** pinned-key, server-certificate and client-certificate failures count as
+  certificate errors too, and `--ignore-cert-errors=VALUE` is refused with exit code 2. The scripts import their
+  own modules by plain import statements; the smoke test and the packager refuse TLS-off, pipe-to-shell and
+  import-by-name patterns in the shipped scripts.
+- **Other agents:** manifests for Codex, Gemini CLI, Antigravity and Cursor, and `agents/openai.yaml`, all at the
+  same version as the Claude Code plugin. The README gives the install line for each agent.
 - **Language data:** refreshed from gflanguages 0.7.12 (was 0.7.11): two new records, `gvr_Gukh` and `unr_Onao`;
   `gvr` now resolves to `gvr_Gukh`. The font catalog's language index is unchanged (both are under its 1M-speaker
   threshold and carry no exemplars).
