@@ -295,15 +295,30 @@ class AuditCase(unittest.TestCase):
         with open(AI_DEFAULTS, encoding="utf-8") as fh:
             entries = json.load(fh)["entries"]
         tags = {t for e in entries for t in (e.get("match") or {}).get("logo_tags") or []}
-        for svg in (HEXAGON, SPARK):
-            for tag, _ in A.cliches(L.inspect_symbol(svg)):
-                self.assertIn(tag, tags)
+        tile = ('<svg viewBox="0 0 100 100"><rect id="tile" x="5" y="5" width="90" height="90" rx="20"/>'
+                '<path id="initial" data-glyphs="A" data-cap="40" data-x="50" data-baseline="70" '
+                'data-anchor="middle" fill="#fff"/></svg>')
+        icon = ('<svg viewBox="0 0 100 100"><path id="line" d="M20 50H80" fill="none" stroke="#000" '
+                'stroke-width="8" stroke-linecap="round"/></svg>')
+        orb = ('<svg viewBox="0 0 100 100"><defs><radialGradient id="g"><stop offset="0" stop-color="#fff"/>'
+               '<stop offset="1" stop-color="#00f"/></radialGradient></defs>'
+               '<circle id="orb" cx="50" cy="50" r="40" fill="url(#g)"/></svg>')
+        swirl = ('<svg viewBox="0 0 100 100">' + "".join(
+            f'<path id="p{i}" d="M50 50L60 10H70Z" transform="rotate({i * 72} 50 50)"/>' for i in range(5)) + '</svg>')
+        found = set()
+        for svg in (HEXAGON, SPARK, tile, icon, orb, swirl):
+            found |= {tag for tag, _ in A.cliches(L.inspect_symbol(svg, font_path=OUTFIT))}
+        self.assertEqual(found, {"hexagon-nodes", "spark", "initial-in-rounded-square", "outline-icon",
+                                 "gradient-orb", "radial-swirl"})  # every detector fires on its fixture
+        self.assertLessEqual(found, tags)
 
     def test_justified_hexagon_clears_both_checks(self):
         why = [{"id": "hexagon-nodes", "why": "the brand is named Hexwell; the user asked for it"}]
         fs = self.run_audit(HEXAGON, mutate=lambda i: i.update(defaults_used=why))
         self.assertIn("logo.cliche", self.ids(fs, "info"))
-        self.assertEqual(pipeline.defaults_findings({"defaults_used": why}, ["hexagon-nodes"]), [])
+        hits = [t for t, _ in A.cliches(L.inspect_symbol(HEXAGON))]
+        self.assertIn("hexagon-nodes", hits)
+        self.assertEqual(pipeline.defaults_findings({"defaults_used": why}, hits), [])
 
     def test_near_equal_and_fill_rule_warnings(self):
         near = ('<svg viewBox="0 0 100 100"><circle id="a" cx="30" cy="50" r="20"/>'
