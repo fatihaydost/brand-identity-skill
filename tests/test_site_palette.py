@@ -419,6 +419,38 @@ class PythonUnits(unittest.TestCase):
         self.assertFalse(a(Path(os.path.abspath(os.sep)).joinpath("etc", "passwd").as_uri(), page)["ok"])
         self.assertFalse(a(page.rsplit("/", 1)[0] + "/../.ssh/id", page)["ok"])
 
+    def test_ignore_cert_errors_with_a_value_is_a_usage_error(self):
+        for value in ("false", "0", "1", ""):
+            with self.assertRaises(M.Die) as cm:
+                M.parse_args(["extract", f"--ignore-cert-errors={value}", "https://x.test"])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("--ignore-cert-errors", str(cm.exception))
+        r = subprocess.run([sys.executable, TOOL, "extract", "https://x.test", "--out", "o", "--ignore-cert-errors=no"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("error: --ignore-cert-errors takes no value", r.stderr)
+
+    def test_certificate_and_pinning_failures_are_cert_errors_other_failures_are_not(self):
+        import cdplib
+
+        class Page:
+            def __init__(self, err):
+                self.err = err
+
+            def goto(self, url, timeout):
+                raise cdplib.NavigationError(f"page.goto: net::{self.err} at {url}")
+
+        for err in ("ERR_CERT_AUTHORITY_INVALID", "ERR_CERT_DATE_INVALID", "ERR_SSL_PINNED_KEY_NOT_IN_CERT_CHAIN",
+                    "ERR_SSL_SERVER_CERT_CHANGED", "ERR_SSL_SERVER_CERT_BAD_FORMAT", "ERR_BAD_SSL_CLIENT_AUTH_CERT"):
+            with self.assertRaises(M.CertError, msg=err) as cm:
+                M.open_page(None, Page(err), "https://x.test/")
+            self.assertEqual(cm.exception.code, 6)
+            self.assertIn("--ignore-cert-errors", str(cm.exception))
+        for err in ("ERR_NAME_NOT_RESOLVED", "ERR_CONNECTION_REFUSED", "ERR_SSL_PROTOCOL_ERROR"):
+            with self.assertRaises(RuntimeError, msg=err) as cm:
+                M.open_page(None, Page(err), "https://x.test/")
+            self.assertNotIsInstance(cm.exception, M.CertError, err)
+
     def test_goto_does_not_depend_on_the_order_of_commit_and_lifecycle_messages(self):
         """A scripted DevTools peer: Page.navigate is answered with the events given, in that order."""
         import types

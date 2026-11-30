@@ -29,7 +29,8 @@ stdout is a short summary meant to be read; the full data (all colours, tokens, 
 extract.json roles are a PROPOSAL with per-role confidence: confirm them with the user, edit
 extract.json if needed, then run apply (it reads the roles from --roles or DIR/extract.json).
 
-Exit codes: 0 ok, 1 failure, 4 no browser, 5 site blocks automated browsers (DIR/blocked.json),
+Exit codes: 0 ok, 1 failure, 2 a flag given a value it does not take (--ignore-cert-errors=X), 4 no browser,
+  5 site blocks automated browsers (DIR/blocked.json),
   6 the site's TLS certificate is not trusted (--ignore-cert-errors for your own local site).
 
 Output layout (DIR): extract.json, logo.png, current/{desktop,mobile,full}.png,
@@ -309,6 +310,10 @@ def settle(S, page):
     page.wait_for_timeout(300)
 
 
+# Chromium's certificate failures: ERR_CERT_*, a pinned key or changed server certificate, a bad client certificate.
+CERT_ERROR_RE = re.compile(r"ERR_CERT|ERR_SSL_(PINNED_KEY|SERVER_CERT)|ERR_BAD_SSL_CLIENT_AUTH_CERT")
+
+
 def open_page(S, page, url, check_block=True):
     try:
         resp = page.goto(url, NAV_TIMEOUT)
@@ -316,7 +321,7 @@ def open_page(S, page, url, check_block=True):
         if e.detail:  # where a timed-out load stopped (stderr only; the error line stays as it was)
             log(f"note: {url}: {e.detail}")
         first = str(e).splitlines()[0].rstrip(".")
-        if "ERR_CERT" in str(e):
+        if CERT_ERROR_RE.search(str(e)):
             raise CertError(f"could not load {url}: {first}. The site's TLS certificate is not trusted; for your own "
                             f"local site with a self-signed certificate, run again with --ignore-cert-errors.") from None
         raise RuntimeError(f"could not load {url}: {first}. If the site blocks headless browsers, "
@@ -1409,6 +1414,8 @@ def parse_args(argv):
             o["_"].append(a)
         else:
             k, eq, v = a[2:].partition("=")
+            if eq and k in BOOL_FLAGS:
+                raise Die(f"--{k} takes no value (got --{k}={v})", 2)
             if not eq:
                 if k in BOOL_FLAGS:
                     v = True
@@ -1443,7 +1450,11 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    a = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        a = parse_args(sys.argv[1:] if argv is None else argv)
+    except Die as e:
+        log(f"error: {e}")
+        return e.code
     cmd, rest = (a["_"][0] if a["_"] else None), a["_"][1:]
     if not cmd or a.get("help") or cmd == "help":
         print(__doc__.strip())
