@@ -381,6 +381,12 @@ def _brand_from_brief(ident, brief):
             b[dst] = brief[src]
 
 
+def error_finding(id, component, exc):
+    """A gate for an exception that one set, component or render raised; the rest of the build goes on."""
+    return finding(id, component, "gate", f"{type(exc).__name__}: {exc}",
+                   suggested_fix="see the message; other sets were built")
+
+
 def build_set(work, rec, entry, brief=None):
     import logo_audit
     set_dir, ident = rec["set_dir"], rec["identity"]
@@ -393,13 +399,22 @@ def build_set(work, rec, entry, brief=None):
     findings = [finding("identity.sync", "cohesion", "gate", e) for e in rec.get("errors") or []
                 if not e.startswith("palette")]
     findings += _keep_checks(ident, work)
-    pal, pf = build_palette(set_dir, ident, (entry or {}).get("palette"), work)
+    try:
+        pal, pf = build_palette(set_dir, ident, (entry or {}).get("palette"), work)
+    except Exception as exc:  # noqa: BLE001 - one component's crash is that component's gate
+        pal, pf = None, [error_finding("palette.error", "palette", exc)]
     findings += pf
-    findings += build_type(set_dir, ident)
+    try:
+        findings += build_type(set_dir, ident)
+    except Exception as exc:  # noqa: BLE001
+        findings.append(error_finding("type.error", "type", exc))
     if pal is not None:
         rec["palette"] = pal
-    _manifest, lf = logo_audit.build_set(rec)
-    findings += [f for f in lf if f["id"] != "logo.sync"]  # sync errors are already gates above
+    try:
+        _manifest, lf = logo_audit.build_set(rec)
+        findings += [f for f in lf if f["id"] != "logo.sync"]  # sync errors are already gates above
+    except Exception as exc:  # noqa: BLE001
+        findings.append(error_finding("logo.error", "logo", exc))
     hits = defaults_matches(ident, pal)
     findings += defaults_findings(ident, hits)
     findings += competitor_findings(work, ident, pal)
@@ -417,14 +432,33 @@ def _finish(state, cross, card):
     err = _save(state["path"], ident)
     if err:
         findings.append(err)
-        ident["audit"]["findings"] = findings
-        ident["audit"]["passed"] = False
+        counts = {s: sum(1 for f in findings if f["severity"] == s) for s in identitylib.SEVERITIES}
+        ident["audit"].update(findings=findings, counts=counts, passed=counts["gate"] == 0)
         _write_json(state["path"], ident)
     return findings
 
 
-def run_build(work, sets=None, site=True):
+def _failed_state(rec, exc):
+    """State of a set whose build raised: one build.error gate on the first component the card shows."""
+    ident = rec["identity"]
+    comps = ident.get("components") or {}
+    comp = next((c for c in ("logo", "type", "palette") if (comps.get(c) or {}).get("mode") in ("new", "refresh")),
+                "cohesion")
+    return {"id": rec["id"], "dir": rec["set_dir"], "path": os.path.join(rec["set_dir"], "identity.json"),
+            "ident": ident, "findings": [error_finding("build.error", comp, exc)], "hits": [],
+            "axes": ident.get("axes") or {}}
+
+
+def _board(work):
+    """identity_board.render, or {"error": message} when it raises (the summary says so; the exit is 1)."""
     import identity_board
+    try:
+        return identity_board.render(work)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def run_build(work, sets=None, site=True):
     import identity_card
     import logolib
     draft = _json(os.path.join(work, "sets.json"), {}) or {}
@@ -436,7 +470,10 @@ def run_build(work, sets=None, site=True):
     records = logolib.sync_symbols(work, sets)
     states = {}
     for rec in records:
-        st = build_set(work, rec, entries.get(rec["id"]), brief)
+        try:
+            st = build_set(work, rec, entries.get(rec["id"]), brief)
+        except Exception as exc:  # noqa: BLE001 - one set's crash must not take down the others
+            st = _failed_state(rec, exc)
         states[rec["id"]] = st
         _finish(st, [], None)  # identity.json on disk before the card reads it
     all_states = dict(states)
@@ -449,10 +486,14 @@ def run_build(work, sets=None, site=True):
     cross = cohesion_findings(all_states)
     for sid, st in states.items():
         _finish(st, cross, None)
-        card = identity_card.render(st["dir"])
+        try:
+            card = identity_card.render(st["dir"])
+            card_fs = [f for f in card["findings"] if f["severity"] != "info"]
+        except Exception as exc:  # noqa: BLE001
+            card, card_fs = None, [error_finding("card.render-error", "card", exc)]
         st["card"] = card
-        st["final"] = _finish(st, cross, [f for f in card["findings"] if f["severity"] != "info"])
-    board = identity_board.render(work)
+        st["final"] = _finish(st, cross, card_fs)
+    board = _board(work)
     site_line = None
     if site and brief.get("site") and _optional("site_preview"):
         import site_preview
@@ -467,7 +508,7 @@ def run_build(work, sets=None, site=True):
             code, buf = 1, io.StringIO(str(e))
         last = (buf.getvalue().strip().splitlines() or [""])[-1][:120]
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
-        board = identity_board.render(work)
+        board = _board(work)
     board["skipped"] = []  # nothing is skipped yet
     return states, board, site_line
 
@@ -491,14 +532,22 @@ def _summary(states, board, site_line, full=False):
                  if f.get("id") == "i18n.missing"), None)
     if i18n:  # once for the run: the labels of every output are affected, not one set
         lines.append(f"warn i18n.missing: {i18n['message']}"[:170] + f" → {i18n.get('suggested_fix') or ''}"[:200])
-    lines.append(f"review: {board['review']}")
-    lines.append(f"board: {board['board']} · table: {board['table']}")
+    tail = []  # board, review and site lines survive the cap
+    if board.get("error"):
+        failed = True
+        tail.append(f"board: failed: {board['error']}"[:300])
+    else:
+        tail.append(f"review: {board['review']}")
+        tail.append(f"board: {board['board']} · table: {board['table']}")
+        tail += [f"{f['severity']} {f['id']}: {f['message']}"[:300] for f in board.get("board_findings") or []
+                 if f["id"] == "board.set-unreadable"]
     if site_line:
-        lines.append(site_line)
-    text = "\n".join(lines)
+        tail.append(site_line)
+    text = "\n".join(lines + tail)
     if not full and len(text.encode()) > STDOUT_CAP:
-        text = text.encode()[:STDOUT_CAP - 60].decode("utf-8", "ignore").rsplit("\n", 1)[0]
-        text += "\n... details: sets/X/identity.json audit (--full)"
+        room = max(STDOUT_CAP - len("\n".join(tail).encode()) - 60, 300)
+        text = "\n".join(lines).encode()[:room].decode("utf-8", "ignore").rsplit("\n", 1)[0]
+        text += "\n... details: sets/X/identity.json audit (--full)\n" + "\n".join(tail)
     return text, failed
 
 

@@ -1,4 +1,5 @@
-"""`brand.py build --json` render lists over a cold, a no-op and a one-set (`--sets B`) build.
+"""`brand.py build --json` render lists over a cold, a no-op and a one-set (`--sets B`) build; per-set failure
+isolation (one broken set, a broken browser).
 
 Needs a Chromium-based browser for the card render; skipped when none is installed.
 """
@@ -28,13 +29,31 @@ def run_brand(*args, env=None, cwd=None):
 
 def snapshot(root):
     """Relative path -> (st_mtime_ns, st_size) for every file under root."""
-    out = {}
-    for d, _dirs, files in os.walk(root):
-        for name in files:
-            p = os.path.join(d, name)
-            st = os.stat(p)
-            out[os.path.relpath(p, root).replace(os.sep, "/")] = (st.st_mtime_ns, st.st_size)
-    return out
+    return bench_build.snapshot(root, [""])
+
+
+def make_work(tmp, n):
+    """`brand.py init` in tmp with an isolated font cache and n offline sets; returns (work, env, draft)."""
+    cache = os.path.join(tmp, "xdg-cache")
+    os.makedirs(cache)
+    env = {**os.environ, "XDG_CACHE_HOME": cache}
+    r = run_brand("init", "Ferrow", "--sets", str(n), "--langs", "en", "--numbers", env=env, cwd=tmp)
+    if r.returncode != 0:
+        raise RuntimeError(f"init failed: {r.stderr}")
+    work = os.path.join(tmp, "brand-identity", "ferrow")
+    draft = bench_build.offline_draft(n)
+    write_draft(work, draft)
+    return work, env, draft
+
+
+def write_draft(work, draft):
+    with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
+        json.dump(draft, fh)
+
+
+def identity(work, sid):
+    with open(os.path.join(work, "sets", sid, "identity.json"), encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
@@ -42,25 +61,20 @@ class Incremental(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cache = os.path.join(cls.tmp, "xdg-cache")
-        os.makedirs(cache)
-        cls.env = {**os.environ, "XDG_CACHE_HOME": cache}
-        r = run_brand("init", "Ferrow", "--sets", "3", "--langs", "en", "--numbers", env=cls.env, cwd=cls.tmp)
-        assert r.returncode == 0, r.stderr
-        cls.work = os.path.join(cls.tmp, "brand-identity", "ferrow")
-        draft = bench_build.offline_draft(3)
-        sets_json = os.path.join(cls.work, "sets.json")
-        with open(sets_json, "w", encoding="utf-8") as fh:
-            json.dump(draft, fh)
+        cls.work, cls.env, draft = make_work(cls.tmp, 3)
         cls.cold = run_brand("build", cls.work, "--json", env=cls.env)
         cls.snap_cold = snapshot(cls.work)
         cls.noop = run_brand("build", cls.work, "--json", env=cls.env)
         cls.snap_noop = snapshot(cls.work)
         draft["sets"][1]["identity"]["set"]["name"] += " II"
-        with open(sets_json, "w", encoding="utf-8") as fh:
-            json.dump(draft, fh)
+        write_draft(cls.work, draft)
         cls.sets_b = run_brand("build", cls.work, "--sets", "B", "--json", env=cls.env)
         cls.snap_sets_b = snapshot(cls.work)
+
+    def test_every_build_exits_cleanly(self):
+        for name in ("cold", "noop", "sets_b"):
+            r = getattr(self, name)
+            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
 
     @classmethod
     def tearDownClass(cls):
@@ -75,6 +89,67 @@ class Incremental(unittest.TestCase):
         self.assertIn("sets/A/card.png", data["rendered"])
         self.assertIn("board.png", data["rendered"])
         self.assertIn("review.png", data["rendered"])
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Isolation(unittest.TestCase):
+    """Set B's display face has no family (the type step raises); C's axes are off the -2..+2 scale (its
+    identity.json cannot be read back, so its card cannot render)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, env, draft = make_work(cls.tmp, 3)
+        del draft["sets"][1]["identity"]["type"]["display"]["family"]
+        draft["sets"][2]["identity"]["axes"] = {"warm_cool": 9, "quiet_loud": 1}
+        write_draft(cls.work, draft)
+        cls.r = run_brand("build", cls.work, env=env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def line(self, sid):
+        return next(x for x in self.r.stdout.splitlines() if x.startswith(sid))
+
+    def test_one_broken_set_does_not_stop_the_others(self):
+        self.assertEqual(self.r.returncode, 1, self.r.stdout + self.r.stderr)
+        self.assertNotIn("Traceback", self.r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "sets", "A", "card.png")))
+        self.assertTrue(identity(self.work, "A")["audit"]["passed"])
+        self.assertIn("✔", self.line("A"))
+        self.assertIn("✘", self.line("B"))
+        self.assertIn("✘", self.line("C"))
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "board.png")))
+        self.assertIn("board.set-unreadable", self.r.stdout)  # C's identity.json cannot be read back
+
+    def test_gate_counts_match_findings(self):
+        for sid in "ABC":
+            audit = identity(self.work, sid)["audit"]
+            gates = sum(f["severity"] == "gate" for f in audit["findings"])
+            self.assertEqual(audit["counts"]["gate"], gates, sid)
+            self.assertEqual(audit["passed"], audit["counts"]["gate"] == 0, sid)
+
+    def test_broken_set_gate_names_the_component(self):
+        ids_b = {f["id"] for f in identity(self.work, "B")["audit"]["findings"]}
+        self.assertTrue(ids_b & {"type.error", "type.display.resolve"}, ids_b)
+        ids_c = {f["id"] for f in identity(self.work, "C")["audit"]["findings"]}
+        self.assertIn("card.render-error", ids_b | ids_c)
+
+
+@unittest.skipIf(os.name == "nt" or not shutil.which("false"), "needs a `false` executable")
+class Broken(unittest.TestCase):
+    def test_broken_browser_is_a_gate_per_set(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 2)
+        r = run_brand("build", work, env={**env, "BRAND_IDENTITY_BROWSER": shutil.which("false")})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        for sid in "AB":
+            ids = {f["id"] for f in identity(work, sid)["audit"]["findings"]}
+            self.assertIn("card.render-error", ids, sid)
+        self.assertIn("board: failed:", r.stdout)
 
 
 if __name__ == "__main__":

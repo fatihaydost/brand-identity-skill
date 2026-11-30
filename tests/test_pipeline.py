@@ -57,6 +57,23 @@ class Build(unittest.TestCase):
         # brief fields reach the identity
         self.assertEqual(states["A"]["ident"]["brand"]["name"], "Ferrow")
 
+    def test_failed_component_still_gets_a_failed_card(self):
+        import logo_audit
+        from unittest import mock
+        real = logo_audit.build_set
+
+        def f(rec, *a, **kw):
+            if rec["id"] == "B":
+                raise RuntimeError("boom")
+            return real(rec, *a, **kw)
+
+        with mock.patch("logo_audit.build_set", side_effect=f):
+            states, _, _ = pipeline.run_build(self.work, site=False)
+        self.assertIn("logo.error", {f["id"] for f in states["B"]["final"]})
+        with open(os.path.join(self.work, "sets", "B", "card.html"), encoding="utf-8") as fh:
+            self.assertIn("is-failed", fh.read())
+        self.assertFalse([f for f in states["A"]["final"] if f["severity"] == "gate"])
+
     def test_text_in_symbol_is_a_gate(self):
         draft = offline_sets(1)
         draft["sets"][0]["symbol_svg"] = '<svg viewBox="0 0 100 100"><text x="10" y="50">F</text></svg>'

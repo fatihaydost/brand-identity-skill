@@ -333,22 +333,39 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None):
     dirs = identitylib.set_dirs(work)
     if not dirs:
         raise FileNotFoundError(f"no sets under {work}/sets (expected sets/A/identity.json, ...)")
-    infos = [pl.load_set(d) for d in dirs]
+    infos, unreadable = [], []
+    for d in dirs:
+        try:
+            infos.append(pl.load_set(d))
+        except identitylib.IdentityError as exc:  # left off the board and the table; its own build has the gate
+            unreadable.append(identitylib.finding("board.set-unreadable", "card", "warn",
+                                                  f"set {os.path.basename(d)} left off the board: {exc}",
+                                                  suggested_fix="fix its identity.json and build again"))
+    if not infos:
+        raise RuntimeError(f"no readable set under {work}/sets")
     results, cards = {}, {}
+
+    def card(info):
+        try:
+            r = identity_card.render(info["dir"], date_str=date_str)
+        except Exception as exc:  # noqa: BLE001 - one card's crash is that set's gate, not the board's
+            results[info["dir"]] = [identitylib.finding("card.render-error", "card", "gate",
+                                                        f"{type(exc).__name__}: {exc}",
+                                                        suggested_fix="see the message; other sets were built")]
+            return
+        cards[info["dir"]] = r
+        results[info["dir"]] = r["findings"]
+
     for info in infos:
         if rerender or _stale(info["dir"]):
-            r = identity_card.render(info["dir"], date_str=date_str)
-            cards[info["dir"]] = r
-            results[info["dir"]] = r["findings"]
+            card(info)
         else:
             cached = os.path.join(work, ".cache", "cards", f"{info['identity']['set']['id']}.json")
             try:
                 with open(cached, encoding="utf-8") as fh:
                     results[info["dir"]] = json.load(fh)
             except (OSError, ValueError):
-                r = identity_card.render(info["dir"], date_str=date_str)
-                cards[info["dir"]] = r
-                results[info["dir"]] = r["findings"]
+                card(info)
     t = _t(infos)
     page, width = board_page(infos, results, work, date_str, t)
     css, font = pl.read_template("board", "board.css"), _frame_font()
@@ -366,7 +383,7 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None):
     table = os.path.join(work, "table.md")
     with open(table, "w", encoding="utf-8") as fh:
         fh.write(table_md(infos, results, t))
-    findings = render_png.probe_findings(board, component="card") + t.findings("card")
+    findings = render_png.probe_findings(board, component="card") + t.findings("card") + unreadable
     return {"board": board["png"], "board_html": board_html, "review": review["png"], "table": table,
             "cards": {os.path.basename(k): v["png"] for k, v in cards.items()},
             "card_findings": {os.path.basename(k): v for k, v in results.items()}, "board_findings": findings,
