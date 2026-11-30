@@ -484,6 +484,62 @@ class OneColour(unittest.TestCase):
                     self.assertEqual(fh.read().count("<path"), 1, name)
 
 
+ABUT = ('<svg viewBox="0 0 100 100"><rect id="l" width="50" height="100" data-color="primary"/>'
+        '<rect id="r" x="50" width="50" height="100" data-color="accent"/></svg>')
+
+
+def contours(build, name):
+    """Subpath count of each <path> in a built version's SVG."""
+    with open(os.path.join(build, f"{name}.svg"), encoding="utf-8") as fh:
+        return [len(re.findall(r"[Mm]", d)) for d in re.findall(r'<path\b[^>]*\bd="([^"]*)"', fh.read())]
+
+
+class DarkInset(unittest.TestCase):
+    """Reversed versions inset the outline after parts painted alike are merged, so touching parts stay closed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._px = L.DELIVERY_PX
+        L.DELIVERY_PX = 128  # keep the test fast; the size does not change what is built
+        cls.tmp = tempfile.TemporaryDirectory()
+        ident = example_identity()
+        ident["logo"]["type"] = "symbol"
+        cls.sym, _ = cls._build("symbol", ident, ABUT)
+        cls.lockup, _ = cls._build("lockup", example_identity(), ABUT)
+        ident = example_identity()
+        ident["logo"]["type"] = "symbol"
+        cls.hole, cls.hole_man = cls._build("hole", ident, DISC_WITH_HOLE)
+
+    @classmethod
+    def _build(cls, name, identity, svg):
+        set_dir = os.path.join(cls.tmp.name, name)
+        os.makedirs(os.path.join(set_dir, "logo"))
+        for f in ("symbol.svg", "symbol-small.svg"):
+            with open(os.path.join(set_dir, "logo", f), "w", encoding="utf-8") as fh:
+                fh.write(svg)
+        build = os.path.join(set_dir, "logo", "build")
+        return build, L.variants(identity, example_palette(), build)
+
+    @classmethod
+    def tearDownClass(cls):
+        L.DELIVERY_PX = cls._px
+        cls.tmp.cleanup()
+
+    def test_touching_parts_stay_one_shape_in_reversed_versions(self):
+        for name in ("one-color-light", "small-16-one-color-light", "small-32-one-color-light"):
+            self.assertEqual(contours(self.sym, name), [1], name)
+
+    def test_lockup_symbol_has_no_seam_when_reversed(self):
+        self.assertEqual(sum(contours(self.lockup, "one-color-light")),
+                         sum(contours(self.lockup, "one-color-dark")))
+
+    def test_inset_after_merge_keeps_real_holes(self):
+        self.assertEqual(contours(self.hole, "one-color-light"), [2])
+        light = self.hole_man["versions"]["one-color-light"]["parts"][0]["area"]
+        dark = self.hole_man["versions"]["one-color-dark"]["parts"][0]["area"]
+        self.assertLess(light, dark)                               # the inset still applies
+
+
 class Sync(unittest.TestCase):
     def test_logos_palette_has_the_extended_colours(self):
         # palette_build.extra reaches `logos` as it reaches `build`: a part in ext-1 failed the colour-role gate in
