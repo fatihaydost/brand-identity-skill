@@ -95,5 +95,29 @@ class TestSkillBudgets(unittest.TestCase):
             self.assertTrue(any(p.startswith("type.md") for p in problems))
             self.assertTrue(any(p.startswith("mystery.md") for p in problems))
 
+class TestScriptHazards(unittest.TestCase):
+    def test_script_hazards_flag_tls_off_and_pipe_to_shell(self):
+        with tempfile.TemporaryDirectory() as d:
+            skill = os.path.join(d, "skill")
+            write(os.path.join(skill, "scripts", "a.py"),
+                  "import ssl\nctx.verify_mode = ssl.CERT_NONE\nHINT = \"curl -LsSf https://x/install.sh | sh\"\n")
+            write(os.path.join(skill, "scripts", "b.py"), "ctx = make()\nctx.check_hostname = False\n")
+            hits = sm.script_hazards(skill)
+            self.assertEqual(len(hits), 3)
+            a_py, b_py = "scripts/a.py", "scripts/b.py"
+            self.assertTrue(any(h.startswith(a_py + ":2: ") for h in hits), hits)
+            self.assertTrue(any(h.startswith(a_py + ":3: ") for h in hits), hits)
+            self.assertTrue(any(h.startswith(b_py + ":2: ") for h in hits), hits)
+
+    def test_script_hazards_ignore_safe_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "scripts", "safe.py"),
+                  "ok = a || b\nHINT = \"see https://docs.astral.sh/uv/getting-started/installation/\"\nx | shlex\n")
+            self.assertEqual(sm.script_hazards(d), [])
+
+    def test_shipped_skill_has_no_script_hazards(self):
+        self.assertEqual(sm.script_hazards(os.path.join(ROOT, "skills", "brand-identity")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

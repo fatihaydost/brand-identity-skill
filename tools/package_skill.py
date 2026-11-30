@@ -6,7 +6,8 @@
 
 Refuses to package when SKILL.md is missing, its frontmatter uses a field outside the Agent Skills spec (name,
 description, license, compatibility, metadata, allowed-tools), SKILL.md is over 8 KB or its description over
-600 characters, or a reference card is over its docs/architecture.md section 8 cap. The zip leaves out evals/, __pycache__, *.pyc
+600 characters, a reference card is over its docs/architecture.md section 8 cap, or a shipped file carries a
+TLS-off or pipe-to-shell pattern (tools/skillmeta.py HAZARDS). The zip leaves out evals/, __pycache__, *.pyc
 and node_modules, and carries LICENSE plus the repository's THIRD_PARTY_NOTICES.md (bundled fonts and data keep
 their licences with them). Standard library only.
 """
@@ -37,6 +38,7 @@ def preflight():
     reasons = skillmeta.check_frontmatter(text, NAME)
     reasons += skillmeta.check_budgets(SKILL_DIR, text)
     reasons += skillmeta.check_reference_caps(os.path.join(SKILL_DIR, "references"))
+    reasons += skillmeta.script_hazards(SKILL_DIR)
     for needed in (os.path.join(SKILL_DIR, "LICENSE"), NOTICES):
         if not os.path.isfile(needed):
             reasons.append(f"{os.path.relpath(needed, ROOT)} not found (the zip must carry its licences)")

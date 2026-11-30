@@ -136,3 +136,34 @@ def check_reference_caps(ref_dir):
         elif size > cap * 1024:
             problems.append(f"{fn} is {size} bytes (cap {cap * 1024})")
     return problems
+
+
+# Patterns no shipped file may carry: TLS verification switched off, or a download piped into a shell.
+HAZARDS = (
+    ("TLS verification off (CERT_NONE)", re.compile(r"CERT_NONE")),
+    ("TLS hostname check off", re.compile(r"check_hostname\s*=\s*False")),
+    ("unverified TLS context", re.compile(r"_create_unverified_context")),
+    ("pipe to a shell", re.compile(r"\|\s*(sh|bash|zsh|iex)\b")),
+)
+HAZARD_SUFFIXES = (".py", ".js", ".sh", ".ps1", ".md", ".html")
+HAZARD_SKIP_DIRS = {"__pycache__", "node_modules"}
+
+
+def script_hazards(skill_dir):
+    """Scan the skill's scripts and text for HAZARDS. Returns "<relpath>:<line>: <label>" strings (empty = ok)."""
+    hits = []
+    for here, subdirs, files in os.walk(skill_dir):
+        subdirs[:] = sorted(d for d in subdirs if d not in HAZARD_SKIP_DIRS)
+        for fn in sorted(files):
+            if not fn.endswith(HAZARD_SUFFIXES):
+                continue
+            path = os.path.join(here, fn)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    lines = fh.read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            rel = os.path.relpath(path, skill_dir).replace(os.sep, "/")
+            for n, line in enumerate(lines, 1):
+                hits += [f"{rel}:{n}: {label}" for label, rx in HAZARDS if rx.search(line)]
+    return hits

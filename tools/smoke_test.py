@@ -164,6 +164,11 @@ def check_removed_traces():
     verdict(not hits, "no removed flags or files in the skill (" + ", ".join(REMOVED) + ")", "\n".join(hits))
 
 
+def check_script_hazards():
+    hits = skillmeta.script_hazards(SKILL)
+    verdict(not hits, "no TLS-off or pipe-to-shell pattern in the skill", "\n".join(hits))
+
+
 def has_cli(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
         return "__main__" in fh.read()
@@ -287,6 +292,7 @@ def main():
         check_skill_md()
         check_references()
         check_removed_traces()
+        check_script_hazards()
         check_help()
         check_templates()
         palette = check_colour_chain(tmp)
