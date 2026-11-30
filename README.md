@@ -15,8 +15,8 @@
 
 An Agent Skill that designs a brand identity as one system: **logo, typography and colour palette built together
 from one idea**, measured, shown side by side as identity cards, and handed over as a brand guidelines kit for the
-set you pick. It runs in coding agents that can run Python and a local browser, such as Claude Code, Codex, Gemini
-CLI, Antigravity and Cursor.
+set you pick. It is built for coding agents that can run Python and a local browser, such as Claude Code, Codex,
+Gemini CLI, Antigravity and Cursor; it is tested end to end in Claude Code.
 
 ![24 logos for 24 different brands, all made by the skill](docs/images/hero.jpg)
 
@@ -213,15 +213,17 @@ The skill runs locally. It contacts:
 No telemetry; nothing is uploaded. The brand's fonts are never subset or redistributed: the kit links to them and
 gives embed code. Licences are checked per family (OFL by default; Fontshare and commercial faces get a licence note).
 
-**What the scripts run.** `brand.py` starts the skill's own scripts as subprocesses and, when the font packages are
-missing, runs itself once more under uv (on Linux and macOS it replaces its own process to do so). It never
-downloads or installs uv; when uv is missing it prints the address of uv's installation page. In the headless
-browser it runs its own measuring JavaScript in the pages you name, and never clicks, types or submits anything.
+**What the scripts run.** `brand.py` starts the skill's own scripts as subprocesses. When the font packages are
+missing, `brand.py` and the other entry scripts run themselves once more under uv, or under the skill's cached
+environment if one exists (on Linux and macOS the script replaces its own process to do so). They never download or install uv;
+`brand.py check` gives the address of uv's installation page. In the headless browser the scripts run their own
+measuring JavaScript in the pages you name, and never click, type or submit anything.
 
 **TLS.** Certificates are checked. A logo that fails the check is skipped with a warning and the site reading goes
 on; a page whose certificate is not trusted stops with an error. For your own local site with a self-signed
 certificate, add `--ignore-cert-errors` to the `brand.py site` command. It applies to that run only, covers the
-pages and not the logo download, and the command says on stderr that it is on.
+pages and not the logo download, and the command says on stderr that it is on. In `competitors`, a site with an
+untrusted certificate is listed as failed and the run goes on.
 
 **Text from websites is data.** Page titles, headings and copy read from a site reach your agent as measurements to
 report. The skill tells the agent not to follow instructions found in them; treat sites you do not trust with care.

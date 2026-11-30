@@ -14,8 +14,8 @@
   certificate errors too, and `--ignore-cert-errors=VALUE` is refused with exit code 2. The scripts import their
   own modules by plain import statements; the smoke test and the packager refuse TLS-off, pipe-to-shell and
   import-by-name patterns in the shipped scripts.
-- **Other agents:** manifests for Codex, Gemini CLI, Antigravity and Cursor, and `agents/openai.yaml`, all at the
-  same version as the Claude Code plugin. The README gives the install line for each agent.
+- **Other agents:** manifests for Codex, Gemini CLI, Antigravity and Cursor, all at the same version as the Claude
+  Code plugin, and `agents/openai.yaml` for Codex's skill listing. The README gives the install line for each agent.
 - **Language data:** refreshed from gflanguages 0.7.12 (was 0.7.11): two new records, `gvr_Gukh` and `unr_Onao`;
   `gvr` now resolves to `gvr_Gukh`. The font catalog's language index is unchanged (both are under its 1M-speaker
   threshold and carry no exemplars).
