@@ -3,6 +3,7 @@ import contextlib
 import copy
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -14,10 +15,12 @@ SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 TEMPLATES = os.path.join(ROOT, "skills", "brand-identity", "templates")
 FONTS = os.path.join(ROOT, "tests", "fixtures", "fonts")
 OUTFIT = os.path.join(FONTS, "Outfit[wght].ttf")
+AI_DEFAULTS = os.path.join(ROOT, "skills", "brand-identity", "assets", "ai-defaults.json")
 sys.path.insert(0, SCRIPTS)
 
 import logo_audit as A  # noqa: E402
 import logolib as L  # noqa: E402
+import pipeline  # noqa: E402
 
 
 def example_identity():
@@ -40,6 +43,17 @@ CLEAN = ('<svg viewBox="0 0 100 100"><circle id="disc" cx="50" cy="50" r="40" da
 DISC_DOT = ('<svg viewBox="0 0 100 100"><circle id="disc" cx="50" cy="50" r="40" data-color="primary"/>'
             '<circle id="hole" cx="50" cy="50" r="15" data-op="subtract"/>'
             '<circle id="dot" cx="50" cy="50" r="6" data-color="accent"/></svg>')
+
+
+HEXAGON = ('<svg viewBox="0 0 100 100"><polygon id="hex" points="'
+           + " ".join(f"{50 + 40 * math.cos(math.radians(60 * i)):.3f},{50 + 40 * math.sin(math.radians(60 * i)):.3f}"
+                      for i in range(6)) + '"/></svg>')
+
+
+SPARK = ('<svg viewBox="0 0 100 100"><polygon id="spark" points="'
+         + " ".join(f"{50 + (40 if i % 2 == 0 else 12) * math.cos(math.radians(45 * i)):.3f},"
+                    f"{50 + (40 if i % 2 == 0 else 12) * math.sin(math.radians(45 * i)):.3f}" for i in range(8))
+         + '"/></svg>')
 
 
 def coloured_ground_palette():
@@ -261,29 +275,35 @@ class AuditCase(unittest.TestCase):
         self.assertNotIn("logo.font-license", self.ids(self.run_audit(CLEAN, mutate=permitted)))
 
     def test_cliche_flag_and_justification(self):
-        import math
-        pts = " ".join(f"{50 + 40 * math.cos(math.radians(60 * i)):.3f},{50 + 40 * math.sin(math.radians(60 * i)):.3f}"
-                       for i in range(6))
-        hexagon = f'<svg viewBox="0 0 100 100"><polygon id="hex" points="{pts}"/></svg>'
-        fs = self.run_audit(hexagon)
+        fs = self.run_audit(HEXAGON)
         self.assertIn("logo.cliche", self.ids(fs, "warn"))
 
         def justified(ident):
-            ident["defaults_used"] = [{"id": "hexagon", "why": "the brand is named Hexwell; the user asked for it"}]
-        fs = self.run_audit(hexagon, mutate=justified)
+            ident["defaults_used"] = [{"id": "hexagon-nodes", "why": "the brand is named Hexwell; the user asked for it"}]
+        fs = self.run_audit(HEXAGON, mutate=justified)
         self.assertNotIn("logo.cliche", self.ids(fs, "warn"))
         self.assertIn("logo.cliche", self.ids(fs, "info"))
 
         def empty_why(ident):
-            ident["defaults_used"] = [{"id": "hexagon", "why": ""}]
-        self.assertIn("logo.cliche", self.ids(self.run_audit(hexagon, mutate=empty_why), "gate"))
+            ident["defaults_used"] = [{"id": "hexagon-nodes", "why": ""}]
+        self.assertIn("logo.cliche", self.ids(self.run_audit(HEXAGON, mutate=empty_why), "gate"))
 
     def test_spark_detector(self):
-        import math
-        pts = " ".join(f"{50 + (40 if i % 2 == 0 else 12) * math.cos(math.radians(45 * i)):.3f},"
-                       f"{50 + (40 if i % 2 == 0 else 12) * math.sin(math.radians(45 * i)):.3f}" for i in range(8))
-        rep = L.inspect_symbol(f'<svg viewBox="0 0 100 100"><polygon id="spark" points="{pts}"/></svg>')
-        self.assertIn("spark", [t for t, _e in A.cliches(rep)])
+        self.assertIn("spark", [t for t, _e in A.cliches(L.inspect_symbol(SPARK))])
+
+    def test_cliche_tags_are_ai_defaults_tags(self):
+        with open(AI_DEFAULTS, encoding="utf-8") as fh:
+            entries = json.load(fh)["entries"]
+        tags = {t for e in entries for t in (e.get("match") or {}).get("logo_tags") or []}
+        for svg in (HEXAGON, SPARK):
+            for tag, _ in A.cliches(L.inspect_symbol(svg)):
+                self.assertIn(tag, tags)
+
+    def test_justified_hexagon_clears_both_checks(self):
+        why = [{"id": "hexagon-nodes", "why": "the brand is named Hexwell; the user asked for it"}]
+        fs = self.run_audit(HEXAGON, mutate=lambda i: i.update(defaults_used=why))
+        self.assertIn("logo.cliche", self.ids(fs, "info"))
+        self.assertEqual(pipeline.defaults_findings({"defaults_used": why}, ["hexagon-nodes"]), [])
 
     def test_near_equal_and_fill_rule_warnings(self):
         near = ('<svg viewBox="0 0 100 100"><circle id="a" cx="30" cy="50" r="20"/>'
