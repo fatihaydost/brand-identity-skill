@@ -37,6 +37,40 @@ def no_wght_font(dest_dir):
     return out
 
 
+def overlap_vf(dest_dir, cjk=True):
+    """Two-glyph variable font, each glyph two overlapping rectangles; uni4E00 is mapped to U+4E00 when cjk."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib.tables.TupleVariation import TupleVariation
+
+    def two_boxes():
+        pen = TTGlyphPen(None)
+        for x0, y0, x1, y1 in ((100, 0, 400, 600), (300, 200, 600, 800)):
+            pen.moveTo((x0, y0))
+            pen.lineTo((x0, y1))
+            pen.lineTo((x1, y1))
+            pen.lineTo((x1, y0))
+            pen.closePath()
+        return pen.glyph()
+
+    names = [".notdef", "A", "uni4E00"]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({0x41: "A", (0x4E00 if cjk else 0x42): "uni4E00"})
+    fb.setupGlyf({n: two_boxes() for n in names})
+    fb.setupHorizontalMetrics({n: (700, 100) for n in names})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Ovl", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    fb.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+    shift = [(10, 0)] * 4 + [(0, 0)] * 4 + [(0, 0)] * 4  # first contour x+10; 4 phantom points
+    fb.setupGvar({n: [TupleVariation({"wght": (0, 1, 1)}, list(shift))] for n in names})
+    out = os.path.join(dest_dir, "Ovl[wght].ttf" if cjk else "OvlLatin[wght].ttf")
+    fb.save(out)
+    return out
+
+
 class TempCache(unittest.TestCase):
     """Every test gets its own XDG cache so nothing touches ~/.cache."""
 
@@ -233,6 +267,18 @@ class TestResolveFont(TempCache):
     def test_other_unknown_axes_still_fail_on_a_font_without_wght(self):
         with self.assertRaisesRegex(tl.FontError, "XROT 100..900"):
             tl.resolve_font("NoWght", {"opsz": 14}, file=no_wght_font(self.tmp))
+
+    def test_cjk_glyphs_keep_overlaps_latin_glyphs_lose_them(self):
+        f = TTFont(str(tl.resolve_font("Ovl", {"wght": 600}, file=overlap_vf(self.tmp))))
+        a, han = f["glyf"]["A"], f["glyf"]["uni4E00"]
+        self.assertEqual(a.numberOfContours, 1)
+        self.assertFalse(any(fl & 0x40 for fl in a.flags))
+        self.assertEqual(han.numberOfContours, 2)
+        self.assertTrue(han.flags[0] & 0x40)
+
+    def test_font_without_cjk_removes_every_overlap(self):
+        f = TTFont(str(tl.resolve_font("Ovl", {"wght": 600}, file=overlap_vf(self.tmp, cjk=False))))
+        self.assertEqual([f["glyf"][g].numberOfContours for g in ("A", "uni4E00")], [1, 1])
 
     def test_sources_that_are_not_downloaded(self):
         for src in ("fontshare", "commercial", "user"):
