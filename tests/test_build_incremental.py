@@ -71,14 +71,14 @@ class Incremental(unittest.TestCase):
         cls.sets_b = run_brand("build", cls.work, "--sets", "B", "--json", env=cls.env)
         cls.snap_sets_b = snapshot(cls.work)
 
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
     def test_every_build_exits_cleanly(self):
         for name in ("cold", "noop", "sets_b"):
             r = getattr(self, name)
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_json_keeps_set_keys_and_adds_render_lists(self):
         data = json.loads(self.cold.stdout)
@@ -150,6 +150,9 @@ class Broken(unittest.TestCase):
             ids = {f["id"] for f in identity(work, sid)["audit"]["findings"]}
             self.assertIn("card.render-error", ids, sid)
         self.assertIn("board: failed:", r.stdout)
+        js = run_brand("build", work, "--json", env={**env, "BRAND_IDENTITY_BROWSER": shutil.which("false")})
+        self.assertNotIn("Traceback", js.stderr)
+        self.assertTrue(json.loads(js.stdout)["board"]["error"], js.stdout)
 
 
 if __name__ == "__main__":

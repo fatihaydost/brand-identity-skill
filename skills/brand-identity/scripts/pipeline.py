@@ -301,13 +301,15 @@ def competitor_findings(work, ident, pal):
 
 def cohesion_findings(states):
     """Cross-set warnings (heuristic, uncalibrated): sets should differ on >= 2 axes by >= 2 steps; at least one
-    set should be free of AI-defaults matches."""
+    set should be free of AI-defaults matches. Axis values that are not integers (the set's contract gate says so)
+    are left out."""
     out, close = [], []
     ids = sorted(states)
+    num = lambda v: isinstance(v, int) and not isinstance(v, bool)  # noqa: E731
     for i, a in enumerate(ids):
         for b in ids[i + 1:]:
-            xa, xb = states[a]["axes"], states[b]["axes"]
-            far = [k for k in set(xa) & set(xb) if abs(xa[k] - xb[k]) >= 2]
+            xa, xb = (x if isinstance(x, dict) else {} for x in (states[a]["axes"], states[b]["axes"]))
+            far = [k for k in set(xa) & set(xb) if num(xa[k]) and num(xb[k]) and abs(xa[k] - xb[k]) >= 2]
             if len(far) < 2:
                 close.append(f"{a}–{b}")
     if close:
@@ -481,7 +483,9 @@ def run_build(work, sets=None, site=True):
         sid = os.path.basename(d)
         if sid not in all_states:
             ident = _json(os.path.join(d, "identity.json"), {})
-            all_states[sid] = {"axes": ident.get("axes") or {},
+            ident = ident if isinstance(ident, dict) else {}
+            axes = ident.get("axes")
+            all_states[sid] = {"axes": axes if isinstance(axes, dict) else {},
                                "hits": defaults_matches(ident, _json(os.path.join(d, "palette.json")))}
     cross = cohesion_findings(all_states)
     for sid, st in states.items():
@@ -565,6 +569,8 @@ def cli_build(args):
         out = {sid: {"findings": st.get("final"), "defaults": st["hits"]} for sid, st in states.items()}
         out["rendered"] = [os.path.relpath(p, work).replace(os.sep, "/") for p in identity_card.RENDERS[n0:]]
         out["skipped"] = board.get("skipped") or []
+        out["board"] = {"error": board["error"]} if board.get("error") else {
+            "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"]}
         print(json.dumps(out, indent=1, default=str))
         return 0
     text, failed = _summary(states, board, site_line, getattr(args, "full", False))

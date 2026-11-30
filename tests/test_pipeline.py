@@ -62,17 +62,46 @@ class Build(unittest.TestCase):
         from unittest import mock
         real = logo_audit.build_set
 
-        def f(rec, *a, **kw):
+        def fake_build_set(rec, *a, **kw):
             if rec["id"] == "B":
                 raise RuntimeError("boom")
             return real(rec, *a, **kw)
 
-        with mock.patch("logo_audit.build_set", side_effect=f):
+        with mock.patch("logo_audit.build_set", side_effect=fake_build_set):
             states, _, _ = pipeline.run_build(self.work, site=False)
         self.assertIn("logo.error", {f["id"] for f in states["B"]["final"]})
         with open(os.path.join(self.work, "sets", "B", "card.html"), encoding="utf-8") as fh:
             self.assertIn("is-failed", fh.read())
         self.assertFalse([f for f in states["A"]["final"] if f["severity"] == "gate"])
+
+    def test_set_failing_before_its_files_still_finishes(self):
+        """B raises before palette.json or type/fonts.json exist; C's axes are not numbers."""
+        from unittest import mock
+        draft = offline_sets(3)
+        draft["sets"][2]["identity"]["axes"] = {"warm_cool": "x", "quiet_loud": 1}
+        with open(os.path.join(self.work, "sets.json"), "w", encoding="utf-8") as fh:
+            json.dump(draft, fh)
+        real = pipeline._keep_checks
+
+        def fake_keep_checks(ident, work):
+            if ident["set"]["id"] == "B":
+                raise RuntimeError("early")
+            return real(ident, work)
+
+        with mock.patch("pipeline._keep_checks", side_effect=fake_keep_checks):
+            states, _, _ = pipeline.run_build(self.work, site=False)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "sets", "B", "palette.json")))
+        self.assertIn("build.error", {f["id"] for f in states["B"]["final"]})
+        self.assertTrue([f for f in states["C"]["final"] if f["severity"] == "gate"])
+        self.assertFalse([f for f in states["A"]["final"] if f["severity"] == "gate"])
+
+    def test_board_skips_a_malformed_set(self):
+        pipeline.run_build(self.work, site=False)
+        with open(os.path.join(self.work, "sets", "B", "palette.json"), "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        import identity_board
+        board = identity_board.render(self.work)
+        self.assertIn("board.set-unreadable", {f["id"] for f in board["board_findings"]})
 
     def test_text_in_symbol_is_a_gate(self):
         draft = offline_sets(1)

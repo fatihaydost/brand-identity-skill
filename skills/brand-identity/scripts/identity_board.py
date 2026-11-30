@@ -337,12 +337,13 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None):
     for d in dirs:
         try:
             infos.append(pl.load_set(d))
-        except identitylib.IdentityError as exc:  # left off the board and the table; its own build has the gate
+        except (ValueError, OSError) as exc:  # IdentityError, bad JSON, unreadable file: left off the board
             unreadable.append(identitylib.finding("board.set-unreadable", "card", "warn",
                                                   f"set {os.path.basename(d)} left off the board: {exc}",
                                                   suggested_fix="fix its identity.json and build again"))
     if not infos:
-        raise RuntimeError(f"no readable set under {work}/sets")
+        raise RuntimeError(f"no readable set under {work}/sets: "
+                           + "; ".join(f["message"] for f in unreadable[:2])[:400])
     results, cards = {}, {}
 
     def card(info):
