@@ -11,7 +11,6 @@ Font instances live only in caches; no font file is ever written next to user ou
 """
 import hashlib
 import html
-import importlib
 import importlib.util
 import json
 import os
@@ -596,7 +595,8 @@ def _typelib():
     if importlib.util.find_spec("typelib") is None:
         return None
     try:
-        return importlib.import_module("typelib")
+        import typelib
+        return typelib
     except Exception:  # noqa: BLE001 - a half-built module must not break rendering
         return None
 

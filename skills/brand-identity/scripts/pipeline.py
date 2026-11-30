@@ -55,9 +55,17 @@ def _sha_file(path):
 
 def _optional(name):
     try:
-        return __import__(name)
+        if name == "typelib":
+            import typelib as mod
+        elif name == "font_audit":
+            import font_audit as mod
+        elif name == "site_preview":
+            import site_preview as mod
+        else:
+            raise ValueError(f"{name!r} is not an optional sibling module")
     except ImportError:
         return None
+    return mod
 
 
 # ---------------------------------------------------------------- palette

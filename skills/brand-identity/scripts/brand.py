@@ -17,7 +17,6 @@ Examples:
   python3 brand.py critique --site https://example.com
 """
 import argparse
-import importlib
 import importlib.util
 import json
 import os
@@ -60,7 +59,19 @@ def _module(name, what):
     """Import a sibling module that implements a command; explain clearly when it is missing."""
     if importlib.util.find_spec(name) is None:
         _fail(f"{what} needs scripts/{name}.py, which is not installed in this copy of the skill")
-    return importlib.import_module(name)
+    if name == "site_preview":
+        import site_preview as mod
+    elif name == "font_audit":
+        import font_audit as mod
+    elif name == "logo_audit":
+        import logo_audit as mod
+    elif name == "pipeline":
+        import pipeline as mod
+    elif name == "kit_build":
+        import kit_build as mod
+    else:
+        raise ValueError(f"no delegated command lives in {name!r}")
+    return mod
 
 
 _FOLD = str.maketrans({"ı": "i", "İ": "i", "ş": "s", "Ş": "s", "ğ": "g", "Ğ": "g", "ç": "c", "Ç": "c", "ö": "o",

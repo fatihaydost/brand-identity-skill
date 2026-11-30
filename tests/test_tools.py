@@ -109,6 +109,15 @@ class TestScriptHazards(unittest.TestCase):
             self.assertTrue(any(h.startswith(a_py + ":3: ") for h in hits), hits)
             self.assertTrue(any(h.startswith(b_py + ":2: ") for h in hits), hits)
 
+    def test_script_hazards_flag_imports_by_computed_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "scripts", "c.py"),
+                  "import importlib\nmod = importlib.import_module(name)\nother = __import__(name)\nimport typelib\n")
+            hits = sm.script_hazards(d)
+            self.assertEqual(len(hits), 2, hits)
+            self.assertTrue(hits[0].startswith("scripts/c.py:2: "), hits)
+            self.assertTrue(hits[1].startswith("scripts/c.py:3: "), hits)
+
     def test_script_hazards_ignore_safe_text(self):
         with tempfile.TemporaryDirectory() as d:
             write(os.path.join(d, "scripts", "safe.py"),

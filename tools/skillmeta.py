@@ -138,12 +138,15 @@ def check_reference_caps(ref_dir):
     return problems
 
 
-# Patterns no shipped file may carry: TLS verification switched off, or a download piped into a shell.
+# Patterns no shipped file may carry: TLS verification switched off, a download piped into a shell, or an import by
+# computed name (every sibling module is imported by a plain `import`, so a reviewer sees what can run).
 HAZARDS = (
     ("TLS verification off (CERT_NONE)", re.compile(r"CERT_NONE")),
     ("TLS hostname check off", re.compile(r"check_hostname\s*=\s*False")),
     ("unverified TLS context", re.compile(r"_create_unverified_context")),
     ("pipe to a shell", re.compile(r"\|\s*(sh|bash|zsh|iex)\b")),
+    ("import by computed name (importlib.import_module)", re.compile(r"importlib\.import_module\(")),
+    ("import by computed name (__import__)", re.compile(r"__import__\(")),
 )
 HAZARD_SUFFIXES = (".py", ".js", ".sh", ".ps1", ".md", ".html")
 HAZARD_SKIP_DIRS = {"__pycache__", "node_modules"}
