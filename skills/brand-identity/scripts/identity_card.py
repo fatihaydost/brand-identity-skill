@@ -32,6 +32,7 @@ if __name__ == "__main__":
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import colorlib  # noqa: E402
+import freshness  # noqa: E402
 import identitylib  # noqa: E402
 import presentlib as pl  # noqa: E402
 import render_png  # noqa: E402
@@ -480,6 +481,33 @@ def card_findings(result, faces, ident, tr=None):
     return out
 
 
+def _cache_path(set_dir):
+    set_dir = os.path.abspath(set_dir)
+    return os.path.join(identitylib.work_dir_of(set_dir), ".cache", "cards", f"{os.path.basename(set_dir)}.json")
+
+
+def cached_findings(set_dir):
+    """The findings of the set's last probed card render (<work>/.cache/cards/<SET>.json), or None."""
+    data = freshness.read_cache(_cache_path(set_dir))
+    return data if isinstance(data, list) else None
+
+
+def inputs_sha(set_dir, identity=None, scale=2.0, probe=True):
+    """Hash of everything the card is drawn from: its HTML with the date fixed (logos inline, labels, set count),
+    the bytes of the files it points at (font faces, a raster logo), the tool fingerprint, size and probe.
+    `identity` replaces the identity.json on disk (an audit in memory, not yet written). Stored card findings
+    are left out (build_html gets none), so the card's own measurements never make it stale."""
+    info = pl.load_set(set_dir)
+    if identity is not None:
+        info["identity"] = identity
+    faces = pl.resolve_faces(info["identity"], info["dir"])
+    html = build_html(info, faces, info["dir"], None, date_str=freshness.DATE_SENTINEL)
+    image = pl.logo_svgs(info).get("image")
+    files = [f["path"] for f in faces] + ([image] if image else [])
+    return freshness.sha_json({"html": freshness.sha_text(html), "files": freshness.sha_files(files),
+                               "tool": freshness.tool_fingerprint(), "size": [W, H, scale], "probe": probe})
+
+
 RENDERS = []  # absolute path of every card/board/review PNG drawn in this process, in order, repeats included
 
 
@@ -509,11 +537,8 @@ def render(set_dir, probe=True, out=None, scale=2.0, date_str=None):
         result = render_png.render(html_path, png, W, H, probe=probe, scale=scale)
         note_render(png)
     gates = [f for f in findings if f["severity"] == "gate"]
-    if probe:  # remembered for the board when the card is not re-rendered
-        cache = os.path.join(info["work"], ".cache", "cards")
-        os.makedirs(cache, exist_ok=True)
-        with open(os.path.join(cache, f"{info['identity']['set']['id']}.json"), "w", encoding="utf-8") as fh:
-            json.dump(findings, fh, indent=1)
+    if probe:  # remembered for the board and the build when the card is not re-rendered
+        freshness.write_if_changed(_cache_path(info["dir"]), findings)
     return {"html": html_path, "png": png, "findings": findings, "passed": not gates and not first_gate(info["identity"], findings),
             "probe": {k: result.get(k) for k in ("fonts", "roles", "overflow", "logo_px")} if probe else None,
             "fonts": [{k: f[k] for k in ("role", "family", "weight", "path", "how")} for f in faces]}

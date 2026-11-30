@@ -8,7 +8,8 @@ Writes to <work>/:
                          logo rows legible. For the model's one look.
   table.md               set · mechanism · one column per component in new/refresh · where it differs ·
                          risks/flags. keep/none components get no column.
-Cards are (re)rendered through identity_card.render when card.png is missing or older than its inputs.
+Cards are (re)rendered through identity_card.render when card.png is missing or its inputs hash
+(identity_card.inputs_sha) differs from the one identity.json records in `derived`.
 
 Usage:
   python3 scripts/identity_board.py brand-identity/ferrow
@@ -53,14 +54,12 @@ def _frame_font():
         return ""
 
 
-def _stale(set_dir):
-    png = os.path.join(set_dir, "card.png")
-    if not os.path.isfile(png):
-        return True
-    t = os.path.getmtime(png)
-    inputs = [os.path.join(set_dir, n) for n in ("identity.json", "palette.json")]
-    inputs += glob.glob(os.path.join(set_dir, "logo", "**", "*.svg"), recursive=True)
-    return any(os.path.isfile(p) and os.path.getmtime(p) > t for p in inputs)
+def recorded_card_sha(identity):
+    """The card.png inputs hash identity.json records in `derived`, or None."""
+    for d in identity.get("derived") or []:
+        if isinstance(d, dict) and d.get("file") == "card.png":
+            return d.get("inputs_sha256")
+    return None
 
 
 # ----------------------------------------------------------------------------- table
@@ -327,8 +326,11 @@ def board_page(infos, results, work, date_str=None, t=None):
     return pl.fill(pl.read_template("board", "board.html"), values), width
 
 
-def render(work_dir, scale=1.5, rerender=False, date_str=None):
-    """Cards (when stale) -> board.html/png, review.png, table.md. Returns paths and per-set card findings."""
+def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
+    """Cards (when stale) -> board.html/png, review.png, table.md. Returns paths, per-set card findings and what
+    was drawn (`rendered`) or left as it was (`skipped`), as paths relative to the work folder.
+    cards: {absolute set dir: {"findings": [...], "inputs_sha256": h}} for cards the caller already settled;
+    those are neither hashed nor drawn here."""
     work = os.path.abspath(work_dir)
     dirs = identitylib.set_dirs(work)
     if not dirs:
@@ -344,7 +346,8 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None):
     if not infos:
         raise RuntimeError(f"no readable set under {work}/sets: "
                            + "; ".join(f["message"] for f in unreadable[:2])[:400])
-    results, cards = {}, {}
+    results, drawn, skipped = {}, {}, []
+    given = {os.path.abspath(k): v for k, v in (cards or {}).items()}
 
     def card(info):
         try:
@@ -354,19 +357,29 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None):
                                                         f"{type(exc).__name__}: {exc}",
                                                         suggested_fix="see the message; other sets were built")]
             return
-        cards[info["dir"]] = r
+        drawn[info["dir"]] = r
         results[info["dir"]] = r["findings"]
 
+    def rel(p):
+        return os.path.relpath(p, work).replace(os.sep, "/")
+
     for info in infos:
-        if rerender or _stale(info["dir"]):
+        if info["dir"] in given:
+            results[info["dir"]] = given[info["dir"]].get("findings") or []
+            continue
+        png = os.path.join(info["dir"], "card.png")
+        cached = None
+        if not rerender and os.path.isfile(png):
+            try:
+                fresh = identity_card.inputs_sha(info["dir"]) == recorded_card_sha(info["identity"])
+            except Exception:  # noqa: BLE001 - cannot hash: draw it (the render reports the problem)
+                fresh = False
+            cached = identity_card.cached_findings(info["dir"]) if fresh else None
+        if cached is None:
             card(info)
         else:
-            cached = os.path.join(work, ".cache", "cards", f"{info['identity']['set']['id']}.json")
-            try:
-                with open(cached, encoding="utf-8") as fh:
-                    results[info["dir"]] = json.load(fh)
-            except (OSError, ValueError):
-                card(info)
+            results[info["dir"]] = cached
+            skipped.append(rel(png))
     t = _t(infos)
     page, width = board_page(infos, results, work, date_str, t)
     css, font = pl.read_template("board", "board.css"), _frame_font()
@@ -386,9 +399,11 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None):
         fh.write(table_md(infos, results, t))
     findings = render_png.probe_findings(board, component="card") + t.findings("card") + unreadable
     return {"board": board["png"], "board_html": board_html, "review": review["png"], "table": table,
-            "cards": {os.path.basename(k): v["png"] for k, v in cards.items()},
+            "cards": {os.path.basename(k): v["png"] for k, v in drawn.items()},
             "card_findings": {os.path.basename(k): v for k, v in results.items()}, "board_findings": findings,
-            "review_size": render_png.png_size(review["png"])}
+            "review_size": render_png.png_size(review["png"]),
+            "rendered": [rel(r["png"]) for r in drawn.values()] + [rel(board["png"]), rel(review["png"])],
+            "skipped": skipped}
 
 
 def main(argv=None):

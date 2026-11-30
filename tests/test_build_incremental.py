@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -17,6 +19,7 @@ sys.path.insert(0, SCRIPTS)
 sys.path.append(os.path.join(ROOT, "tools"))
 
 import bench_build  # noqa: E402
+import identity_card  # noqa: E402
 import render_png  # noqa: E402
 
 HAS_BROWSER = bool(render_png.find_browser())
@@ -56,6 +59,15 @@ def identity(work, sid):
         return json.load(fh)
 
 
+def card_renders(build):
+    """{card path: times drawn} from one `build --json` stdout."""
+    return Counter(p for p in json.loads(build.stdout)["rendered"] if p.endswith("card.png"))
+
+
+def only(snap, prefixes):
+    return {k: v for k, v in snap.items() if k.startswith(prefixes)}
+
+
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
 class Incremental(unittest.TestCase):
     @classmethod
@@ -89,6 +101,44 @@ class Incremental(unittest.TestCase):
         self.assertIn("sets/A/card.png", data["rendered"])
         self.assertIn("board.png", data["rendered"])
         self.assertIn("review.png", data["rendered"])
+
+    def test_cold_build_renders_each_card_once(self):
+        self.assertEqual(card_renders(self.cold),
+                         {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
+
+    def test_identity_records_the_card_hash(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}):
+            for sid in "ABC":
+                set_dir = os.path.join(self.work, "sets", sid)
+                self.assertEqual(identity(self.work, sid)["derived"][0]["inputs_sha256"],
+                                 identity_card.inputs_sha(set_dir), sid)
+
+    def test_sets_b_leaves_other_sets_untouched(self):
+        others = ("sets/A/", "sets/C/", "kit/")
+        self.assertEqual(only(self.snap_noop, others), only(self.snap_sets_b, others))
+        self.assertEqual(Counter(json.loads(self.sets_b.stdout)["rendered"]),
+                         {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Legacy(unittest.TestCase):
+    def test_old_derived_hash_renders_once(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 3)
+        cold = run_brand("build", work, "--json", env=env)
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        for sid in "ABC":  # a v1.1 work folder: derived hashes the old way
+            path = os.path.join(work, "sets", sid, "identity.json")
+            ident = identity(work, sid)
+            ident["derived"][0]["inputs_sha256"] = "0" * 64
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(ident, fh, indent=2)
+        again = run_brand("build", work, "--json", env=env)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(card_renders(again), {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
+        third = run_brand("build", work, "--json", env=env)
+        self.assertEqual(card_renders(third), {})
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
