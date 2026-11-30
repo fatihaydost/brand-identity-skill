@@ -29,6 +29,7 @@ if __name__ == "__main__":
     import pydeps  # noqa: E402
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
+import freshness  # noqa: E402
 import identity_card  # noqa: E402
 import identitylib  # noqa: E402
 import presentlib as pl  # noqa: E402
@@ -318,11 +319,31 @@ def board_page(infos, results, work, date_str=None, t=None):
     return pl.fill(pl.read_template("board", "board.html"), values), width
 
 
+def inputs_sha(work, infos, results, card_hashes, scale):
+    """Hash of everything the board and the review are drawn from: their HTML with the date fixed, the inputs hash
+    of each card they show (card_hashes: {set dir: hash}), the bytes of the site shots, the tool fingerprint and
+    the scale."""
+    t = _t(infos)
+    css, font = pl.read_template("board", "board.css"), _frame_font()
+    page = board_page(infos, results, work, date_str=freshness.DATE_SENTINEL, t=t)[0]
+    shots = [p for info in infos for p in _site_shots(info["dir"])]
+    return freshness.sha_json({"board": freshness.sha_text(page),
+                               "review": freshness.sha_text(review_html(infos, results, work, css, font, t)),
+                               "cards": [card_hashes.get(info["dir"]) for info in infos],
+                               "shots": freshness.sha_files(shots), "tool": freshness.tool_fingerprint(),
+                               "scale": scale})
+
+
+def _board_cache(work):
+    return os.path.join(work, ".cache", "board.json")
+
+
 def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
     """Cards (when stale) -> board.html/png, review.png, table.md. Returns paths, per-set card findings and what
     was drawn (`rendered`) or left as it was (`skipped`), as paths relative to the work folder.
     cards: {absolute set dir: {"findings": [...], "inputs_sha256": h}} for cards the caller already settled;
-    those are neither hashed nor drawn here."""
+    those are neither hashed nor drawn here. The board and the review are left as they are when
+    <work>/.cache/board.json records the inputs hash they were last drawn from and that hash is unchanged."""
     work = os.path.abspath(work_dir)
     dirs = identitylib.set_dirs(work)
     if not dirs:
@@ -371,27 +392,49 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
             results[info["dir"]] = cached
             skipped.append(rel(os.path.join(info["dir"], "card.png")))
     t = _t(infos)
+    board_html = os.path.join(work, "board.html")
+    board_png, review_png = os.path.join(work, "board.png"), os.path.join(work, "review.png")
+    table = os.path.join(work, "table.md")
+    out = {"board": board_png, "board_html": board_html, "review": review_png, "table": table,
+           "cards": {os.path.basename(k): v["png"] for k, v in drawn.items()},
+           "card_findings": {os.path.basename(k): v for k, v in results.items()}}
+    hashes = {info["dir"]: (given[info["dir"]].get("inputs_sha256") if info["dir"] in given
+                            else identity_card.card_sha(info["dir"])) for info in infos}
+    try:
+        h = inputs_sha(work, infos, results, hashes, scale)
+    except Exception:  # noqa: BLE001 - cannot hash: draw it (the render reports the problem)
+        h = None
+    cache_path = _board_cache(work)
+    cached = freshness.read_cache(cache_path)
+    if (h and not rerender and isinstance(cached, dict) and cached.get("inputs_sha256") == h
+            and all(os.path.isfile(p) for p in (board_png, review_png, table))):
+        return {**out, "board_findings": cached.get("board_findings") or [], "review_size": tuple(cached["review_size"]) if cached.get("review_size") else None,
+                "rendered": [rel(r["png"]) for r in drawn.values()],
+                "skipped": skipped + [rel(board_png), rel(review_png)]}
+    try:  # what is drawn below no longer matches the record until both pages are written
+        os.remove(cache_path)
+    except OSError:
+        pass
     page, width = board_page(infos, results, work, date_str, t)
     css, font = pl.read_template("board", "board.css"), _frame_font()
-    board_html = os.path.join(work, "board.html")
     with open(board_html, "w", encoding="utf-8") as fh:
         fh.write(page)
-    board = _render_page(board_html, os.path.join(work, "board.png"), width, 1200, scale)
+    board = _render_page(board_html, board_png, width, 1200, scale)
     review_path = os.path.join(work, ".cache", "review.html")
     os.makedirs(os.path.dirname(review_path), exist_ok=True)
     with open(review_path, "w", encoding="utf-8") as fh:
         # the review page lives in .cache/, so image paths are relative to the work folder via <base>
         fh.write(review_html(infos, results, work, css, font, t).replace(
             "<head>", f'<head><base href="{pl._url(work, None).rstrip("/")}/">', 1))
-    review = _render_page(review_path, os.path.join(work, "review.png"), 2000, 1250, 1.0)
-    table = os.path.join(work, "table.md")
+    review = _render_page(review_path, review_png, 2000, 1250, 1.0)
     with open(table, "w", encoding="utf-8") as fh:
         fh.write(table_md(infos, results, t))
     findings = render_png.probe_findings(board, component="card") + t.findings("card") + unreadable
-    return {"board": board["png"], "board_html": board_html, "review": review["png"], "table": table,
-            "cards": {os.path.basename(k): v["png"] for k, v in drawn.items()},
-            "card_findings": {os.path.basename(k): v for k, v in results.items()}, "board_findings": findings,
-            "review_size": render_png.png_size(review["png"]),
+    size = render_png.png_size(review["png"])
+    if h:
+        freshness.write_if_changed(cache_path, {"inputs_sha256": h, "board_findings": findings,
+                                                "review_size": list(size) if size else None})
+    return {**out, "board_findings": findings, "review_size": size,
             "rendered": [rel(r["png"]) for r in drawn.values()] + [rel(board["png"]), rel(review["png"])],
             "skipped": skipped}
 

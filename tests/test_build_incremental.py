@@ -19,6 +19,7 @@ sys.path.insert(0, SCRIPTS)
 sys.path.append(os.path.join(ROOT, "tools"))
 
 import bench_build  # noqa: E402
+import identity_board  # noqa: E402
 import identity_card  # noqa: E402
 import render_png  # noqa: E402
 
@@ -113,11 +114,85 @@ class Incremental(unittest.TestCase):
                 self.assertEqual(identity(self.work, sid)["derived"][0]["inputs_sha256"],
                                  identity_card.inputs_sha(set_dir), sid)
 
+    def test_cold_and_warm_font_cache_audit_alike(self):
+        """The cold build starts with an empty font cache, the no-op build with a warm one."""
+        cold, noop = json.loads(self.cold.stdout), json.loads(self.noop.stdout)
+        for sid in "ABC":
+            self.assertEqual(noop[sid]["findings"], cold[sid]["findings"], sid)
+
+    def test_noop_build_renders_nothing(self):
+        noop = json.loads(self.noop.stdout)
+        self.assertEqual(noop["rendered"], [])
+        self.assertLessEqual({"sets/A/card.png", "sets/B/card.png", "sets/C/card.png", "board.png", "review.png"},
+                             set(noop["skipped"]))
+        idents = tuple(f"sets/{sid}/identity.json" for sid in "ABC")
+        self.assertEqual(only(self.snap_noop, idents), only(self.snap_cold, idents))
+
     def test_sets_b_leaves_other_sets_untouched(self):
         others = ("sets/A/", "sets/C/", "kit/")
         self.assertEqual(only(self.snap_noop, others), only(self.snap_sets_b, others))
         self.assertEqual(Counter(json.loads(self.sets_b.stdout)["rendered"]),
                          {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class SiteMock(unittest.TestCase):
+    """A build with `brief.site` applies the site, then draws the board once."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, cls.env, _draft = make_work(cls.tmp, 3)
+        path = os.path.join(cls.work, "brief.json")
+        with open(path, encoding="utf-8") as fh:
+            brief = json.load(fh)
+        brief["site"] = "mock:landing"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(brief, fh, indent=2)
+        cls.r = run_brand("build", cls.work, "--json", env=cls.env)
+        cls.apply = run_brand("site", "apply", "mock", cls.work, env=cls.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_site_build_draws_the_board_once(self):
+        self.assertEqual(self.r.returncode, 0, self.r.stdout + self.r.stderr)
+        rendered = Counter(json.loads(self.r.stdout)["rendered"])
+        self.assertEqual(rendered["board.png"], 1, rendered)
+        self.assertEqual(rendered["review.png"], 1, rendered)
+
+    def test_site_apply_prints_the_board_path(self):
+        self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
+        self.assertIn(f"board: {os.path.join(self.work, 'board.png')}", self.apply.stdout)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class BoardCache(unittest.TestCase):
+    def test_board_render_that_raises_leaves_the_board_stale(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 2)
+        cold = run_brand("build", work, "--json", env=env)
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        shot = os.path.join(work, "sets", "A", "site", "a-desktop.png")  # a site shot the board shows
+        os.makedirs(os.path.dirname(shot))
+        shutil.copy(os.path.join(work, "sets", "A", "card.png"), shot)
+        real = identity_board._render_page
+
+        def review_fails(html, png, *a, **kw):
+            if png.endswith("review.png"):
+                raise RuntimeError("review render failed")
+            return real(html, png, *a, **kw)
+
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": env["XDG_CACHE_HOME"]}):
+            with mock.patch.object(identity_board, "_render_page", review_fails):
+                with self.assertRaises(RuntimeError):
+                    identity_board.render(work)  # board.png now shows the shot; review.png does not
+            os.remove(shot)  # back to the inputs of the last finished board
+            again = identity_board.render(work)
+        self.assertIn("board.png", again["rendered"])
+        self.assertIn("review.png", again["rendered"])
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")

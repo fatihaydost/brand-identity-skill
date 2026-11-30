@@ -185,8 +185,9 @@ def build_type(set_dir, ident):
             loc = tloc
         wm_role = ((ident.get("logo") or {}).get("wordmark") or {}).get("role", "display")
         uses = ("web", "logo") if wm_role in roles_of or "display" in roles_of else ("web",)
-        try:
-            for f in font_audit.audit(str(path) if face.get("file") else face["family"], langs,
+        try:  # a user file is audited as given, at `loc`: the static instance in the font cache would count
+            # whichever other instances happen to be cached next to it as the family's weights
+            for f in font_audit.audit(face["file"] if face.get("file") else face["family"], langs,
                                       numbers=bool(brand.get("numbers")) and audit_role == "text", uses=uses,
                                       role=audit_role, license=face.get("license"), location=loc):
                 f = dict(f)
@@ -505,7 +506,6 @@ def run_build(work, sets=None, site=True, extra=None):
     for st in states.values():
         st["final"], st["card"], h = _card(st, cross, skipped)
         cards[os.path.abspath(st["dir"])] = {"findings": st["card"], "inputs_sha256": h}
-    board = _board(work, cards)
     site_line = None
     if site and brief.get("site") and _optional("site_preview"):
         import site_preview
@@ -513,14 +513,15 @@ def run_build(work, sets=None, site=True, extra=None):
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 code = site_preview.cli_site(argparse.Namespace(action="apply", targets=[brief["site"], work],
-                                                                sets=",".join(sets) if sets else None, full=False))
+                                                                sets=",".join(sets) if sets else None, full=False,
+                                                                board=False))
         except SystemExit as e:  # a missing driver or an unreachable site must not swallow the build summary
             code = e.code if isinstance(e.code, int) else 1
         except Exception as e:  # noqa: BLE001
             code, buf = 1, io.StringIO(str(e))
         last = (buf.getvalue().strip().splitlines() or [""])[-1][:120]
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
-        board = _board(work, cards)
+    board = _board(work, cards)  # once, after the site shots it shows
     board["skipped"] = skipped + (board.get("skipped") or [])
     return states, board, site_line
 
