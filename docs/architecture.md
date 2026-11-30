@@ -100,7 +100,9 @@ on Python 3.10 and 3.12.
   "sources": { "palette": "site/extract.json" },   // for keep/refresh/none-with-asset
   "sets": 3, "sector": "", "audience": "", "attributes": [], "competitors": [], "axes": ["warm_cool", "quiet_loud"] }
 ```
-Component state's authority after `init` is each `identity.json` (copied from the brief).
+Component state's authority after `init` is each `identity.json` (copied from the brief); re-running `init --force`
+merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component
+mode and source to match, printing one `set X: ...` line per change.
 
 ### 3.2 `identity.json` (`brand-identity/identity@1`) — per set, written only by pipeline/brand.py
 
@@ -246,7 +248,7 @@ Handlers: `font_audit.cli_fonts`, `logo_audit.cli_logos`, `site_preview.cli_site
 | Command | Does | Prints |
 |---|---|---|
 | `check` | Python packages (and the uv environment in use), browser (started for real, §4.7) | ok / install lines |
-| `init NAME [--site URL] [--sets 3] [--langs en,tr] [--doc-lang tr] [--numbers] [--state logo=keep …]` | work folder, brief.json, sets.json skeleton, set folders | paths |
+| `init NAME [--site URL] [--sets 3] [--langs en,tr] [--doc-lang tr] [--numbers] [--state logo=keep …] [--force]` | work folder, brief.json, sets.json skeleton, set folders; `--force` merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component mode/source to match | paths (+ one `set X: ...` line per change on `--force`) |
 | `site extract URL WORK` / `site competitors WORK URL…` | colours, fonts, logo, signals | ≤ 15 lines |
 | `fonts search [--class …] [--mood …] [--exclude-defaults]` | catalogue query | ≤ 12 rows |
 | `fonts audit FAMILY [--langs …] [--numbers]` | §4.3 checks on one family | finding lines |

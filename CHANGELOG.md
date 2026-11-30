@@ -8,10 +8,11 @@
   until they reach 3:1 against the light ground instead of leaving a bright night-mode colour illegible on white
   (behaviour change: for example, a yellow `#f6d84a` on a slate night ground becomes `#895a06` in light mode). Dark
   mode and explicitly given roles are unchanged, and the original brand hex stays in the palette.
-- **Palette accent separation:** automatic accent roles now stay at least CIEDE2000 10 away from the primary role in
-  each mode, picking another accent step (or logging a warning and keeping the first pick when no step is far enough)
-  so analogous and monochromatic palettes no longer collapse accent and primary to nearly the same tone. Explicitly
-  given accents are unchanged.
+- **Palette accent separation:** automatic accent roles now stay at least CIEDE2000 10 (heuristic, uncalibrated) away
+  from the primary role in each mode, picking another accent step (or logging a warning and keeping the first pick when
+  no step is far enough) so analogous and monochromatic palettes no longer collapse accent and primary to nearly the
+  same tone. Accent roles given in a partial palette are unchanged; an accent colour passed as a brand colour stays in
+  the palette, but the accent role may move to another step.
 - **Logos on coloured grounds:** coloured palette surfaces now try the full-colour logo painted in the brand's own
   colours first and fall back to one colour only when the largest painted part of either the symbol or the wordmark is
   below 3:1 on that ground (unless a tile or outline device carries the symbol), instead of forcing every coloured

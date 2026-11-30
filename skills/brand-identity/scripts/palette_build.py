@@ -67,7 +67,7 @@ SEMANTIC = {
 }
 SEMANTIC_ORDER = ("success", "warning", "danger", "info")   # order in the output
 SEMANTIC_MIN_DE = 10.0         # CIEDE2000 floor between a semantic role and brand roles (heuristic, uncalibrated)
-ACCENT_MIN_DE = 10.0           # CIEDE2000 floor between the accent role and the primary role (each mode)
+ACCENT_MIN_DE = 10.0           # CIEDE2000 floor between accent and primary roles per mode (heuristic, uncalibrated)
 
 TEXT_AA = 4.5
 UI_AA = 3.0
