@@ -1757,12 +1757,12 @@ def resolve_color(palette, ref, mode="light"):
 
 def _brand_hex(palette, role):
     """The locked brand hex behind a palette role: core brand[] (role != "extended"), primary -> [0], accent -> [1];
-    None for other roles or when the palette has no such entry."""
+    None for other roles, when the palette has no such entry or the entry has no hex."""
     idx = {"primary": 0, "accent": 1}.get(role)
     if idx is None:
         return None
-    core = [b for b in (palette or {}).get("brand") or [] if b.get("role") != "extended" and b.get("hex")]
-    return core[idx]["hex"] if len(core) > idx else None
+    core = [b for b in (palette or {}).get("brand") or [] if b.get("role") != "extended"]
+    return core[idx].get("hex") if len(core) > idx else None
 
 
 def _raw_hex(ref):

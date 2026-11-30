@@ -402,14 +402,24 @@ class ColouredGround(unittest.TestCase):
         ident = example_identity()
         ident["logo"]["type"] = "symbol"
         cls.man_sym = cls._build("symbol", ident)
+        pal = coloured_ground_palette()
+        pal["brand"][0]["hex"] = "#7fc8e8"       # a light brand-1: the symbol reads 10.05:1 on the dark accent
+        pal["modes"]["light"]["accent"] = "#0b1418"  # the wordmark (text #111e24) reads 1.1:1
+        cls.man_light_symbol = cls._build("light-symbol", example_identity(), pal)
+        ident = example_identity()
+        ident["logo"]["device"] = "tile"
+        cls.man_tile = cls._build("tile", ident)
+        pal = coloured_ground_palette()
+        del pal["brand"][0]["hex"]               # a core entry without a hex keeps its slot
+        cls.man_no_hex = cls._build("no-hex", example_identity(), pal)
 
     @classmethod
-    def _build(cls, name, identity):
+    def _build(cls, name, identity, pal=None):
         set_dir = os.path.join(cls.tmp.name, name)
         os.makedirs(os.path.join(set_dir, "logo"))
         with open(os.path.join(set_dir, "logo", "symbol.svg"), "w", encoding="utf-8") as fh:
             fh.write(DISC_WITH_HOLE)
-        return L.variants(identity, cls.pal, os.path.join(set_dir, "logo", "build"))
+        return L.variants(identity, pal or cls.pal, os.path.join(set_dir, "logo", "build"))
 
     @classmethod
     def tearDownClass(cls):
@@ -433,6 +443,23 @@ class ColouredGround(unittest.TestCase):
     def test_symbol_only_logo_judges_its_one_part(self):
         self.assertFalse(self.man_sym["versions"]["on-light-accent"]["one_color"])
         self.assertTrue(self.man_sym["versions"]["on-light-primary"]["one_color"])
+
+    def test_one_colour_when_only_the_symbol_passes(self):
+        v = self.man_light_symbol["versions"]["on-light-accent"]
+        self.assertTrue(v["one_color"])
+        self.assertIn({"mode": "light", "ground": "accent", "on": "onAccent"}, self.man_light_symbol["grounds"])
+
+    def test_full_colour_when_a_device_carries_the_weak_symbol(self):
+        v = self.man_tile["versions"]["on-light-primary"]         # symbol 1.27:1 sits on a tile; wordmark 3.07:1
+        self.assertFalse(v["one_color"])
+        self.assertIn({"mode": "light", "ground": "primary", "on": "full colour"}, self.man_tile["grounds"])
+
+    def test_core_brand_entry_without_hex_keeps_its_slot(self):
+        # brand-1 has no hex: primary keeps the UI tone (3.02:1 on the accent), brand-2 never stands in for it
+        v = self.man_no_hex["versions"]["on-light-accent"]
+        self.assertFalse(v["one_color"])
+        hexes = {p["role"]: p["hex"] for p in v["parts"]}
+        self.assertEqual(hexes["primary"], "#24708f")
 
 
 STRIPED = ('<svg viewBox="0 0 100 100"><rect id="block" width="100" height="100" data-color="text"/>'
