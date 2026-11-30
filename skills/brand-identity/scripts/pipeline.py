@@ -490,8 +490,11 @@ def _set_hash(work, set_dir, entry, brief):
         for c in identitylib.COMPONENTS:
             src = (comps.get(c) or {}).get("source") if isinstance(comps.get(c), dict) else None
             sources.append(src if not src or os.path.isabs(src) else os.path.join(work, src))
+        ty = ident.get("type") if isinstance(ident.get("type"), dict) else {}
+        user_fonts = [os.path.expanduser(ty[r]["file"]) for r in ROLES  # as typelib.resolve_font opens them
+                      if isinstance(ty.get(r), dict) and ty[r].get("file")]
         files = [os.path.join(set_dir, ident.get("palette") or "palette.json"), fonts_path,
-                 *(fonts[r].get("file") for r in sorted(fonts)),
+                 *(fonts[r].get("file") for r in sorted(fonts)), *user_fonts,
                  *(os.path.join(logo_dir, r) for r in rels if not r.lower().endswith(".png")), *sources,
                  os.path.join(work, "site", "logo.svg"), os.path.join(work, "site", "competitors.json")]
         return freshness.sha_json({"entry": entry, "brief": brief,
@@ -505,9 +508,12 @@ def _set_hash(work, set_dir, entry, brief):
 def set_inputs_sha(work, set_dir, entry, brief):
     """Hash of everything one set's build reads and writes: its sets.json entry and the brief as given, its
     identity.json without the audit and derived (those depend on other sets and the card), the bytes of
-    palette.json, type/fonts.json and each font file it lists, every non-PNG file under logo/ (all file names under
-    logo/, PNGs by name only), each component's source file, site/logo.svg and site/competitors.json, and the tool
-    fingerprint. An input that cannot be read gives a value no other call returns (the set counts as stale)."""
+    palette.json, type/fonts.json and each font file it lists, each role's own font file (`type.<role>.file`; a
+    variable one is listed in fonts.json only as its cached instance), every non-PNG file under logo/ (all file
+    names under logo/; PNGs by name only: they are generated and not byte-deterministic, and a kept raster logo is
+    byte-hashed through `components.logo.source`), each component's source file, site/logo.svg and
+    site/competitors.json, and the tool fingerprint. An input that cannot be read gives a value no other call
+    returns (the set counts as stale)."""
     return _set_hash(work, set_dir, entry, brief) or "unreadable:" + os.urandom(16).hex()
 
 

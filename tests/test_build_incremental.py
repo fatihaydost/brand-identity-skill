@@ -328,6 +328,26 @@ class Exit(unittest.TestCase):
         self.assertIn("no readable set", json.loads(r.stdout)["board"]["error"])
 
 
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class MalformedRecord(unittest.TestCase):
+    def test_malformed_build_record_counts_as_stale(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 1)
+        r = run_brand("build", work, "--json", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rec = os.path.join(work, ".cache", "build", "A.json")
+        with open(rec, encoding="utf-8") as fh:
+            current = json.load(fh)["inputs_sha256"]
+        for bad in ("[]", json.dumps({"inputs_sha256": current, "findings": "x"})):
+            with open(rec, "w", encoding="utf-8") as fh:
+                fh.write(bad)
+            r = run_brand("build", work, "--json", env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIs(json.loads(r.stdout)["A"]["built"], True, bad)
+
+
 @unittest.skipIf(os.name == "nt" or not shutil.which("false"), "needs a `false` executable")
 class Broken(unittest.TestCase):
     def test_broken_browser_is_a_gate_per_set(self):

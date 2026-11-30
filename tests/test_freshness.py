@@ -170,5 +170,33 @@ class SetHash(unittest.TestCase):
         self.assertNotEqual(first, self.sha())
 
 
+class SetHashFiles(unittest.TestCase):
+    """pipeline.set_inputs_sha without a build: the user's own font file and an unreadable identity."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-sethash-files-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.set_dir = os.path.join(self.tmp, "sets", "A")
+        os.makedirs(self.set_dir)
+        self.entry, self.brief = {"identity": {}}, {"brand": "X"}
+
+    def sha(self):
+        return pipeline.set_inputs_sha(self.tmp, self.set_dir, self.entry, self.brief)
+
+    def test_user_font_file_bytes_count(self):
+        font = os.path.join(self.tmp, "Brand-VF.ttf")
+        shutil.copyfile(os.path.join(cbk.ROOT, "tests", "fixtures", "fonts", "Outfit[wght].ttf"), font)
+        with open(os.path.join(self.set_dir, "identity.json"), "w", encoding="utf-8") as fh:
+            json.dump({"type": {"display": {"family": "Brand", "file": font}}}, fh)
+        first = self.sha()
+        self.assertEqual(first, self.sha())
+        with open(font, "ab") as fh:
+            fh.write(b"\0")
+        self.assertNotEqual(first, self.sha())
+
+    def test_unreadable_identity_is_never_equal(self):
+        self.assertNotEqual(self.sha(), self.sha())
+
+
 if __name__ == "__main__":
     unittest.main()
