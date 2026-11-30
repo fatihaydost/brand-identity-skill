@@ -38,10 +38,12 @@ def no_wght_font(dest_dir):
 
 
 def overlap_vf(dest_dir, cjk=True):
-    """Two-glyph variable font, each glyph two overlapping rectangles; uni4E00 is mapped to U+4E00 when cjk."""
+    """Variable font whose simple glyphs are two overlapping rectangles; uni4E00 is mapped to U+4E00 when cjk.
+    Aacute (U+00C1) is a composite of A and the unencoded acutecomb."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
     from fontTools.ttLib.tables.TupleVariation import TupleVariation
+    from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
 
     def two_boxes():
         pen = TTGlyphPen(None)
@@ -53,12 +55,24 @@ def overlap_vf(dest_dir, cjk=True):
             pen.closePath()
         return pen.glyph()
 
-    names = [".notdef", "A", "uni4E00"]
+    def composite(*parts):
+        glyph = Glyph()
+        glyph.numberOfContours = -1
+        glyph.components = []
+        for name, dy in parts:
+            comp = GlyphComponent()
+            comp.glyphName, comp.x, comp.y, comp.flags = name, 0, dy, 0x4  # ROUND_XY_TO_GRID
+            glyph.components.append(comp)
+        return glyph
+
+    names = [".notdef", "A", "uni4E00", "acutecomb"]
     fb = FontBuilder(1000, isTTF=True)
-    fb.setupGlyphOrder(names)
-    fb.setupCharacterMap({0x41: "A", (0x4E00 if cjk else 0x42): "uni4E00"})
-    fb.setupGlyf({n: two_boxes() for n in names})
-    fb.setupHorizontalMetrics({n: (700, 100) for n in names})
+    fb.setupGlyphOrder(names + ["Aacute"])
+    fb.setupCharacterMap({0x41: "A", (0x4E00 if cjk else 0x42): "uni4E00", 0xC1: "Aacute"})
+    glyphs = {n: two_boxes() for n in names}
+    glyphs["Aacute"] = composite(("A", 0), ("acutecomb", 900))
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics({n: (700, 100) for n in names + ["Aacute"]})
     fb.setupHorizontalHeader(ascent=800, descent=-200)
     fb.setupNameTable({"familyName": "Ovl", "styleName": "Regular"})
     fb.setupOS2()
@@ -275,6 +289,12 @@ class TestResolveFont(TempCache):
         self.assertFalse(any(fl & 0x40 for fl in a.flags))
         self.assertEqual(han.numberOfContours, 2)
         self.assertTrue(han.flags[0] & 0x40)
+
+    def test_component_of_a_latin_composite_loses_its_overlap_in_a_cjk_font(self):
+        f = TTFont(str(tl.resolve_font("Ovl", {"wght": 600}, file=overlap_vf(self.tmp))))
+        acute = f["glyf"]["acutecomb"]  # unencoded: reached only through Aacute's components
+        self.assertEqual(acute.numberOfContours, 1)
+        self.assertFalse(any(fl & 0x40 for fl in acute.flags))
 
     def test_font_without_cjk_removes_every_overlap(self):
         f = TTFont(str(tl.resolve_font("Ovl", {"wght": 600}, file=overlap_vf(self.tmp, cjk=False))))

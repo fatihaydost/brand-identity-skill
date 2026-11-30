@@ -2,8 +2,10 @@
 
   resolve_font  family (+ pinned axis location) -> path of a static font file in the cache. Google Fonts families are
                 downloaded from GitHub raw google/fonts (fallback: the Google Fonts CSS2 API); a variable font is
-                instanced with every fvar axis pinned and overlaps removed (fontTools.varLib.instancer). Instances
-                are OFL Modified Versions: they live only in caches and are never written to user outputs as fonts.
+                instanced with every fvar axis pinned and overlaps removed (fontTools.varLib.instancer); in a font
+                with CJK characters the glyphs of the CJK blocks keep their overlaps (flagged OVERLAP_SIMPLE).
+                Instances are OFL Modified Versions: they live only in caches and are never written to user
+                outputs as fonts.
   font_info     names, metrics, axes, features and cmap size of a font file.
   lang_id       brief language code -> gflanguages id through its default script ("tr" -> "tr_Latn"); the
                 language data ships with the skill (assets/languages.json.gz, exported from gflanguages).
@@ -345,13 +347,18 @@ def _full_location(path, axes, location):
     return full
 
 
+def _is_cjk(cp):
+    """True when code point `cp` lies in one of CJK_RANGES."""
+    return any(lo <= cp <= hi for lo, hi in CJK_RANGES)
+
+
 def _overlap_glyphs(font):
     """Glyphs whose overlaps are removed when instancing: None (every glyph) for a font with no CJK code point,
     otherwise the glyphs of the non-CJK code points plus the components they use, sorted."""
     cmap = font.getBestCmap() or {}
-    if not any(lo <= cp <= hi for cp in cmap for lo, hi in CJK_RANGES):
+    if not any(_is_cjk(cp) for cp in cmap):
         return None
-    names = {g for cp, g in cmap.items() if not any(lo <= cp <= hi for lo, hi in CJK_RANGES)}
+    names = {g for cp, g in cmap.items() if not _is_cjk(cp)}
     if "glyf" in font:
         glyf, todo = font["glyf"], list(names)
         while todo:
