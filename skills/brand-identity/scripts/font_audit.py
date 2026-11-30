@@ -1067,9 +1067,14 @@ def cli_fonts(args):
         return 2
 
 
-if __name__ == "__main__" and sys.argv[1:2] == ["--woff2-kb"]:
-    # Child of woff2_kb: font path in argv, codepoints as a JSON list on stdin, size (KB) on stdout.
-    from fontTools import subset as _subset
-    from fontTools.ttLib import TTFont as _TTFont
-    with _quiet_fonttools():
-        print(_woff2_kb(sys.argv[2], json.loads(sys.stdin.read()), _subset, _TTFont))
+if __name__ == "__main__":
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print("usage: font_audit.py --woff2-kb FONT_PATH\n"
+              "internal child entry point for the WOFF2 size estimate")
+        sys.exit(0)
+    if sys.argv[1:2] == ["--woff2-kb"]:
+        # Child of woff2_kb: font path in argv, codepoints as a JSON list on stdin, size (KB) on stdout.
+        from fontTools import subset as _subset
+        from fontTools.ttLib import TTFont as _TTFont
+        with _quiet_fonttools():
+            print(_woff2_kb(sys.argv[2], json.loads(sys.stdin.read()), _subset, _TTFont))
