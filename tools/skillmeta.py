@@ -149,14 +149,20 @@ HAZARDS = (
     ("import by computed name (__import__)", re.compile(r"__import__\(")),
 )
 HAZARD_SUFFIXES = (".py", ".js", ".sh", ".ps1", ".md", ".html")
-HAZARD_SKIP_DIRS = {"__pycache__", "node_modules"}
+# Folders the packager leaves out of the zip; the hazard scan skips the same ones, so it covers what ships.
+PACKAGE_EXCLUDED_DIRS = {"__pycache__", "evals", "node_modules", ".git"}
+
+
+def is_excluded_dir(name):
+    """True for a folder that does not ship: the packager and the hazard scan share this rule."""
+    return name in PACKAGE_EXCLUDED_DIRS or name.endswith("-workspace")
 
 
 def script_hazards(skill_dir):
     """Scan the skill's scripts and text for HAZARDS. Returns "<relpath>:<line>: <label>" strings (empty = ok)."""
     hits = []
     for here, subdirs, files in os.walk(skill_dir):
-        subdirs[:] = sorted(d for d in subdirs if d not in HAZARD_SKIP_DIRS)
+        subdirs[:] = sorted(d for d in subdirs if not is_excluded_dir(d))
         for fn in sorted(files):
             if not fn.endswith(HAZARD_SUFFIXES):
                 continue

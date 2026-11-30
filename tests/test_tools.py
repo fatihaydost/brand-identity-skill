@@ -95,6 +95,7 @@ class TestSkillBudgets(unittest.TestCase):
             self.assertTrue(any(p.startswith("type.md") for p in problems))
             self.assertTrue(any(p.startswith("mystery.md") for p in problems))
 
+
 class TestScriptHazards(unittest.TestCase):
     def test_script_hazards_flag_tls_off_and_pipe_to_shell(self):
         with tempfile.TemporaryDirectory() as d:
@@ -123,6 +124,13 @@ class TestScriptHazards(unittest.TestCase):
             write(os.path.join(d, "scripts", "safe.py"),
                   "ok = a || b\nHINT = \"see https://docs.astral.sh/uv/getting-started/installation/\"\nx | shlex\n")
             self.assertEqual(sm.script_hazards(d), [])
+
+    def test_script_hazards_skip_folders_the_packager_leaves_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            for folder in ("evals", "node_modules", "__pycache__", ".git", "run-workspace"):
+                write(os.path.join(d, folder, "x.py"), "ctx.verify_mode = ssl.CERT_NONE\n")
+            write(os.path.join(d, "scripts", "y.py"), "ctx.verify_mode = ssl.CERT_NONE\n")
+            self.assertEqual([h.split(":")[0] for h in sm.script_hazards(d)], ["scripts/y.py"])
 
     def test_shipped_skill_has_no_script_hazards(self):
         self.assertEqual(sm.script_hazards(os.path.join(ROOT, "skills", "brand-identity")), [])

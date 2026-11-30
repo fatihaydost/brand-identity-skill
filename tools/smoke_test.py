@@ -166,7 +166,7 @@ def check_removed_traces():
 
 def check_script_hazards():
     hits = skillmeta.script_hazards(SKILL)
-    verdict(not hits, "no TLS-off or pipe-to-shell pattern in the skill", "\n".join(hits))
+    verdict(not hits, "no TLS-off, pipe-to-shell or import-by-name pattern in the skill", "\n".join(hits))
 
 
 def has_cli(path):
