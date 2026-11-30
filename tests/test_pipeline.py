@@ -113,10 +113,14 @@ class TypeWithoutWeightAxis(unittest.TestCase):
         ident = {"type": {"display": face, "text": dict(face)}, "brand": {"languages": ["en"]},
                  "components": {"type": {"mode": "new"}}}
         findings = pipeline.build_type(set_dir, ident)
-        self.assertEqual([f["id"] for f in findings if f["id"].endswith(".resolve")], [])
+        ids = {f["id"] for f in findings}
+        self.assertEqual([i for i in ids if i.endswith((".resolve", ".audit"))], [])
+        self.assertIn("type.display+text.weights", ids)
         with open(os.path.join(set_dir, "type", "fonts.json"), encoding="utf-8") as fh:
             fonts = json.load(fh)
         self.assertEqual(sorted(fonts), ["display", "text"])
+        self.assertTrue(os.path.isfile(fonts["display"]["file"]))
+        self.assertTrue(os.path.basename(fonts["display"]["file"]).startswith("NoWght-"))
 
 
 class Critique(unittest.TestCase):

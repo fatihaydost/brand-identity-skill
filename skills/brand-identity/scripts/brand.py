@@ -186,6 +186,8 @@ def _sync_components(path, states, sources):
             data = json.load(fh)
     except (OSError, json.JSONDecodeError) as exc:
         return [f"warn: {path} not updated: {exc}"]
+    if not isinstance(data, dict):
+        return [f"warn: {path} not updated: expected a JSON object"]
     comps = data.get("components") if isinstance(data.get("components"), dict) else {}
     lines = []
     for c in identitylib.COMPONENTS:

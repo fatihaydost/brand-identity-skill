@@ -236,6 +236,14 @@ class TestWoff2Timeout(unittest.TestCase):
         with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0):
             self.assertGreater(fa.woff2_kb(copy, fa.LATIN, timeout=60), 5)
 
+    def test_empty_child_stdout_raises_runtime_error(self):
+        for out in ("", "  \n"):
+            empty = subprocess.CompletedProcess(args=[], returncode=0, stdout=out, stderr="")
+            with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0), \
+                    mock.patch("subprocess.run", return_value=empty), \
+                    self.assertRaises(RuntimeError):
+                fa.woff2_kb(OUTFIT, fa.LATIN, timeout=60)
+
     def test_audit_reports_skipped_timeout(self):
         with mock.patch.object(fa, "woff2_kb", side_effect=TimeoutError("took longer than 20 s")):
             f = by_id(fa.audit(OUTFIT, ["en"]))["type.web-weight"]

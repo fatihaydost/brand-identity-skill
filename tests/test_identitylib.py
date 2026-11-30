@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,14 @@ class IdentityContract(unittest.TestCase):
 
 
 class InitCommand(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.work = os.path.join(self.tmp, "brand-identity", "tomo")
+        self.brief_path = os.path.join(self.work, "brief.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
     def test_init_makes_partial_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), "init", "Moon Vault",
@@ -86,15 +95,6 @@ class InitCommand(unittest.TestCase):
         self.assertIn("--sets", r.stderr)
 
     # `init --force` over an existing work folder: set component modes follow the brief.
-
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.work = os.path.join(self.tmp, "brand-identity", "tomo")
-        self.brief_path = os.path.join(self.work, "brief.json")
-
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.tmp)
 
     def init(self, *argv):
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), "init", *argv],
@@ -163,6 +163,18 @@ class InitCommand(unittest.TestCase):
         self.init("Tomo", "--sets", "1", "--state", "logo=keep")
         self.init("Tomo", "--sets", "2", "--force")
         self.assertEqual(self.load("B")["components"]["logo"]["mode"], "keep")
+
+    def test_force_warns_and_leaves_non_object_identity_untouched(self):
+        self.init("Tomo", "--sets", "2")
+        with open(self.path("A"), "w", encoding="utf-8") as fh:
+            fh.write("[]")
+        r = self.init("Tomo", "--sets", "2", "--force", "--state", "logo=none")
+        a_lines = [ln for ln in r.stdout.splitlines() if ln.startswith("set A:")]
+        self.assertEqual(len(a_lines), 1, r.stdout)
+        self.assertIn("warn:", a_lines[0])
+        with open(self.path("A"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "[]")
+        self.assertEqual(self.load("B")["components"]["logo"]["mode"], "none")
 
 
 if __name__ == "__main__":

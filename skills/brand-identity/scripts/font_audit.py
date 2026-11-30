@@ -332,7 +332,10 @@ def woff2_kb(path, codepoints, timeout=WOFF2_TIMEOUT):
     if run.returncode != 0:
         last = run.stderr.strip().splitlines()
         raise RuntimeError(last[-1] if last else f"WOFF2 estimate exited with code {run.returncode}")
-    return int([line for line in run.stdout.splitlines() if line.strip()][-1])
+    lines = [line for line in run.stdout.splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError("WOFF2 estimate produced no output")
+    return int(lines[-1])
 
 
 @contextlib.contextmanager
@@ -1068,13 +1071,19 @@ def cli_fonts(args):
 
 
 if __name__ == "__main__":
+    _usage = "usage: font_audit.py --woff2-kb FONT_PATH"
     if sys.argv[1:2] in (["--help"], ["-h"]):
-        print("usage: font_audit.py --woff2-kb FONT_PATH\n"
-              "internal child entry point for the WOFF2 size estimate")
+        print(f"{_usage}\n"
+              "internal child entry point for the WOFF2 size estimate\n\n"
+              "Example:\n"
+              "  echo '[65, 66]' | python3 font_audit.py --woff2-kb font.ttf")
         sys.exit(0)
-    if sys.argv[1:2] == ["--woff2-kb"]:
+    if sys.argv[1:2] == ["--woff2-kb"] and len(sys.argv) == 3:
         # Child of woff2_kb: font path in argv, codepoints as a JSON list on stdin, size (KB) on stdout.
         from fontTools import subset as _subset
         from fontTools.ttLib import TTFont as _TTFont
         with _quiet_fonttools():
             print(_woff2_kb(sys.argv[2], json.loads(sys.stdin.read()), _subset, _TTFont))
+    else:
+        print(_usage, file=sys.stderr)
+        sys.exit(2)
