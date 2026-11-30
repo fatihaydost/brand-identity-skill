@@ -155,12 +155,7 @@ def _sentences(values):
 
 
 def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc_lang=None):
-    comps = {}
-    for c in identitylib.COMPONENTS:
-        mode = states.get(c, "new")
-        comps[c] = {"mode": mode, "status": "fixed" if mode == "keep" else
-                    ("not_applicable" if mode == "none" else "proposed"),
-                    "source": (sources or {}).get(c), "sha256": None}
+    comps = {c: _component(states.get(c, "new"), (sources or {}).get(c)) for c in identitylib.COMPONENTS}
     return {
         "schema": identitylib.SCHEMA,
         "brand": {"name": brand, "tagline": "", "languages": languages, "doc_lang": doc_lang or languages[0],
@@ -174,6 +169,55 @@ def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc
     }
 
 
+def _component(mode, source):
+    """One components entry as a fresh init writes it: keep -> fixed, none -> not_applicable, else proposed."""
+    return {"mode": mode, "status": "fixed" if mode == "keep" else
+            ("not_applicable" if mode == "none" else "proposed"), "source": source, "sha256": None}
+
+
+def _sync_components(path, states, sources):
+    """Bring the component modes and sources of one set's identity.json into line with the brief.
+
+    An entry whose mode and source already match is left as it is (status, sha256). Returns one line per change
+    ("logo new -> none"), or a single "warn: ..." line when the file cannot be read or the result does not validate
+    (the file is then left untouched)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"warn: {path} not updated: {exc}"]
+    comps = data.get("components") if isinstance(data.get("components"), dict) else {}
+    lines = []
+    for c in identitylib.COMPONENTS:
+        mode, source = states.get(c, "new"), sources.get(c)
+        old = comps.get(c) if isinstance(comps.get(c), dict) else {}
+        if old.get("mode") == mode and old.get("source") == source:
+            continue
+        comps[c] = _component(mode, source)
+        if old.get("mode") != mode:
+            lines.append(f"{c} {old.get('mode')} -> {mode}")
+        if old.get("source") != source:
+            lines.append(f"{c} source {old.get('source')} -> {source}")
+    if not lines:
+        return []
+    data["components"] = comps
+    try:
+        identitylib.save_identity(path, data, partial=True)
+    except identitylib.IdentityError as exc:
+        return [f"warn: {path} not updated: {exc}"]
+    return lines
+
+
+def _read_brief(path):
+    """The existing brief.json as a dict; {} when there is none (first init) or it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def cmd_init(args):
     if not 1 <= args.sets <= 4:
         _fail("--sets must be 1..4 (3 is the default; 4 is outside the token budget)")
@@ -185,6 +229,7 @@ def cmd_init(args):
                   f"and mode in {identitylib.MODES}")
         states[comp] = mode
     work = os.path.abspath(os.path.join(args.root, slugify(args.name)))
+    old_brief = _read_brief(os.path.join(work, "brief.json"))
     if os.path.exists(os.path.join(work, "brief.json")) and not args.force:
         _fail(f"{work} already exists; pass --force to rewrite brief.json (sets.json and set folders are kept; "
               "--reset-draft also replaces sets.json)")
@@ -197,14 +242,19 @@ def cmd_init(args):
     except identitylib.IdentityError as exc:
         _fail(f"--doc-lang {doc_lang!r}: {exc}")
     os.makedirs(os.path.join(work, ".cache"), exist_ok=True)
-    comps = {c: states.get(c, "new") for c in identitylib.COMPONENTS}
-    work_early = os.path.abspath(os.path.join(args.root, slugify(args.name)))
-    sources = {}
+    named_sources = {}
     for item in args.source or []:
         comp, _, val = item.partition("=")
         if comp not in identitylib.COMPONENTS or not val:
             _fail(f"--source {item!r}: use logo=path, type=path or palette=path|#hex,#hex")
-        sources[comp] = _source_path(comp, val, work_early)
+        named_sources[comp] = _source_path(comp, val, work)
+    # Components not named on this command line keep their state and source from the existing brief.
+    old_comps = old_brief.get("components") if isinstance(old_brief.get("components"), dict) else {}
+    old_sources = old_brief.get("sources") if isinstance(old_brief.get("sources"), dict) else {}
+    states = {**{c: m for c, m in old_comps.items() if c in identitylib.COMPONENTS and m in identitylib.MODES},
+              **states}
+    sources = {**{c: v for c, v in old_sources.items() if c in identitylib.COMPONENTS and v}, **named_sources}
+    comps = {c: states.get(c, "new") for c in identitylib.COMPONENTS}
     sentence = _sentences(args.sentence)
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]  # noqa: E731
     brief = {"schema": identitylib.BRIEF_SCHEMA, "brand": args.name, "tagline": args.tagline or "",
@@ -241,6 +291,10 @@ def cmd_init(args):
     print(f"draft: {draft_path}  (write every set here in one go; logos/build sync it into sets/X/)")
     for p in made:
         print(f"set: {p}")
+    if old_brief:
+        for sdir in identitylib.set_dirs(work):
+            for line in _sync_components(os.path.join(sdir, "identity.json"), states, sources):
+                print(f"set {os.path.basename(sdir)}: {line}")
     return 0
 
 
@@ -284,7 +338,8 @@ def build_parser():
     p.add_argument("--state", action="append", metavar="COMPONENT=MODE",
                    help="logo|type|palette = new|refresh|keep|none (repeatable; default new)")
     p.add_argument("--root", default="brand-identity")
-    p.add_argument("--force", action="store_true", help="rewrite brief.json in an existing work folder")
+    p.add_argument("--force", action="store_true",
+                   help="rewrite brief.json and the component modes of every set in an existing work folder")
     p.add_argument("--reset-draft", action="store_true", help="also replace sets.json with an empty draft")
     p.set_defaults(func=cmd_init)
 
