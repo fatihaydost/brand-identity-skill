@@ -1,0 +1,186 @@
+{
+  "_meta": {
+    "code": "af7ba40",
+    "platform": "linux",
+    "browser": "/usr/bin/google-chrome-stable",
+    "browser_version": "Google Chrome 158.0.8127.36"
+  },
+  "result": {
+    "stdout": [
+      {
+        "command": "competitors",
+        "out": "<OUT>",
+        "ok": 1,
+        "failed": [
+          "<FIXTURES>/blocked.html",
+          "<FIXTURES>/access-denied.html"
+        ],
+        "blocked": [
+          "<FIXTURES>/blocked.html",
+          "<FIXTURES>/access-denied.html"
+        ],
+        "parked": [],
+        "skipped": []
+      }
+    ],
+    "files": {
+      "competitors.json": {
+        "schema": "brand-identity/competitors@1",
+        "note": "Measured hex values approximate public websites; roles are unconfirmed proposals.",
+        "sites": [
+          {
+            "url": "<FIXTURES>/cafe.html",
+            "host": "",
+            "status": "ok",
+            "title": "Kahve Durağı | Specialty coffee",
+            "siteName": null,
+            "description": "Small-batch roastery and café",
+            "lang": "en",
+            "themeColor": "#1f5f7a",
+            "darkModeSupport": false,
+            "roles": {
+              "background": "#fbfaf7",
+              "surface": "#f1eee8",
+              "border": "#e2ddd3",
+              "text": "#23201c",
+              "textMuted": "#6b645b",
+              "primary": "#1f5f7a",
+              "onPrimary": "#ffffff",
+              "accent": "#e0a526",
+              "onAccent": "#2a1f05",
+              "link": "#1f5f7a"
+            },
+            "confidence": {
+              "background": 0.85,
+              "surface": 0.82,
+              "border": 0.97,
+              "text": 0.85,
+              "textMuted": 0.85,
+              "primary": 0.9,
+              "onPrimary": 0.5,
+              "accent": 0.5,
+              "onAccent": 0.82,
+              "link": 0.82
+            },
+            "notes": [
+              "background: coloured area #1f5f7a is larger than the neutral ground #fbfaf7; #fbfaf7 taken as background, #1f5f7a offered as primary surface. Confirm with the user.",
+              "primary/accent ambiguous: large brand surface #1f5f7a (54.6% of page area) taken as primary, CTA colour #e0a526 as accent. Confirm with the user."
+            ],
+            "brandColors": [
+              "#1f5f7a",
+              "#e0a526"
+            ],
+            "topColors": [
+              {
+                "hex": "#1f5f7a",
+                "oklch": "oklch(45.8% 0.077 230)",
+                "score": 69.71,
+                "areaShare": 0.5461,
+                "roles": [
+                  "link",
+                  "primary"
+                ]
+              },
+              {
+                "hex": "#fbfaf7",
+                "oklch": "oklch(98.5% 0.004 91)",
+                "score": 32.93,
+                "areaShare": 0.267,
+                "roles": [
+                  "background"
+                ]
+              },
+              {
+                "hex": "#f1eee8",
+                "oklch": "oklch(95.0% 0.009 85)",
+                "score": 22.41,
+                "areaShare": 0.1817,
+                "roles": [
+                  "surface"
+                ]
+              },
+              {
+                "hex": "#6b645b",
+                "oklch": "oklch(50.7% 0.017 74)",
+                "score": 17.16,
+                "areaShare": 0,
+                "roles": [
+                  "textMuted"
+                ]
+              },
+              {
+                "hex": "#e2ddd3",
+                "oklch": "oklch(89.9% 0.015 85)",
+                "score": 13.63,
+                "areaShare": 0,
+                "roles": [
+                  "border"
+                ]
+              },
+              {
+                "hex": "#ffffff",
+                "oklch": "oklch(100.0% 0.000 90)",
+                "score": 6.3,
+                "areaShare": 0,
+                "roles": [
+                  "onPrimary"
+                ]
+              },
+              {
+                "hex": "#d9e6ec",
+                "oklch": "oklch(91.7% 0.016 227)",
+                "score": 5.79,
+                "areaShare": 0,
+                "roles": []
+              },
+              {
+                "hex": "#23201c",
+                "oklch": "oklch(24.5% 0.009 75)",
+                "score": 4.61,
+                "areaShare": 0,
+                "roles": [
+                  "text"
+                ]
+              }
+            ],
+            "nHues": 2,
+            "hues": [
+              230,
+              81
+            ],
+            "lightnessRange": [
+              0.25,
+              1
+            ],
+            "strategy": "tokens",
+            "fonts": {
+              "heading": "system-ui, sans-serif",
+              "body": "system-ui, sans-serif",
+              "paragraph": "system-ui, sans-serif",
+              "loaded": []
+            },
+            "screenshot": "competitors/palette.png"
+          }
+        ],
+        "errors": [
+          {
+            "url": "<FIXTURES>/blocked.html",
+            "host": "",
+            "status": "blocked",
+            "error": "blocked: page title \"Just a moment...\"",
+            "blocked": true,
+            "reason": "page title \"Just a moment...\""
+          },
+          {
+            "url": "<FIXTURES>/access-denied.html",
+            "host": "",
+            "status": "blocked",
+            "error": "blocked: page title \"Access Denied\"",
+            "blocked": true,
+            "reason": "page title \"Access Denied\""
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,307 @@
+{
+  "_meta": {
+    "code": "af7ba40",
+    "platform": "linux",
+    "browser": "/usr/bin/google-chrome-stable",
+    "browser_version": "Google Chrome 158.0.8127.36"
+  },
+  "result": {
+    "stdout": [
+      null
+    ],
+    "files": {
+      "extract.json": {
+        "schema": "brand-identity/extract@1",
+        "url": "<FIXTURES>/svg-logo.html",
+        "requestedUrl": "<FIXTURES>/svg-logo.html",
+        "rolesAreProposal": true,
+        "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by editing \"roles\"), then set \"rolesConfirmed\": true.",
+        "strategy": "computed",
+        "roles": {
+          "background": "#fbfaf6",
+          "border": "#dcd9d0",
+          "text": "#1d2320",
+          "primary": "#30674c",
+          "accent": "#0000ee"
+        },
+        "roleDetails": {
+          "background": {
+            "hex": "#fbfaf6",
+            "confidence": 0.97,
+            "level": "high",
+            "method": "largest painted background area",
+            "elements": 1,
+            "share": 1,
+            "alternatives": []
+          },
+          "border": {
+            "hex": "#dcd9d0",
+            "confidence": 0.69,
+            "level": "medium",
+            "method": "border length (width x length)",
+            "elements": 1,
+            "share": 1,
+            "alternatives": []
+          },
+          "text": {
+            "hex": "#1d2320",
+            "confidence": 0.69,
+            "level": "medium",
+            "method": "body copy on the page ground (chars x size x contrast)",
+            "elements": 1,
+            "share": 1,
+            "alternatives": []
+          },
+          "primary": {
+            "hex": "#30674c",
+            "confidence": 0.15,
+            "level": "low",
+            "method": "fallback: heaviest chromatic colour",
+            "elements": 0,
+            "share": 0,
+            "corroboration": [],
+            "alternatives": []
+          },
+          "accent": {
+            "hex": "#0000ee",
+            "confidence": 0.7,
+            "level": "medium",
+            "method": "heaviest chromatic colour >= 30° hue from primary",
+            "elements": 2,
+            "share": 0.92,
+            "alternatives": [
+              {
+                "hex": "#e0a526",
+                "share": 0.08,
+                "elements": 0
+              }
+            ]
+          }
+        },
+        "extraRoles": {},
+        "missingRoles": [
+          "surface",
+          "surfaceAlt",
+          "textMuted",
+          "onPrimary",
+          "onAccent",
+          "link",
+          "focus",
+          "success",
+          "warning",
+          "danger",
+          "info"
+        ],
+        "confirm": [
+          "primary #30674c (low, fallback: heaviest chromatic colour)"
+        ],
+        "notes": [
+          "site declares dark-mode CSS but did not render dark under prefers-color-scheme: dark; dark previews recolour the light page"
+        ],
+        "contrast": {
+          "text/background": 15.31,
+          "primary/background": 6.34
+        },
+        "palette": [
+          {
+            "hex": "#fbfaf6",
+            "oklch": "oklch(98.5% 0.005 95)",
+            "score": 100,
+            "areaShare": 1,
+            "uses": {
+              "bg": 1296000,
+              "text": 0,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "background"
+            ]
+          },
+          {
+            "hex": "#1d2320",
+            "oklch": "oklch(24.9% 0.010 164)",
+            "score": 8.6,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 172,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 2,
+            "roles": [
+              "text"
+            ]
+          },
+          {
+            "hex": "#dcd9d0",
+            "oklch": "oklch(88.5% 0.013 92)",
+            "score": 2.88,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 0,
+              "border": 1440,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 0,
+            "roles": [
+              "border"
+            ]
+          },
+          {
+            "hex": "#30674c",
+            "oklch": "oklch(46.8% 0.074 160)",
+            "score": 0.65,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 0,
+              "border": 0,
+              "svg": 1296,
+              "gradient": 0
+            },
+            "elements": 0,
+            "roles": [
+              "primary"
+            ]
+          },
+          {
+            "hex": "#0000ee",
+            "oklch": "oklch(42.9% 0.297 264)",
+            "score": 0.45,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 9,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 2,
+            "roles": [
+              "accent"
+            ]
+          }
+        ],
+        "tokens": {
+          "count": 0,
+          "used": 0,
+          "items": {}
+        },
+        "rolesDark": null,
+        "roleDetailsDark": null,
+        "fonts": {
+          "body": "Arial, sans-serif",
+          "paragraph": "Arial, sans-serif",
+          "heading": "Arial, sans-serif",
+          "button": null,
+          "code": null,
+          "loaded": [],
+          "roles": {
+            "display": {
+              "family": "Arial",
+              "stack": "Arial, sans-serif",
+              "weight": 700,
+              "selectors": [
+                "a",
+                "h1",
+                "p"
+              ]
+            },
+            "text": {
+              "family": "Arial",
+              "stack": "Arial, sans-serif",
+              "weight": 400,
+              "selectors": [
+                "a",
+                "h1",
+                "p"
+              ]
+            }
+          }
+        },
+        "logo": {
+          "kind": "svg",
+          "tag": "svg",
+          "src": null,
+          "alt": null,
+          "score": 11,
+          "box": {
+            "x": 40,
+            "y": 12,
+            "w": 40,
+            "h": 40
+          },
+          "svgColors": [
+            "#000000",
+            "#30674c",
+            "#e0a526"
+          ],
+          "file": "logo.png",
+          "source": "logo.svg",
+          "sourceDark": "logo-dark.svg"
+        },
+        "favicon": null,
+        "signals": {
+          "title": "Kettle Works",
+          "description": null,
+          "siteName": null,
+          "lang": "en",
+          "themeColor": null,
+          "colorScheme": null,
+          "generator": null,
+          "h1": [
+            "An inline SVG logo"
+          ],
+          "headings": [],
+          "nav": [
+            "Teas",
+            "Visit"
+          ],
+          "darkModeSupport": true
+        },
+        "shots": {
+          "desktop": "current/desktop.png",
+          "mobile": "current/mobile.png",
+          "full": "current/full.png",
+          "header": "current/header.png"
+        },
+        "imagePalette": [
+          {
+            "hex": "#fbfaf6",
+            "share": 0.963
+          },
+          {
+            "hex": "#f7f6f2",
+            "share": 0.017
+          },
+          {
+            "hex": "#b6b8ba",
+            "share": 0.008
+          },
+          {
+            "hex": "#dededc",
+            "share": 0.007
+          },
+          {
+            "hex": "#5a645b",
+            "share": 0.004
+          },
+          {
+            "hex": "#f9f9f5",
+            "share": 0.001
+          }
+        ],
+        "status": "ok"
+      },
+      "logo.svg": "<svg viewBox=\"0 0 40 40\" width=\"40\" height=\"40\" aria-label=\"Kettle Works logo\" fill=\"#000000\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"20\" cy=\"20\" r=\"18\" fill=\"#30674c\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\"/><rect x=\"10\" y=\"18\" width=\"20\" height=\"4\" fill=\"#e0a526\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\"/></svg>",
+      "logo-dark.svg": "<svg viewBox=\"0 0 40 40\" width=\"40\" height=\"40\" aria-label=\"Kettle Works logo\" fill=\"#000000\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"20\" cy=\"20\" r=\"18\" fill=\"#9fd4b8\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\"/><rect x=\"10\" y=\"18\" width=\"20\" height=\"4\" fill=\"#e0a526\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\"/></svg>"
+    }
+  }
+}

@@ -1,0 +1,507 @@
+{
+  "_meta": {
+    "code": "af7ba40",
+    "platform": "linux",
+    "browser": "/usr/bin/google-chrome-stable",
+    "browser_version": "Google Chrome 158.0.8127.36"
+  },
+  "result": {
+    "stdout": [
+      {
+        "command": "apply",
+        "out": "<OUT>",
+        "mode": "dark",
+        "palettes": [
+          {
+            "name": "Harbor",
+            "slug": "harbor",
+            "dir": "<OUT>/harbor",
+            "shots": {
+              "desktop": "harbor/desktop-dark.png",
+              "mobile": "harbor/mobile-dark.png",
+              "full": "harbor/full-dark.png"
+            },
+            "contrastGuard": {
+              "desktop": 0,
+              "mobile": 0
+            }
+          }
+        ]
+      }
+    ],
+    "files": {
+      "extract.json": {
+        "schema": "brand-identity/extract@1",
+        "url": "<FIXTURES>/darkable.html",
+        "requestedUrl": "<FIXTURES>/darkable.html",
+        "rolesAreProposal": true,
+        "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by editing \"roles\"), then set \"rolesConfirmed\": true.",
+        "strategy": "computed",
+        "roles": {
+          "background": "#fafaf7",
+          "border": "#e3e3dc",
+          "text": "#1c1c1a",
+          "primary": "#2f6b3a",
+          "onPrimary": "#ffffff"
+        },
+        "roleDetails": {
+          "background": {
+            "hex": "#fafaf7",
+            "confidence": 0.97,
+            "level": "high",
+            "method": "named token --bg",
+            "elements": 1,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": [
+              {
+                "hex": "#2f6b3a",
+                "share": 0,
+                "elements": 1
+              }
+            ]
+          },
+          "border": {
+            "hex": "#e3e3dc",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --line",
+            "elements": 1,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "text": {
+            "hex": "#1c1c1a",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --text",
+            "elements": 2,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "primary": {
+            "hex": "#2f6b3a",
+            "confidence": 0.93,
+            "level": "high",
+            "method": "named token --primary",
+            "elements": 1,
+            "share": 1,
+            "corroboration": [
+              "token --primary",
+              "measurement agrees",
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "onPrimary": {
+            "hex": "#ffffff",
+            "confidence": 0.87,
+            "level": "high",
+            "method": "named token --on-primary",
+            "elements": 2,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          }
+        },
+        "extraRoles": {},
+        "missingRoles": [
+          "surface",
+          "surfaceAlt",
+          "textMuted",
+          "accent",
+          "onAccent",
+          "link",
+          "focus",
+          "success",
+          "warning",
+          "danger",
+          "info"
+        ],
+        "confirm": [],
+        "notes": [],
+        "contrast": {
+          "text/background": 16.32,
+          "onPrimary/primary": 6.39,
+          "primary/background": 6.11
+        },
+        "palette": [
+          {
+            "hex": "#fafaf7",
+            "oklch": "oklch(98.4% 0.004 106)",
+            "score": 99.55,
+            "areaShare": 0.9955,
+            "uses": {
+              "bg": 1290225,
+              "text": 0,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "background"
+            ]
+          },
+          {
+            "hex": "#1c1c1a",
+            "oklch": "oklch(22.6% 0.004 107)",
+            "score": 14.29,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 286,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 3,
+            "roles": [
+              "text"
+            ]
+          },
+          {
+            "hex": "#e3e3dc",
+            "oklch": "oklch(91.4% 0.009 107)",
+            "score": 1.63,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 0,
+              "border": 816,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 0,
+            "roles": [
+              "border"
+            ]
+          },
+          {
+            "hex": "#2f6b3a",
+            "oklch": "oklch(47.5% 0.100 148)",
+            "score": 0.45,
+            "areaShare": 0.0045,
+            "uses": {
+              "bg": 5775,
+              "text": 0,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "primary"
+            ]
+          },
+          {
+            "hex": "#ffffff",
+            "oklch": "oklch(100.0% 0.000 90)",
+            "score": 0.43,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 9,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "onPrimary"
+            ]
+          }
+        ],
+        "tokens": {
+          "count": 5,
+          "used": 5,
+          "items": {
+            "--primary": {
+              "value": "#2f6b3a",
+              "hex": "#2f6b3a",
+              "alpha": 1,
+              "usedAs": {
+                "background": 1
+              },
+              "roles": [
+                "primary"
+              ]
+            },
+            "--line": {
+              "value": "#e3e3dc",
+              "hex": "#e3e3dc",
+              "alpha": 1,
+              "usedAs": {
+                "border": 1
+              },
+              "roles": [
+                "border"
+              ]
+            },
+            "--on-primary": {
+              "value": "#ffffff",
+              "hex": "#ffffff",
+              "alpha": 1,
+              "usedAs": {
+                "text": 1
+              },
+              "roles": [
+                "background",
+                "onPrimary"
+              ]
+            },
+            "--text": {
+              "value": "#1c1c1a",
+              "hex": "#1c1c1a",
+              "alpha": 1,
+              "usedAs": {
+                "text": 1
+              },
+              "roles": [
+                "text"
+              ]
+            },
+            "--bg": {
+              "value": "#fafaf7",
+              "hex": "#fafaf7",
+              "alpha": 1,
+              "usedAs": {
+                "background": 1
+              },
+              "roles": [
+                "background",
+                "onPrimary"
+              ]
+            }
+          }
+        },
+        "rolesDark": {
+          "background": "#121412",
+          "border": "#2b2f2b",
+          "text": "#e8eae5",
+          "primary": "#7fc28b",
+          "onPrimary": "#0b140c"
+        },
+        "roleDetailsDark": {
+          "background": {
+            "hex": "#121412",
+            "confidence": 0.97,
+            "level": "high",
+            "method": "named token --bg",
+            "elements": 1,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": [
+              {
+                "hex": "#7fc28b",
+                "share": 0,
+                "elements": 1
+              }
+            ]
+          },
+          "border": {
+            "hex": "#2b2f2b",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --line",
+            "elements": 1,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "text": {
+            "hex": "#e8eae5",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --text",
+            "elements": 2,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "primary": {
+            "hex": "#7fc28b",
+            "confidence": 0.93,
+            "level": "high",
+            "method": "named token --primary",
+            "elements": 1,
+            "share": 1,
+            "corroboration": [
+              "token --primary",
+              "measurement agrees",
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "onPrimary": {
+            "hex": "#0b140c",
+            "confidence": 0.87,
+            "level": "high",
+            "method": "named token --on-primary",
+            "elements": 2,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          }
+        },
+        "fonts": {
+          "body": "system-ui, sans-serif",
+          "paragraph": "system-ui, sans-serif",
+          "heading": "system-ui, sans-serif",
+          "button": "system-ui, sans-serif",
+          "code": null,
+          "loaded": [],
+          "roles": {
+            "display": {
+              "family": "system-ui",
+              "stack": "system-ui, sans-serif",
+              "weight": 700,
+              "selectors": [
+                "p",
+                "h1",
+                "a.btn"
+              ]
+            },
+            "text": {
+              "family": "system-ui",
+              "stack": "system-ui, sans-serif",
+              "weight": 400,
+              "selectors": [
+                "p",
+                "h1",
+                "a.btn"
+              ]
+            }
+          }
+        },
+        "logo": null,
+        "favicon": null,
+        "signals": {
+          "title": "Darkable",
+          "description": null,
+          "siteName": null,
+          "lang": "en",
+          "themeColor": null,
+          "colorScheme": "light dark",
+          "generator": null,
+          "h1": [
+            "Light and dark"
+          ],
+          "headings": [],
+          "nav": [],
+          "darkModeSupport": true
+        },
+        "shots": {
+          "desktop": "current/desktop.png",
+          "mobile": "current/mobile.png",
+          "full": "current/full.png",
+          "header": "current/header.png",
+          "desktop-dark": "current/desktop-dark.png",
+          "mobile-dark": "current/mobile-dark.png",
+          "full-dark": "current/full-dark.png"
+        },
+        "imagePalette": [
+          {
+            "hex": "#fafaf7",
+            "share": 0.963
+          },
+          {
+            "hex": "#acada9",
+            "share": 0.01
+          },
+          {
+            "hex": "#d0d1ce",
+            "share": 0.01
+          },
+          {
+            "hex": "#466c4b",
+            "share": 0.006
+          },
+          {
+            "hex": "#f5f5f1",
+            "share": 0.006
+          },
+          {
+            "hex": "#eaeae7",
+            "share": 0.005
+          }
+        ],
+        "status": "ok"
+      },
+      "harbor/apply-dark.json": {
+        "schema": "brand-identity/apply@1",
+        "url": "<FIXTURES>/darkable.html",
+        "name": "Harbor",
+        "slug": "harbor",
+        "direction": "Stay in the category's blue family, own a deeper, greener blue; warm accent for action.",
+        "palette": "<ROOT>/skills/brand-identity/templates/palette.example.json",
+        "mode": "dark",
+        "pageScheme": "dark",
+        "oldRoles": {
+          "background": "#121412",
+          "border": "#2b2f2b",
+          "text": "#e8eae5",
+          "primary": "#7fc28b",
+          "onPrimary": "#0b140c"
+        },
+        "roles": {
+          "background": "#071116",
+          "surface": "#111e24",
+          "surfaceAlt": "#212d34",
+          "border": "#35434b",
+          "text": "#f1f3f5",
+          "textMuted": "#9aa3a8",
+          "primary": "#5da6c8",
+          "onPrimary": "#071116",
+          "accent": "#ea8a28",
+          "onAccent": "#071116",
+          "link": "#5da6c8",
+          "focus": "#5da6c8",
+          "success": "#3fc6a0",
+          "warning": "#dda037",
+          "danger": "#fe8477",
+          "info": "#6db0fd"
+        },
+        "shots": {
+          "desktop": "harbor/desktop-dark.png",
+          "mobile": "harbor/mobile-dark.png",
+          "full": "harbor/full-dark.png"
+        },
+        "contrastGuard": {
+          "desktop": {
+            "checked": 4,
+            "fixed": 0,
+            "skippedUnmeasurable": 0,
+            "skippedBaseline": 0,
+            "samples": []
+          },
+          "mobile": {
+            "checked": 4,
+            "fixed": 0,
+            "skippedUnmeasurable": 0,
+            "skippedBaseline": 0,
+            "samples": []
+          }
+        }
+      }
+    }
+  }
+}
