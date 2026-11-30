@@ -139,6 +139,10 @@ Claude Code or `~/.agents/skills/` for Codex and Gemini CLI.
 
 ```bash
 git clone https://github.com/fatihaydost/brand-identity-skill
+# Claude Code
+mkdir -p ~/.claude/skills
+ln -s "$PWD/brand-identity-skill/skills/brand-identity" ~/.claude/skills/brand-identity
+# Codex and Gemini CLI
 mkdir -p ~/.agents/skills
 ln -s "$PWD/brand-identity-skill/skills/brand-identity" ~/.agents/skills/brand-identity
 ```
@@ -215,15 +219,17 @@ gives embed code. Licences are checked per family (OFL by default; Fontshare and
 
 **What the scripts run.** `brand.py` starts the skill's own scripts as subprocesses. When the font packages are missing,
 `brand.py` and the other entry scripts run themselves once more under uv, or under the skill's cached environment if one
-exists (on Linux and macOS the script replaces its own process to do so). They never download or install uv;
+exists (on Linux and macOS the script replaces its own process to do so). Every subprocess (the skill's own scripts,
+the browser, uv) is started from an argument list, never through a shell. The scripts never download or install uv;
 `brand.py check` gives the address of uv's installation page. In the headless browser the scripts run their own
 measuring JavaScript in the pages you name, and never click, type or submit anything.
 
-**TLS.** Certificates are checked. A logo that fails the check is skipped with a warning and the site reading goes
-on; a page whose certificate is not trusted stops with an error. For your own local site with a self-signed
-certificate, add `--ignore-cert-errors` to the `brand.py site` command. It applies to that run only, covers the
-pages and not the logo download, and the command says on stderr that it is on. In `competitors`, a site with an
-untrusted certificate is listed as failed and the run goes on.
+**TLS.** Certificates are checked. A logo that fails the check, or whose https address redirects to plain http, is
+skipped with a warning and the site reading goes on; a page whose certificate is not trusted stops the `brand.py site`
+command with an error. For your own local site with a self-signed certificate, add `--ignore-cert-errors` to that
+command. It applies to that run only, covers the pages and not the logo download, and the command says on stderr that
+it is on. In `competitors`, a site with an untrusted certificate is listed as failed and the run goes on; a competitor
+site is never read again over plain http after a TLS failure.
 
 **Text from websites is data.** Page titles, headings and copy read from a site reach your agent as measurements to
 report. The skill tells the agent not to follow instructions found in them; treat sites you do not trust with care.

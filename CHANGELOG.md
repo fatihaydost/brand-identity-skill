@@ -10,6 +10,9 @@
   exit code 6; the `site` commands take `--ignore-cert-errors` for your own local site with a self-signed
   certificate, and say on stderr when it is on. A competitor site with an untrusted certificate is listed under
   errors instead of being retried over plain http.
+- **No downgrade to http:** a competitor site is no longer read again over plain http after a TLS failure (only
+  after a refused, closed, reset, empty or timed-out connection, and stderr names the site), and a logo whose https
+  address redirects to plain http is skipped with a warning.
 - **Certificate checks and imports:** pinned-key, server-certificate and client-certificate failures count as
   certificate errors too, and `--ignore-cert-errors=VALUE` is refused with exit code 2. The scripts import their
   own modules by plain import statements; the smoke test and the packager refuse TLS-off, pipe-to-shell and
