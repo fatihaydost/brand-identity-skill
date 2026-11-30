@@ -15,7 +15,9 @@ import test_card_board_kit as cbk  # noqa: E402  (puts the scripts folder on sys
 
 import identity_card  # noqa: E402
 import identitylib  # noqa: E402
+import pipeline  # noqa: E402
 import presentlib as pl  # noqa: E402
+import test_build_incremental as tbi  # noqa: E402
 
 FONTS = os.path.join(os.path.dirname(TESTS), "tests", "fixtures", "fonts")
 
@@ -121,6 +123,51 @@ class CardHash(unittest.TestCase):
         ident = pl.load_set(self.a)["identity"]
         ident["set"]["name"] = "Another Name"
         self.assertNotEqual(self.sha(), identity_card.inputs_sha(self.a, ident))
+
+
+@unittest.skipUnless(tbi.HAS_BROWSER, "no Chromium-based browser")
+class SetHash(unittest.TestCase):
+    """pipeline.set_inputs_sha on a work folder where one bench-draft set was built."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="bi-sethash-")
+        cls.work, cls.env, draft = tbi.make_work(cls.tmp, 1)
+        r = tbi.run_brand("build", cls.work, "--json", env=cls.env)
+        if r.returncode != 0:
+            raise RuntimeError(f"build failed: {r.stdout} {r.stderr}")
+        cls.entry = draft["sets"][0]
+        with open(os.path.join(cls.work, "brief.json"), encoding="utf-8") as fh:
+            cls.brief = json.load(fh)
+        cls.a = os.path.join(cls.work, "sets", "A")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def sha(self, entry=None, brief=None):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}):
+            return pipeline.set_inputs_sha(self.work, self.a, entry or self.entry, brief or self.brief)
+
+    def test_set_hash_tracks_entry_brief_and_outputs(self):
+        first = self.sha()
+        self.assertEqual(first, self.sha())
+        entry = json.loads(json.dumps(self.entry))
+        entry["identity"]["set"]["mechanism"] = "another mechanism"
+        self.assertNotEqual(first, self.sha(entry=entry))
+        brief = dict(self.brief, tagline="Another tagline")
+        self.assertNotEqual(first, self.sha(brief=brief))
+        pal = os.path.join(self.a, "palette.json")
+        with open(pal, encoding="utf-8") as fh:
+            orig = fh.read()
+        cbk._edit(pal, lambda d: d["modes"]["light"].__setitem__("primary", "#123456"))
+        self.assertNotEqual(first, self.sha())
+        with open(pal, "w", encoding="utf-8") as fh:
+            fh.write(orig)
+        self.assertEqual(first, self.sha())
+        svg = next(n for n in sorted(os.listdir(os.path.join(self.a, "logo", "build"))) if n.endswith(".svg"))
+        os.remove(os.path.join(self.a, "logo", "build", svg))
+        self.assertNotEqual(first, self.sha())
 
 
 if __name__ == "__main__":

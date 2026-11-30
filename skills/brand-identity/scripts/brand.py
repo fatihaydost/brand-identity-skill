@@ -320,6 +320,8 @@ def build_parser():
     p.add_argument("work")
     p.add_argument("--sets")
     p.add_argument("--full", action="store_true")
+    p.add_argument("--force", action="store_true",
+                   help="build every set and draw every card, the board and the review, ignoring .cache")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_delegate("pipeline", "cli_build", "brand.py build"))
 

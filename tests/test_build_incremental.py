@@ -83,13 +83,14 @@ class Incremental(unittest.TestCase):
         write_draft(cls.work, draft)
         cls.sets_b = run_brand("build", cls.work, "--sets", "B", "--json", env=cls.env)
         cls.snap_sets_b = snapshot(cls.work)
+        cls.forced = run_brand("build", cls.work, "--force", "--json", env=cls.env)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_every_build_exits_cleanly(self):
-        for name in ("cold", "noop", "sets_b"):
+        for name in ("cold", "noop", "sets_b", "forced"):
             r = getattr(self, name)
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
 
@@ -127,6 +128,25 @@ class Incremental(unittest.TestCase):
                              set(noop["skipped"]))
         idents = tuple(f"sets/{sid}/identity.json" for sid in "ABC")
         self.assertEqual(only(self.snap_noop, idents), only(self.snap_cold, idents))
+
+    def test_noop_build_writes_no_file(self):
+        self.assertEqual(self.snap_noop, self.snap_cold)
+
+    def test_noop_build_skips_set_builds(self):
+        cold, noop = json.loads(self.cold.stdout), json.loads(self.noop.stdout)
+        for sid in "ABC":
+            self.assertIs(cold[sid]["built"], True, sid)
+            self.assertIs(noop[sid]["built"], False, sid)
+
+    def test_force_rebuilds_and_redraws_everything(self):
+        forced = json.loads(self.forced.stdout)
+        self.assertEqual(card_renders(self.forced),
+                         {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
+        self.assertIn("board.png", forced["rendered"])
+        self.assertIn("review.png", forced["rendered"])
+        self.assertEqual(forced["skipped"], [])
+        for sid in "ABC":
+            self.assertIs(forced[sid]["built"], True, sid)
 
     def test_sets_b_leaves_other_sets_untouched(self):
         others = ("sets/A/", "sets/C/", "kit/")
@@ -290,6 +310,9 @@ class Exit(unittest.TestCase):
         self.assertTrue([f for f in findings if f["severity"] == "gate"], findings)
         self.assertEqual(self.second.returncode, 1, self.second.stdout + self.second.stderr)
 
+    def test_gated_set_is_rebuilt_next_time(self):
+        self.assertIs(json.loads(self.second.stdout)["A"]["built"], True)
+
     def test_json_board_findings_on_success(self):
         self.assertEqual(json.loads(self.first.stdout)["board"], {"findings": []})
 
@@ -344,9 +367,8 @@ class Revert(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         work, env, _draft = make_work(tmp, 3)
-        for _ in range(2):  # cold, then one more so the font cache settles
-            r = run_brand("build", work, "--json", env=env)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_brand("build", work, "--json", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         pal = os.path.join(work, "sets", "A", "palette.json")
         with open(pal, encoding="utf-8") as fh:
             orig = fh.read()
@@ -361,6 +383,7 @@ class Revert(unittest.TestCase):
         full = run_brand("build", work, "--json", env=env)
         self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
         self.assertEqual(card_renders(full)["sets/A/card.png"], 1, full.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
