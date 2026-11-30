@@ -193,6 +193,7 @@ class TestWoff2Timeout(unittest.TestCase):
             th.join()  # not the main thread: a signal timer would not work here
             self.assertIsInstance(out["e"], TimeoutError)
             self.assertLess(time.time() - t0, 2.0)
+        # Regression guards: no estimate thread left behind, parent loggers untouched by the child path.
         self.assertNotIn("woff2-estimate", [t.name for t in threading.enumerate()])
         self.assertEqual(logging.getLogger("fontTools.subset").level, level)
 
@@ -222,6 +223,12 @@ class TestWoff2Timeout(unittest.TestCase):
         self.assertEqual(logging.getLogger("fontTools.subset").level, level)
         with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0), self.assertRaises(RuntimeError):
             fa.woff2_kb(bad, fa.LATIN, timeout=60)
+
+    def test_child_error_with_a_non_ascii_path_under_a_non_utf8_locale(self):
+        missing = os.path.join(self.tmp, "\u015eirket Yok.ttf")
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp1254", "PYTHONUTF8": "0"}), \
+                mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0), self.assertRaises(RuntimeError):
+            fa.woff2_kb(missing, fa.LATIN, timeout=60)
 
     def test_child_path_handles_a_non_ascii_file_name(self):
         copy = os.path.join(self.tmp, "\u015eirket Font.ttf")

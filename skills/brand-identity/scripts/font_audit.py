@@ -325,13 +325,14 @@ def woff2_kb(path, codepoints, timeout=WOFF2_TIMEOUT):
     try:
         run = subprocess.run([sys.executable, os.path.abspath(__file__), "--woff2-kb", str(path)],
                              input=json.dumps(list(codepoints)), capture_output=True, text=True, encoding="utf-8",
-                             timeout=timeout)
+                             errors="replace", timeout=timeout,
+                             env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
     except subprocess.TimeoutExpired:
         raise TimeoutError(f"WOFF2 estimate took longer than {timeout} s") from None
     if run.returncode != 0:
         last = run.stderr.strip().splitlines()
         raise RuntimeError(last[-1] if last else f"WOFF2 estimate exited with code {run.returncode}")
-    return int(run.stdout)
+    return int([line for line in run.stdout.splitlines() if line.strip()][-1])
 
 
 @contextlib.contextmanager
