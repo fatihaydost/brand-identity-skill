@@ -361,6 +361,15 @@ class Variants(unittest.TestCase):
         self.assertEqual(self.man["versions"]["favicon-16"]["size"], [16, 16])
         self.assertEqual(self.man["primary"], "lockup-horizontal")
 
+    def test_paths_carry_their_painted_area(self):
+        for name in ("full-color", "one-color-light", "on-light-primary"):
+            svg = open(os.path.join(self.build, self.man["versions"][name]["svg"]), encoding="utf-8").read()
+            got = [float(x) for x in re.findall(r'<path[^>]*\sdata-area="([^"]+)"', svg)]
+            want = [p["area"] for p in self.man["versions"][name]["parts"]]
+            self.assertEqual(len(got), len(want), name)
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, delta=0.01)
+
     def test_roles_resolve_in_the_mode_of_the_ground(self):
         light = self.palette["modes"]["light"]
         dark = self.palette["modes"]["dark"]

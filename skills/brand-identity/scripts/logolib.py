@@ -1625,7 +1625,8 @@ def _parts_svg(parts, view, kind, extra_attrs="", ground=None, colors=None):
         fill = f' fill="{colors[role]}"' if colors and role in colors else ""
         pid = ids[0] if len(ids) == 1 else f"part-{re.sub(r'[^A-Za-z0-9_-]+', '-', str(role))}"
         out.append(f'<path id="{_xml_attr(pid)}" data-color="{_xml_attr(str(role))}" '
-                   f'data-parts="{_xml_attr(" ".join(ids))}"{fill} d="{path_to_d(path)}"/>')
+                   f'data-parts="{_xml_attr(" ".join(ids))}" data-area="{_fmt(abs(path.area))}"{fill} '
+                   f'd="{path_to_d(path)}"/>')
     out.append("</svg>")
     return "".join(out)
 
