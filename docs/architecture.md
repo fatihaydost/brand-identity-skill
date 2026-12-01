@@ -158,16 +158,15 @@ mode and source to match, printing one `set X: ...` line per change.
   (font faces, a raster logo) + the tool fingerprint (path and bytes of every file under `scripts/`, `templates/`,
   `assets/i18n/`, `assets/fonts/`, `assets/ai-defaults.json` and `assets/languages.json.gz`, plus the installed
   fontTools, uharfbuzz and skia-pathops versions (`missing` when absent; computed once per process), so an upgrade,
-  even one that only refreshes the bundled language or font data or a dependency, redraws what it could change) +
-  size and probe. The
-  date never enters a hash: a new day alone redraws nothing. The hashes are kept with their outputs and readable as
-  JSON: the card in `.cache/cards/<SET>.json`, the board and review in `.cache/board.json`, the set build in
-  `.cache/build/<SET>.json` (sets.json entry, brief, identity.json without `audit`/`derived`, the bytes of
+  even one that only refreshes the bundled language or font data or a dependency, redraws what it could change) + size
+  and probe. The date never enters a hash: a new day alone redraws nothing. The hashes are kept with their outputs and
+  readable as JSON: the card in `.cache/cards/<SET>.json`, the board and review in `.cache/board.json`, the set build
+  in `.cache/build/<SET>.json` (sets.json entry, brief, identity.json without `audit`/`derived`, the bytes of
   palette.json, `type/fonts.json` and its font files, each role's own `type.<role>.file` with the font and licence
-  files beside it, the non-PNG files under `logo/`, component sources, `site/logo.svg`, `site/competitors.json`,
-  tool fingerprint), the kit in `kit/<SET>/.manifest.json` (§7.3). An output whose hash is unchanged is skipped; an
-  input that cannot be read counts as stale. Palette change → logo re-coloured, not re-drawn; type change → wordmark
-  and lockups rebuilt, symbol kept.
+  files beside it, the non-PNG files under `logo/`, component sources, `site/logo.svg`, `site/competitors.json`, tool
+  fingerprint), the kit in `kit/<SET>/.manifest.json` (§7.3). An output whose hash is unchanged is skipped; an input
+  that cannot be read counts as stale. Palette change → logo re-coloured, not re-drawn; type change → wordmark and
+  lockups rebuilt, symbol kept.
 - A build with nothing changed writes nothing (no file in the work folder changes). This holds for builds without
   `brief.site`: a site build re-runs `site apply`, which rewrites `site/apply.json` and the shot PNGs, so the board
   is redrawn once.

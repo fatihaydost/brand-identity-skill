@@ -648,6 +648,12 @@ class TestAccentDistance(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             pal = pb.build_palette(None, partial=partial, strategy="mono")
         self.assertEqual(pal["modes"]["dark"]["accent"], "#958cfb")      # given roles are never moved
+        # ...and a given role near the primary is reported, not moved
+        if cl.delta_e2000(pal["modes"]["dark"]["accent"], pal["modes"]["dark"]["primary"]) < pb.ACCENT_MIN_DE:
+            self.assertIn("dark.accent", [f["roles"][0] for f in pal["build"]["findings"]
+                                          if f["id"] == "palette.accent-near-primary"])
+        else:
+            self.fail("fixture no longer puts the given accent near the primary")
 
     def test_given_accent_near_primary_keeps_its_role_and_warns(self):
         # a user-given accent (--accent, or a brand colour) is exempt from the distance rule: its role stays where
@@ -677,12 +683,20 @@ class TestAccentDistance(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             pal = pb.build_palette(None, partial=partial)
         self.assertTrue(any(f["id"] == "palette.accent-near-primary" for f in pal["build"]["findings"]))
+        # the accent role is not moved by the distance rule
+        self.assertNotIn("CIEDE2000", " ".join(str(a.get("reason", "")) for a in pal["build"]["adjustments"]
+                                               if a.get("role") == "accent"))
 
 
 class TestCLI(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, os.path.join(SCRIPTS, "palette_build.py"), *args],
                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+    def test_given_accent_near_primary_warns_on_stderr(self):
+        r = self.run_cli("#968efa", "--accent", "#9d95fb")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stderr, r"warning: (light|dark)\.accent: the given accent #9d95fb is CIEDE2000")
 
     def test_help(self):
         r = self.run_cli("--help")
