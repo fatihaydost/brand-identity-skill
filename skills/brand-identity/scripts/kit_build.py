@@ -49,6 +49,14 @@ e = pl.e
 W, H = 1920, 1080
 VERSION = "1.0"
 MANIFEST = ".manifest.json"
+_TREES = ("pages", "tokens", "logo")  # the kit's own folders; with the root's PDF and fonts.md, all it writes
+
+
+def _kit_written(rel):
+    """True for a kit-relative path the kit itself can write: under pages/, tokens/, logo/, or the root's
+    *-guidelines.pdf and fonts.md."""
+    top, _, rest = rel.partition("/")
+    return top in _TREES if rest else (top.endswith("-guidelines.pdf") or top == "fonts.md")
 MANIFEST_SCHEMA = "brand-identity/kit-manifest@1"
 WEIGHT_NAMES = {100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold",
                 700: "Bold", 800: "ExtraBold", 900: "Black"}
@@ -1024,13 +1032,12 @@ def _clean(kit, manifest):
     """Delete what the previous build wrote: the manifest's files (none outside the kit), then the emptied pages/,
     tokens/, logo/ folders. Without a manifest (a v1.1 kit): the pages/, tokens/ and logo/ trees and the root's
     *-guidelines.pdf and fonts.md. Nothing else is deleted."""
-    trees = ("pages", "tokens", "logo")
     if manifest is None:
-        for d in trees:
+        for d in _TREES:
             shutil.rmtree(os.path.join(kit, d), ignore_errors=True)
         for name in os.listdir(kit):
             p = os.path.join(kit, name)
-            if (name.endswith("-guidelines.pdf") or name == "fonts.md") and os.path.isfile(p):
+            if _kit_written(name) and os.path.isfile(p):
                 os.remove(p)
         return
     emptied = set()
@@ -1039,7 +1046,7 @@ def _clean(kit, manifest):
         if p and os.path.isfile(p):
             os.remove(p)
             emptied.add(os.path.dirname(p))
-    tops = {os.path.join(kit, d) for d in trees if not os.path.islink(os.path.join(kit, d))}
+    tops = {os.path.join(kit, d) for d in _TREES if not os.path.islink(os.path.join(kit, d))}
     for d in sorted(emptied, key=len, reverse=True):  # a folder that held a listed file, then its parents
         while d != kit and any(d == t or d.startswith(t + os.sep) for t in tops):
             try:
@@ -1132,7 +1139,8 @@ def build(set_dir, full=False, scale=1.0, date_str=None):
     result = {"pages": res.get("pages") or [], "pdf": res.get("pdf"), "fonts_md": fmd, "tokens": tokens,
               "logo": logo, "findings": findings, "passed": not gates, "pdf_fonts": res.get("pdf_fonts")}
     after = _snapshot(kit)
-    written = sorted(r for r, st in after.items() if r != MANIFEST and before.get(r) != st)
+    # only paths the kit can write: a foreign file rewritten during the build (a sync client, an editor) stays out
+    written = sorted(r for r, st in after.items() if _kit_written(r) and before.get(r) != st)
     freshness.write_if_changed(os.path.join(kit, MANIFEST), {  # inputs_sha256 None (unknown inputs): never fresh
         "schema": MANIFEST_SCHEMA, "inputs_sha256": h, "full": bool(full), "files": written,
         "result": json.loads(json.dumps(_result_to(_rel, kit, result), default=str))})

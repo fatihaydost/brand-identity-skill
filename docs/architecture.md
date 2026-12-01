@@ -469,7 +469,9 @@ rows) · 7 Typography (roles, weight columns: at most four, at least one per rol
 avatar, site header).
 Outputs (per set, `kit/<SET>/`): `pages/*.png`, `<brand>-guidelines.pdf`, `logo/` (variants SVG+PNG), `tokens/`
 (`export_tokens.py`, plus font CSS variables), `fonts.md` (sources, licences, links; no font files), `.manifest.json`
-(`brand-identity/kit-manifest@1`: the files the kit wrote, the hash of its inputs, the result).
+(`brand-identity/kit-manifest@1`: the files the kit wrote, the hash of its inputs, the result). Only paths the kit can
+write are listed (under `pages/`, `tokens/`, `logo/`, the root `*-guidelines.pdf` and `fonts.md`), so a foreign file
+rewritten during the build is never recorded and never deleted.
 A rebuild with the same inputs hash and every listed file present is skipped. Otherwise it first deletes what the
 previous kit wrote: with a manifest, only the files it lists, contained by real path inside the kit folder (a
 symlinked tree pointing outside is never deleted through), then the folders that became empty; without one (a v1.1

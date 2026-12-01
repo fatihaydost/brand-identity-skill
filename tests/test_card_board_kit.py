@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, "skills", "brand-identity")
@@ -645,6 +646,27 @@ class TestKitManifest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
         self.assertTrue(os.path.isfile(os.path.join(kit, "notes.md")))
         self.assertNotIn("notes.md", self._manifest("A")["files"])
+
+    def test_foreign_file_changed_during_build_is_not_listed(self):
+        kit = os.path.join(self.work, "kit", "A")
+        foreign = ("source/sync.txt", "notes.md")  # what a sync client or an editor rewrites mid-build
+        fonts_md = kb.fonts_md
+
+        def touching_fonts_md(k):
+            for rel in foreign:
+                os.makedirs(os.path.dirname(os.path.join(kit, rel)), exist_ok=True)
+                with open(os.path.join(kit, rel), "a", encoding="utf-8") as fh:
+                    fh.write("mine")
+            return fonts_md(k)
+        with mock.patch.object(kb, "fonts_md", touching_fonts_md):
+            kb.build(self._set("A"))
+        files = self._manifest("A")["files"]
+        self.assertIn("fonts.md", files)
+        for rel in foreign:
+            self.assertNotIn(rel, files)
+        kb.build(self._set("A"), full=True)
+        for rel in foreign:
+            self.assertTrue(os.path.isfile(os.path.join(kit, rel)), rel)
 
     def test_unchanged_kit_is_skipped(self):
         first = kb.build(self._set("A"))
