@@ -2,8 +2,10 @@
 
   resolve_font  family (+ pinned axis location) -> path of a static font file in the cache. Google Fonts families are
                 downloaded from GitHub raw google/fonts (fallback: the Google Fonts CSS2 API); a variable font is
-                instanced with every fvar axis pinned and overlaps removed (fontTools.varLib.instancer). Instances
-                are OFL Modified Versions: they live only in caches and are never written to user outputs as fonts.
+                instanced with every fvar axis pinned and overlaps removed (fontTools.varLib.instancer); in a font
+                with CJK characters the glyphs of the CJK blocks keep their overlaps (flagged OVERLAP_SIMPLE).
+                Instances are OFL Modified Versions: they live only in caches and are never written to user
+                outputs as fonts.
   font_info     names, metrics, axes, features and cmap size of a font file.
   lang_id       brief language code -> gflanguages id through its default script ("tr" -> "tr_Latn"); the
                 language data ships with the skill (assets/languages.json.gz, exported from gflanguages).
@@ -46,6 +48,9 @@ GOOGLE_LICENSE_DIRS = {"ofl": "OFL-1.1", "apache": "Apache-2.0", "ufl": "UFL-1.0
 METADATA_LICENSES = {"OFL": "OFL-1.1", "APACHE2": "Apache-2.0", "UFL": "UFL-1.0"}
 LICENSES = ("OFL-1.1", "Apache-2.0", "UFL-1.0", "ITF-FFL-2.0", "commercial", "unknown")
 INSTANCE_VERSION = "1"  # bump when instancing settings change so stale cache entries are not reused
+# Code point blocks whose glyphs keep their overlaps (flagged OVERLAP_SIMPLE) when instancing: CJK fonts carry
+# tens of thousands of these and removing overlaps on all of them dominates the instancing time.
+CJK_RANGES: tuple[tuple[int, int], ...] = ((0x2E80, 0x9FFF), (0xAC00, 0xD7AF), (0xF900, 0xFAFF), (0x20000, 0x3FFFF))
 TABULAR_TOLERANCE = 0.01  # figure advances within 1% of the em count as tabular
 TURKIC = {"tr", "az"}   # Unicode SpecialCasing.txt language-sensitive dotted/dotless i
 # Default script where gflanguages' speaker counts would pick another one (Unicode CLDR likelySubtags).
@@ -331,6 +336,8 @@ def _full_location(path, axes, location):
     for tag, value in (location or {}).items():
         if tag == "ital" and tag not in axes:
             continue  # file selector (italic file), not an axis of this file
+        if tag == "wght" and tag not in axes:
+            continue  # a variable font without a wght axis has one weight; like a static file, the requested weight does not apply
         if tag not in axes:
             raise FontError(f"location axis {tag!r} is not in {Path(path).name}; its axes: {valid}")
         lo, _, hi = axes[tag]
@@ -338,6 +345,29 @@ def _full_location(path, axes, location):
             raise FontError(f"location {tag}={_num(value)} is outside {Path(path).name}'s range {_num(lo)}..{_num(hi)}")
         full[tag] = float(value)
     return full
+
+
+def _is_cjk(cp):
+    """True when code point `cp` lies in one of CJK_RANGES."""
+    return any(lo <= cp <= hi for lo, hi in CJK_RANGES)
+
+
+def _overlap_glyphs(font):
+    """Glyphs whose overlaps are removed when instancing: None (every glyph) for a font with no CJK code point,
+    otherwise the glyphs of the non-CJK code points plus the components they use, sorted."""
+    cmap = font.getBestCmap() or {}
+    if not any(_is_cjk(cp) for cp in cmap):
+        return None
+    names = {g for cp, g in cmap.items() if not _is_cjk(cp)}
+    if "glyf" in font:
+        glyf, todo = font["glyf"], list(names)
+        while todo:
+            glyph = glyf[todo.pop()]
+            for comp in (glyph.components if glyph.isComposite() else ()):
+                if comp.glyphName not in names:
+                    names.add(comp.glyphName)
+                    todo.append(comp.glyphName)
+    return sorted(names)
 
 
 def _instance(path, location):
@@ -368,12 +398,16 @@ def _instance(path, location):
     from fontTools.varLib import instancer
     vf = TTFont(str(path))
     try:
+        names = _overlap_glyphs(vf)
+        overlap = instancer.OverlapMode.REMOVE if names is None else instancer.OverlapMode.KEEP_AND_SET_FLAGS
         try:
-            inst = instancer.instantiateVariableFont(vf, full, overlap=instancer.OverlapMode.REMOVE,
-                                                     updateFontNames=True)
+            inst = instancer.instantiateVariableFont(vf, full, overlap=overlap, updateFontNames=True)
         except Exception:  # noqa: BLE001 - names need a STAT table; the outlines do not
             vf = TTFont(str(path))
-            inst = instancer.instantiateVariableFont(vf, full, overlap=instancer.OverlapMode.REMOVE)
+            inst = instancer.instantiateVariableFont(vf, full, overlap=overlap)
+        if names is not None:
+            from fontTools.ttLib.removeOverlaps import removeOverlaps
+            removeOverlaps(inst, glyphNames=names)
     except Exception as e:  # noqa: BLE001
         raise FontError(f"instancing {Path(path).name} at {full} failed: {e}") from None
     inst.flavor = None

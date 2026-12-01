@@ -15,6 +15,7 @@ Public API: audit(family_or_path, langs, numbers=False, uses=("web","logo"), rol
 location=None) -> list[finding]; cli_fonts(args) for `brand.py fonts search|audit`.
 """
 import base64
+import contextlib
 import csv
 import io
 import json
@@ -52,6 +53,7 @@ FIGURES = {"default": "tabular by default", "tnum": "tabular via tnum feature",
            "default-approx": "tabular by default (within 1% of em)",
            "tnum-approx": "tabular via tnum feature (within 1% of em)", None: "proportional only"}
 WOFF2_TIMEOUT = 20  # seconds; the web-weight estimate is information only
+WOFF2_INPROCESS_GLYPHS = 5000  # up to this many glyphs the estimate runs in process (Latin fonts: < 1 s)
 # Base exemplars that orthography treats as optional: a missing one is a warning, not a gate.
 #   U+1E9E LATIN CAPITAL LETTER SHARP S (German): official since 2017, but the Council for German Orthography
 #   allows "SS" as the capital form, and uppercasing produces "SS" by default; a font without it still writes
@@ -304,35 +306,52 @@ def x_metrics(font):
 def woff2_kb(path, codepoints, timeout=WOFF2_TIMEOUT):
     """Estimated WOFF2 size (KB) of a font subset to `codepoints` with all layout features kept.
 
-    The work runs in a daemon thread; after `timeout` seconds (None = no limit) TimeoutError is raised on every
-    platform and the thread is abandoned (it ends with the process). Reason: when HarfBuzz cannot repack a subset
-    GPOS, fontTools' own overflow resolution can run for many minutes, and the size is information only."""
-    import logging
-    import threading
-    from fontTools import subset
+    Fonts of up to WOFF2_INPROCESS_GLYPHS glyphs run in process with no time limit. Larger fonts, and fonts whose
+    glyph count cannot be read, run in a child process that is killed after `timeout` seconds (None = no limit);
+    TimeoutError is then raised and no work is left running. A child failure raises RuntimeError with the child's
+    last stderr line. Reason: when HarfBuzz cannot repack a subset GPOS, fontTools' own overflow resolution can
+    run for many minutes, and the size is information only."""
+    import subprocess
     from fontTools.ttLib import TTFont
+    try:
+        with open(path, "rb") as fh:
+            glyphs = TTFont(fh, lazy=True)["maxp"].numGlyphs
+    except Exception:  # noqa: BLE001 - unreadable here: the child reports the real error
+        glyphs = None
+    if glyphs is not None and glyphs <= WOFF2_INPROCESS_GLYPHS:
+        from fontTools import subset
+        with _quiet_fonttools():
+            return _woff2_kb(path, codepoints, subset, TTFont)
+    try:
+        run = subprocess.run([sys.executable, os.path.abspath(__file__), "--woff2-kb", str(path)],
+                             input=json.dumps(list(codepoints)), capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=timeout,
+                             env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(f"WOFF2 estimate took longer than {timeout} s") from None
+    if run.returncode != 0:
+        last = run.stderr.strip().splitlines()
+        raise RuntimeError(last[-1] if last else f"WOFF2 estimate exited with code {run.returncode}")
+    lines = [line for line in run.stdout.splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError("WOFF2 estimate produced no output")
+    return int(lines[-1])
+
+
+@contextlib.contextmanager
+def _quiet_fonttools():
+    """fontTools' subset/ttLib loggers at ERROR inside the block ("FFTM NOT subset" and similar chatter is not a
+    finding); their levels come back on exit, also on error."""
+    import logging
     quiet = [logging.getLogger(n) for n in ("fontTools.subset", "fontTools.ttLib", "fontTools.ttLib.tables")]
     levels = [lg.level for lg in quiet]
     for lg in quiet:
-        lg.setLevel(logging.ERROR)  # "FFTM NOT subset" and similar chatter is not a finding
-    box = {}
-
-    def work():
-        try:
-            box["kb"] = _woff2_kb(path, codepoints, subset, TTFont)
-        except BaseException as e:  # noqa: BLE001 - re-raised in the caller
-            box["error"] = e
-
-    worker = threading.Thread(target=work, name="woff2-estimate", daemon=True)
-    worker.start()
-    worker.join(timeout)
-    if worker.is_alive():
-        raise TimeoutError(f"WOFF2 estimate took longer than {timeout} s")
-    for lg, lv in zip(quiet, levels):
-        lg.setLevel(lv)
-    if "error" in box:
-        raise box["error"]
-    return box["kb"]
+        lg.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        for lg, lv in zip(quiet, levels):
+            lg.setLevel(lv)
 
 
 def _woff2_kb(path, codepoints, subset, TTFont):
@@ -1049,3 +1068,22 @@ def cli_fonts(args):
     except (FontError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+
+
+if __name__ == "__main__":
+    _usage = "usage: font_audit.py --woff2-kb FONT_PATH"
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print(f"{_usage}\n"
+              "internal child entry point for the WOFF2 size estimate\n\n"
+              "Example:\n"
+              "  echo '[65, 66]' | python3 font_audit.py --woff2-kb font.ttf")
+        sys.exit(0)
+    if sys.argv[1:2] == ["--woff2-kb"] and len(sys.argv) == 3:
+        # Child of woff2_kb: font path in argv, codepoints as a JSON list on stdin, size (KB) on stdout.
+        from fontTools import subset as _subset
+        from fontTools.ttLib import TTFont as _TTFont
+        with _quiet_fonttools():
+            print(_woff2_kb(sys.argv[2], json.loads(sys.stdin.read()), _subset, _TTFont))
+    else:
+        print(_usage, file=sys.stderr)
+        sys.exit(2)

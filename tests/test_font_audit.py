@@ -1,10 +1,13 @@
 """Unit tests for skills/brand-identity/scripts/font_audit.py. Network tests run only with BI_NETWORK_TESTS=1."""
 import json
+import logging
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -164,36 +167,82 @@ class TestOutfit(TempCache):
         self.assertEqual(fa._tokens("a {ch} ◌̂ é"), ["a", "ch", "é"])
 
 
+def _raises(fn, *args):
+    """The exception `fn(*args)` raised, or None."""
+    try:
+        fn(*args)
+    except Exception as e:  # noqa: BLE001 - returned to the caller
+        return e
+    return None
+
+
 class TestWoff2Timeout(unittest.TestCase):
-    def test_timeout_any_thread(self):
-        import threading
-        import time
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-woff2-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-        def slow(*a):
-            time.sleep(2)
-            return 1
-        out = {}
-
-        def run():
-            try:
-                fa.woff2_kb(OUTFIT, fa.LATIN, timeout=0.2)
-            except TimeoutError as e:
-                out["e"] = e
-        with mock.patch.object(fa, "_woff2_kb", side_effect=slow):
+    def test_large_font_timeout_stops_the_estimate(self):
+        level = logging.getLogger("fontTools.subset").level
+        with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0):
             t0 = time.time()
             with self.assertRaises(TimeoutError):
-                fa.woff2_kb(OUTFIT, fa.LATIN, timeout=0.2)
-            th = threading.Thread(target=run)  # not the main thread: a signal timer would not work here
+                fa.woff2_kb(OUTFIT, fa.LATIN, timeout=0.01)
+            out = {}
+            th = threading.Thread(target=lambda: out.setdefault("e", _raises(fa.woff2_kb, OUTFIT, fa.LATIN, 0.01)))
             th.start()
-            th.join()
-            self.assertIn("e", out)
-            self.assertLess(time.time() - t0, 1.5)
+            th.join()  # not the main thread: a signal timer would not work here
+            self.assertIsInstance(out["e"], TimeoutError)
+            self.assertLess(time.time() - t0, 2.0)
+        # Regression guards: no estimate thread left behind, parent loggers untouched by the child path.
+        self.assertNotIn("woff2-estimate", [t.name for t in threading.enumerate()])
+        self.assertEqual(logging.getLogger("fontTools.subset").level, level)
 
-    def test_errors_propagate_and_result_returns(self):
-        self.assertGreater(fa.woff2_kb(OUTFIT, fa.LATIN, timeout=60), 5)
-        with mock.patch.object(fa, "_woff2_kb", side_effect=ValueError("bad")):
-            with self.assertRaises(ValueError):
-                fa.woff2_kb(OUTFIT, fa.LATIN)
+    def test_child_and_in_process_estimates_agree(self):
+        kb = fa.woff2_kb(OUTFIT, fa.LATIN)
+        with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0):
+            self.assertEqual(fa.woff2_kb(OUTFIT, fa.LATIN, timeout=60), kb)
+        self.assertGreater(kb, 5)
+
+    def test_errors_propagate(self):
+        bad = os.path.join(self.tmp, "bad.ttf")
+        with open(bad, "wb") as fh:
+            fh.write(b"not a font")
+        level = logging.getLogger("fontTools.subset").level
+        with self.assertRaises(Exception):
+            fa.woff2_kb(bad, fa.LATIN)
+        broken = os.path.join(self.tmp, "broken-gsub.ttf")  # maxp readable, subsetting fails in process
+        with open(OUTFIT, "rb") as fh:
+            data = bytearray(fh.read())
+        with TTFont(OUTFIT, lazy=True) as font:
+            entry = font.reader.tables["GSUB"]
+        data[entry.offset:entry.offset + entry.length] = b"\xff" * entry.length
+        with open(broken, "wb") as fh:
+            fh.write(data)
+        with self.assertRaises(Exception):
+            fa.woff2_kb(broken, fa.LATIN)
+        self.assertEqual(logging.getLogger("fontTools.subset").level, level)
+        with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0), self.assertRaises(RuntimeError):
+            fa.woff2_kb(bad, fa.LATIN, timeout=60)
+
+    def test_child_error_with_a_non_ascii_path_under_a_non_utf8_locale(self):
+        missing = os.path.join(self.tmp, "\u015eirket Yok.ttf")
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp1254", "PYTHONUTF8": "0"}), \
+                mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0), self.assertRaises(RuntimeError):
+            fa.woff2_kb(missing, fa.LATIN, timeout=60)
+
+    def test_child_path_handles_a_non_ascii_file_name(self):
+        copy = os.path.join(self.tmp, "\u015eirket Font.ttf")
+        shutil.copy(OUTFIT, copy)
+        with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0):
+            self.assertGreater(fa.woff2_kb(copy, fa.LATIN, timeout=60), 5)
+
+    def test_empty_child_stdout_raises_runtime_error(self):
+        for out in ("", "  \n"):
+            empty = subprocess.CompletedProcess(args=[], returncode=0, stdout=out, stderr="")
+            with mock.patch.object(fa, "WOFF2_INPROCESS_GLYPHS", 0), \
+                    mock.patch("subprocess.run", return_value=empty), \
+                    self.assertRaises(RuntimeError):
+                fa.woff2_kb(OUTFIT, fa.LATIN, timeout=60)
 
     def test_audit_reports_skipped_timeout(self):
         with mock.patch.object(fa, "woff2_kb", side_effect=TimeoutError("took longer than 20 s")):

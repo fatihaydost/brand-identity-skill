@@ -665,12 +665,16 @@ PROBE_JS = r"""(async () => {
     let base = g.bg;
     if (dev) { const dc = rgba(getComputedStyle(dev).fill); if (dc && dc[3] > 0) base = over(dc, g.bg); }
     const colours = new Set();
-    let min = 21, raster = box.querySelector('img') ? 1 : 0, main = null;
+    // the main part is the fill with the largest painted area (logolib's data-area); one fill without it and the
+    // box falls back to bounding-box area
+    let min = 21, raster = box.querySelector('img') ? 1 : 0;
+    const fills = [];
     for (const sh of shapes) {
       if (sh === dev) continue;
       const cs = getComputedStyle(sh);
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-      const rr = sh.getBoundingClientRect(), area = rr.width * rr.height;
+      const rr = sh.getBoundingClientRect(), bbox = rr.width * rr.height;
+      const painted = parseFloat(sh.getAttribute('data-area'));
       for (const prop of ['fill', 'stroke']) {
         const v = cs[prop];
         if (!v || v === 'none' || (prop === 'stroke' && !(parseFloat(cs.strokeWidth) > 0))) continue;
@@ -681,9 +685,12 @@ PROBE_JS = r"""(async () => {
         colours.add(hex(fc));
         const rt = ratio(fc, base);
         min = Math.min(min, rt);
-        if (prop === 'fill' && (!main || area > main.area)) main = {area, ratio: rt};
+        if (prop === 'fill') fills.push({bbox, painted, ratio: rt});
       }
     }
+    const key = fills.every(f => Number.isFinite(f.painted)) ? 'painted' : 'bbox';
+    let main = null;
+    for (const f of fills) if (!main || f[key] > main[key]) main = f;
     if (!colours.size && !raster) continue;
     out.logo_ground.push({selector: sel(box), ground: hex(base), min_ratio: Math.round(min * 100) / 100,
       main_ratio: Math.round((main ? main.ratio : min) * 100) / 100, device: !!dev,

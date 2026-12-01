@@ -67,6 +67,7 @@ SEMANTIC = {
 }
 SEMANTIC_ORDER = ("success", "warning", "danger", "info")   # order in the output
 SEMANTIC_MIN_DE = 10.0         # CIEDE2000 floor between a semantic role and brand roles (heuristic, uncalibrated)
+ACCENT_MIN_DE = 10.0           # CIEDE2000 floor between accent and primary roles per mode (heuristic, uncalibrated)
 
 TEXT_AA = 4.5
 UI_AA = 3.0
@@ -450,14 +451,18 @@ def achromatic_extreme(hex_):
     return C < ACHROMATIC_C and (L <= lo or L >= hi)
 
 
-def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, grounds=None, seed=None):
+def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, grounds=None, seed=None,
+                dark_first=False):
     """Neutral and brand roles for both modes (semantic roles are added by semantic_roles).
     `given` = {mode: {role: hex}} from a partial palette: those values are kept and the other roles are derived
     against them (e.g. a given background changes which text step passes).
     `grounds` = {"light": hex, "dark": hex} page backgrounds (--light-bg / --dark-bg).
     A near-black/near-white grey primary (C < 0.03 at the lightness extremes) cannot carry links and focus (they
     would read as body text or vanish): those use the accent. The button fill moves to the accent too, except a
-    near-black primary in light mode, which keeps its charcoal button with a white label. All moves are logged."""
+    near-black primary in light mode, which keeps its charcoal button with a white label. All moves are logged.
+    `dark_first` = the dark ground is one of the core brand colours: the brand colours were chosen for the night
+    ground, so in light mode the primary and accent fills also need UI_AA on the light background and surface
+    (a darker step of the same scale); the brand hex and the dark-mode roles are unchanged."""
     rb = RoleBuilder(scales, adjustments)
     N = scales["neutral"]["steps"]
     route_to_accent = seed is not None and achromatic_extreme(seed)
@@ -483,7 +488,13 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
             on_cands, order, text_order = (N["950"], "#ffffff"), "only-lighter", "lighter"
         for role, v in defaults.items():
             put(role, lambda v=v: v)
-        if mode == "light":
+        if mode == "light" and dark_first:
+            light_bgs = (r["background"], r["surface"])
+
+            def extra_ok(c, light_bgs=light_bgs):
+                return _min_contrast(c, light_bgs) >= UI_AA
+            extra_why = f"is below {UI_AA:g}:1 on the light background (darkened derivative)"
+        elif mode == "light":
             extra_ok, extra_why = None, ""
         else:
             dark_bgs = (r["background"], r["surface"])
@@ -495,6 +506,7 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
         put("text", lambda: rb.select(mode, "text", "neutral", sel["text"], bgs, 7.0)[1])
         put("textMuted", lambda: rb.select(mode, "textMuted", "neutral", sel["textMuted"], bgs, TEXT_AA)[1])
         steps = {}
+        accent_move = None      # index of this mode's logged accent move, if the first pick moved it
         for role, scale, anchor in (("accent", "accent", accent_anchor), ("primary", "primary", primary_anchor)):
             on_role = "on" + role[0].upper() + role[1:]
             if role in g:
@@ -512,11 +524,51 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
                                               f"(OKLCH C < {ACHROMATIC_C}); it stays the identity colour, but in "
                                               f"{mode} mode buttons use the accent"})
             else:
+                n_adj = len(adjustments)
                 k, fill, on = rb.fill_pair(mode, role, scale, anchor, on_cands, order, extra_ok, extra_why,
                                            prefer_white_label=(mode == "light"))
+                if mode == "light" and dark_first and len(adjustments) > n_adj \
+                        and not extra_ok(scales[scale]["steps"][anchor]):
+                    # the 3:1 rule moved this fill (a later white-label step may follow it): name that cause
+                    adjustments[-1]["reason"] = f"dark-first palette: step {anchor} {extra_why}"
+                if role == "accent" and len(adjustments) > n_adj:
+                    accent_move = n_adj
                 steps[role] = k
                 r[role] = fill
                 put(on_role, lambda on=on: on)
+        if not route_fill and "accent" not in g and \
+                cl.delta_e2000(r["accent"], r["primary"]) < ACCENT_MIN_DE:
+            # the accent fill was chosen alone and can collapse onto the primary (a mono or analogous palette,
+            # mostly in dark mode): pick it again, also keeping CIEDE2000 ACCENT_MIN_DE from the primary role
+            def extra_ok2(c, extra_ok=extra_ok, primary=r["primary"]):
+                return (extra_ok is None or extra_ok(c)) and cl.delta_e2000(c, primary) >= ACCENT_MIN_DE
+
+            def label_ok(c):
+                return cl.contrast_ratio(cl.best_text_on(c, on_cands), c) >= TEXT_AA and extra_ok2(c)
+            repicked = False
+            if pick_step(scales["accent"]["steps"], accent_anchor, label_ok, order) is not None:
+                n_adj = len(adjustments)
+                k, fill, on = rb.fill_pair(mode, "accent", "accent", accent_anchor, on_cands, order, extra_ok2,
+                                           f"within CIEDE2000 {ACCENT_MIN_DE:g} of the primary role",
+                                           prefer_white_label=(mode == "light"))
+                new_moves = adjustments[n_adj:]
+                del adjustments[n_adj:]
+                # the white-label preference may step darker without the distance rule: check the final fill
+                if cl.delta_e2000(fill, r["primary"]) >= ACCENT_MIN_DE:
+                    repicked = True
+                    steps["accent"] = k
+                    r["accent"] = fill
+                    if "onAccent" not in g:
+                        r["onAccent"] = on
+                    # one logged move per role and mode: the re-pick replaces the first pick's entry
+                    if accent_move is not None:
+                        adjustments[accent_move:accent_move + 1] = new_moves
+                    else:
+                        adjustments.extend(new_moves)
+            if not repicked:
+                reason = f"no accent step is CIEDE2000 >= {ACCENT_MIN_DE:g} from the primary; kept {steps['accent']}"
+                log(f"warning: {mode}.accent: {reason}")
+                adjustments.append({"mode": mode, "role": "accent", "reason": reason})
         text_scale = "accent" if route_to_accent else "primary"
         tk = steps["accent"] if route_to_accent else steps["primary"]
         # (a near-black fill kept in light mode still sends link/focus to the accent: a near-black link is body text)
@@ -813,7 +865,11 @@ def build_palette(seed, accent=None, strategy=None, neutral_tint=None, neutral_c
     for m, v in (("light", light_bg), ("dark", dark_bg)):
         if v is not None:
             given_modes[m].pop("background", None)   # an explicit flag beats a background from --from
-    modes = brand_roles(scales, primary["anchor"], accent_sc["anchor"], adjustments, given_modes, grounds, seed)
+    # dark-first: the night ground is itself a core brand colour, so the brand colours were picked for it
+    dark_ground = _ground_colour(dark_bg) or _ground_colour(given_bgs[1])
+    dark_first = dark_ground is not None and dark_ground in {cl.normalize_hex(b["hex"]) for b in core}
+    modes = brand_roles(scales, primary["anchor"], accent_sc["anchor"], adjustments, given_modes, grounds, seed,
+                        dark_first=dark_first)
     sem, notes = semantic_roles(modes, [b["hex"] for b in brand if b.get("role") != "extended"], hue_drift)
     for k, v in sem.items():
         scales[k] = keep_or_build(k, lambda v=v: v)

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -18,6 +19,9 @@ sys.path.insert(0, SCRIPTS)
 
 import render_png  # noqa: E402
 import pipeline  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_typelib import no_wght_font  # noqa: E402
 
 HAS_BROWSER = bool(render_png.find_browser())
 
@@ -91,6 +95,34 @@ class Build(unittest.TestCase):
                         "mix" in ident["set"]["name"])
 
 
+class TypeWithoutWeightAxis(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-nowght-")
+        self.env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp, "cache")})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_build_type_resolves_a_font_without_wght(self):
+        vf = no_wght_font(self.tmp)
+        set_dir = os.path.join(self.tmp, "set")
+        face = {"family": "NoWght", "source": "user", "license": "OFL-1.1", "file": vf,
+                "weights": [400, 700], "location": {}}
+        ident = {"type": {"display": face, "text": dict(face)}, "brand": {"languages": ["en"]},
+                 "components": {"type": {"mode": "new"}}}
+        findings = pipeline.build_type(set_dir, ident)
+        ids = {f["id"] for f in findings}
+        self.assertEqual([i for i in ids if i.endswith((".resolve", ".audit"))], [])
+        self.assertIn("type.display+text.weights", ids)
+        with open(os.path.join(set_dir, "type", "fonts.json"), encoding="utf-8") as fh:
+            fonts = json.load(fh)
+        self.assertEqual(sorted(fonts), ["display", "text"])
+        self.assertTrue(os.path.isfile(fonts["display"]["file"]))
+        self.assertTrue(os.path.basename(fonts["display"]["file"]).startswith("NoWght-"))
+
+
 class Critique(unittest.TestCase):
     def test_logo_with_text_is_a_gate_and_cwd_untouched(self):
         import argparse
@@ -120,6 +152,24 @@ class Critique(unittest.TestCase):
         code = pipeline.cli_critique(argparse.Namespace(site=None, logo=None, fonts=None, palette=ex, langs="en",
                                                         full=False))
         self.assertIn(code, (0, 1))
+
+
+class CritiqueFolder(unittest.TestCase):
+    A = "file:///home/user/projects/clients/acme/site-v1/index.html"
+    B = "file:///home/user/projects/clients/acme/site-v2/index.html"
+
+    def test_inputs_sharing_40_characters_get_different_folders(self):
+        self.assertNotEqual(pipeline.critique_slug(self.A), pipeline.critique_slug(self.B))
+
+    def test_same_input_same_folder(self):
+        self.assertEqual(pipeline.critique_slug(self.A), pipeline.critique_slug(self.A))
+
+    def test_name_is_short_and_safe(self):
+        for s in (self.A, "https://example.com/a", "C:\\Sites\\x.html", ""):
+            name = pipeline.critique_slug(s)
+            self.assertRegex(name, r"^[a-z0-9-]+$")
+            self.assertLessEqual(len(name), 49)
+        self.assertTrue(pipeline.critique_slug("https://example.com/a").startswith("example-com-"))
 
 
 class Slug(unittest.TestCase):

@@ -20,6 +20,71 @@ from fontTools.ttLib import TTFont  # noqa: E402
 NETWORK = os.environ.get("BI_NETWORK_TESTS") == "1"
 
 
+def no_wght_font(dest_dir):
+    """Outfit with its wght axis renamed to XROT: a variable font that has no wght axis (like Tilt Neon)."""
+    font = TTFont(OUTFIT)
+    for axis in font["fvar"].axes:
+        if axis.axisTag == "wght":
+            axis.axisTag = "XROT"
+    for inst in font["fvar"].instances:
+        if "wght" in inst.coordinates:
+            inst.coordinates["XROT"] = inst.coordinates.pop("wght")
+    for table in ("STAT", "avar", "HVAR", "MVAR"):
+        if table in font:
+            del font[table]
+    out = os.path.join(dest_dir, "NoWght[XROT].ttf")
+    font.save(out)
+    return out
+
+
+def overlap_vf(dest_dir, cjk=True):
+    """Variable font whose simple glyphs are two overlapping rectangles; uni4E00 is mapped to U+4E00 when cjk.
+    Aacute (U+00C1) is a composite of A and the unencoded acutecomb."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib.tables.TupleVariation import TupleVariation
+    from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
+
+    def two_boxes():
+        pen = TTGlyphPen(None)
+        for x0, y0, x1, y1 in ((100, 0, 400, 600), (300, 200, 600, 800)):
+            pen.moveTo((x0, y0))
+            pen.lineTo((x0, y1))
+            pen.lineTo((x1, y1))
+            pen.lineTo((x1, y0))
+            pen.closePath()
+        return pen.glyph()
+
+    def composite(*parts):
+        glyph = Glyph()
+        glyph.numberOfContours = -1
+        glyph.components = []
+        for name, dy in parts:
+            comp = GlyphComponent()
+            comp.glyphName, comp.x, comp.y, comp.flags = name, 0, dy, 0x4  # ROUND_XY_TO_GRID
+            glyph.components.append(comp)
+        return glyph
+
+    names = [".notdef", "A", "uni4E00", "acutecomb"]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(names + ["Aacute"])
+    fb.setupCharacterMap({0x41: "A", (0x4E00 if cjk else 0x42): "uni4E00", 0xC1: "Aacute"})
+    glyphs = {n: two_boxes() for n in names}
+    glyphs["Aacute"] = composite(("A", 0), ("acutecomb", 900))
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics({n: (700, 100) for n in names + ["Aacute"]})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Ovl", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    fb.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+    shift = [(10, 0)] * 4 + [(0, 0)] * 4 + [(0, 0)] * 4  # first contour x+10; 4 phantom points
+    fb.setupGvar({n: [TupleVariation({"wght": (0, 1, 1)}, list(shift))] for n in names})
+    out = os.path.join(dest_dir, "Ovl[wght].ttf" if cjk else "OvlLatin[wght].ttf")
+    fb.save(out)
+    return out
+
+
 class TempCache(unittest.TestCase):
     """Every test gets its own XDG cache so nothing touches ~/.cache."""
 
@@ -206,6 +271,34 @@ class TestResolveFont(TempCache):
             tl.resolve_font("Outfit", {"wght": 1000}, file=OUTFIT)
         with self.assertRaisesRegex(tl.FontError, "not found"):
             tl.resolve_font("X", file=os.path.join(self.tmp, "missing.ttf"))
+
+    def test_weight_on_a_font_without_wght_is_ignored(self):
+        vf = no_wght_font(self.tmp)
+        p = tl.resolve_font("NoWght", {"wght": 400}, file=vf)
+        self.assertNotIn("fvar", TTFont(str(p)))
+        self.assertEqual(p, tl.resolve_font("NoWght", {}, file=vf))  # same instance: wght did not count
+
+    def test_other_unknown_axes_still_fail_on_a_font_without_wght(self):
+        with self.assertRaisesRegex(tl.FontError, "XROT 100..900"):
+            tl.resolve_font("NoWght", {"opsz": 14}, file=no_wght_font(self.tmp))
+
+    def test_cjk_glyphs_keep_overlaps_latin_glyphs_lose_them(self):
+        f = TTFont(str(tl.resolve_font("Ovl", {"wght": 600}, file=overlap_vf(self.tmp))))
+        a, han = f["glyf"]["A"], f["glyf"]["uni4E00"]
+        self.assertEqual(a.numberOfContours, 1)
+        self.assertFalse(any(fl & 0x40 for fl in a.flags))
+        self.assertEqual(han.numberOfContours, 2)
+        self.assertTrue(han.flags[0] & 0x40)
+
+    def test_component_of_a_latin_composite_loses_its_overlap_in_a_cjk_font(self):
+        f = TTFont(str(tl.resolve_font("Ovl", {"wght": 600}, file=overlap_vf(self.tmp))))
+        acute = f["glyf"]["acutecomb"]  # unencoded: reached only through Aacute's components
+        self.assertEqual(acute.numberOfContours, 1)
+        self.assertFalse(any(fl & 0x40 for fl in acute.flags))
+
+    def test_font_without_cjk_removes_every_overlap(self):
+        f = TTFont(str(tl.resolve_font("Ovl", {"wght": 600}, file=overlap_vf(self.tmp, cjk=False))))
+        self.assertEqual([f["glyf"][g].numberOfContours for g in ("A", "uni4E00")], [1, 1])
 
     def test_sources_that_are_not_downloaded(self):
         for src in ("fontshare", "commercial", "user"):

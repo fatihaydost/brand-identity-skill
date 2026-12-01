@@ -176,7 +176,7 @@ def cliches(report):
         if len(v) == 6:
             sides = [math.dist(v[i], v[(i + 1) % 6]) for i in range(6)]
             if _spread(sides) < HEX_TOL and _spread(_radii(v)) < HEX_TOL:
-                hits.append(("hexagon", f"{el['id']}: regular hexagon"))
+                hits.append(("hexagon-nodes", f"{el['id']}: regular hexagon"))
     vb = report.get("viewbox") or [0, 0, 100, 100]
     scale = 100.0 / max(vb[2], vb[3])
     for el in report.get("elements", []):

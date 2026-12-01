@@ -146,6 +146,12 @@ text and a second line that the box clips away completely</span></div>
 <div style="background:#111111;width:60px;height:30px"><div id="forced" data-logo-ground data-one-colour style="height:20px">
 <span class="force-mono" style="--mono:#ffffff"><svg viewBox="0 0 10 10" style="height:100%%"><path d="M0 0h5v10z" fill="#000000"/>
 <path d="M5 0h5v10z" fill="#0044aa"/></svg></span></div></div>
+<div style="background:#ffffff;width:100px;height:100px"><div id="ringblock" data-logo-ground style="height:100px">
+<svg viewBox="0 0 100 100" style="height:100%%"><path d="M5 5h90v90h-90z M6 6v88h88v-88z" fill-rule="evenodd" fill="#e0e0e0" data-area="356"/>
+<path d="M40 40h20v20h-20z" fill="#000000" data-area="400"/></svg></div></div>
+<div style="background:#ffffff;width:100px;height:100px"><div id="ringnodata" data-logo-ground style="height:100px">
+<svg viewBox="0 0 100 100" style="height:100%%"><path d="M5 5h90v90h-90z M6 6v88h88v-88z" fill-rule="evenodd" fill="#e0e0e0"/>
+<path d="M40 40h20v20h-20z" fill="#000000"/></svg></div></div>
 <section class="page" data-name="two"><p data-role="text">Second page</p></section>""" % css
         cls.html = os.path.join(cls.tmp, "t.html")
         with open(cls.html, "w", encoding="utf-8") as fh:
@@ -204,6 +210,12 @@ text and a second line that the box clips away completely</span></div>
         ids = [f["id"] for f in rp.probe_findings(self.res)]
         self.assertIn("logo-on-ground", ids)
         self.assertIn("logo-not-one-colour", ids)
+
+    def test_logo_main_part_is_the_painted_area(self):
+        by = {x["selector"].split(" > ")[-1]: x for x in self.res["logo_ground"]}
+        self.assertGreaterEqual(by["#ringblock"]["main_ratio"], 3)
+        self.assertLess(by["#ringblock"]["min_ratio"], 3)
+        self.assertLess(by["#ringnodata"]["main_ratio"], 3)   # no data-area: box area, as before
 
     def test_single_png(self):
         out = os.path.join(self.tmp, "one.png")

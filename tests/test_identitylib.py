@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,14 @@ class IdentityContract(unittest.TestCase):
 
 
 class InitCommand(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.work = os.path.join(self.tmp, "brand-identity", "tomo")
+        self.brief_path = os.path.join(self.work, "brief.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
     def test_init_makes_partial_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), "init", "Moon Vault",
@@ -84,6 +93,88 @@ class InitCommand(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--sets", r.stderr)
+
+    # `init --force` over an existing work folder: set component modes follow the brief.
+
+    def init(self, *argv):
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), "init", *argv],
+                           cwd=self.tmp, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def path(self, sid):
+        return os.path.join(self.work, "sets", sid, "identity.json")
+
+    def load(self, sid):
+        with open(self.path(sid), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def asset(self, name):
+        p = os.path.join(self.tmp, name)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        return p
+
+    def test_force_updates_component_modes_of_existing_sets(self):
+        self.init("Tomo", "--sets", "2")
+        r = self.init("Tomo", "--sets", "2", "--force", "--state", "logo=none")
+        for sid in ("A", "B"):
+            c = self.load(sid)["components"]
+            self.assertEqual(c["logo"], {"mode": "none", "status": "not_applicable", "source": None, "sha256": None})
+            self.assertEqual(c["type"]["mode"], "new")
+        self.assertIn("set A: logo new -> none", r.stdout)
+        self.assertIn("set B: logo new -> none", r.stdout)
+
+    def test_force_keeps_states_that_were_not_named(self):
+        logo_svg, font = self.asset("logo.svg"), self.asset("font.ttf")
+        self.init("Tomo", "--sets", "2", "--state", "logo=keep", "--source", f"logo={logo_svg}")
+        a = self.load("A")
+        a["components"]["logo"]["sha256"] = "abc"
+        I.save_identity(self.path("A"), a, partial=True)
+        r = self.init("Tomo", "--sets", "2", "--force", "--state", "type=refresh", "--source", f"type={font}")
+        with open(self.brief_path, encoding="utf-8") as fh:
+            brief = json.load(fh)
+        self.assertEqual(brief["components"], {"logo": "keep", "type": "refresh", "palette": "new"})
+        self.assertEqual(brief["sources"], {"logo": logo_svg, "type": font})
+        c = self.load("A")["components"]
+        self.assertEqual((c["logo"]["mode"], c["logo"]["sha256"]), ("keep", "abc"))
+        self.assertEqual(c["type"], {"mode": "refresh", "status": "proposed", "source": font, "sha256": None})
+        self.assertIn("set A: type new -> refresh", r.stdout)
+        a_lines = [ln for ln in r.stdout.splitlines() if ln.startswith("set A:")]
+        self.assertNotIn("logo", "".join(a_lines))
+
+    def test_first_init_uses_the_defaults(self):
+        r = self.init("Tomo", "--sets", "1", "--force")
+        self.assertEqual({c: v["mode"] for c, v in self.load("A")["components"].items()},
+                         {"logo": "new", "type": "new", "palette": "new"})
+        self.assertNotIn(" -> ", r.stdout)
+
+    def test_force_reaches_sets_beyond_the_sets_count(self):
+        self.init("Tomo", "--sets", "1")
+        d = self.load("A")
+        d["set"]["id"] = "D"
+        os.makedirs(os.path.dirname(self.path("D")))
+        I.save_identity(self.path("D"), d, partial=True)
+        r = self.init("Tomo", "--sets", "2", "--force", "--state", "logo=none")
+        self.assertEqual(self.load("D")["components"]["logo"]["mode"], "none")
+        self.assertIn("set D: logo new -> none", r.stdout)
+
+    def test_force_grows_new_sets_from_the_merged_brief(self):
+        self.init("Tomo", "--sets", "1", "--state", "logo=keep")
+        self.init("Tomo", "--sets", "2", "--force")
+        self.assertEqual(self.load("B")["components"]["logo"]["mode"], "keep")
+
+    def test_force_warns_and_leaves_non_object_identity_untouched(self):
+        self.init("Tomo", "--sets", "2")
+        with open(self.path("A"), "w", encoding="utf-8") as fh:
+            fh.write("[]")
+        r = self.init("Tomo", "--sets", "2", "--force", "--state", "logo=none")
+        a_lines = [ln for ln in r.stdout.splitlines() if ln.startswith("set A:")]
+        self.assertEqual(len(a_lines), 1, r.stdout)
+        self.assertIn("warn:", a_lines[0])
+        with open(self.path("A"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "[]")
+        self.assertEqual(self.load("B")["components"]["logo"]["mode"], "none")
 
 
 if __name__ == "__main__":

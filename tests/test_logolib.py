@@ -361,6 +361,15 @@ class Variants(unittest.TestCase):
         self.assertEqual(self.man["versions"]["favicon-16"]["size"], [16, 16])
         self.assertEqual(self.man["primary"], "lockup-horizontal")
 
+    def test_paths_carry_their_painted_area(self):
+        for name in ("full-color", "one-color-light", "on-light-primary"):
+            svg = open(os.path.join(self.build, self.man["versions"][name]["svg"]), encoding="utf-8").read()
+            got = [float(x) for x in re.findall(r'<path[^>]*\sdata-area="([^"]+)"', svg)]
+            want = [p["area"] for p in self.man["versions"][name]["parts"]]
+            self.assertEqual(len(got), len(want), name)
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, delta=0.01)
+
     def test_roles_resolve_in_the_mode_of_the_ground(self):
         light = self.palette["modes"]["light"]
         dark = self.palette["modes"]["dark"]
@@ -380,6 +389,86 @@ class Variants(unittest.TestCase):
             self.assertNotIn("<text", text)
             self.assertNotIn("stroke", text)
             self.assertIn("viewBox", text)
+
+
+def coloured_ground_palette():
+    """The light primary UI tone differs from brand-1. On it the wordmark (text #111e24) reads 3.07:1 and the
+    symbol (brand-1 #1f5f7a) 1.27:1; on the light accent the symbol reads 3.84:1 and the wordmark 9.26:1."""
+    pal = example_palette()
+    pal["modes"]["light"]["primary"] = "#24708f"
+    pal["modes"]["light"]["accent"] = "#f2b36b"
+    return pal
+
+
+class ColouredGround(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._px = L.DELIVERY_PX
+        L.DELIVERY_PX = 128  # keep the test fast; the size does not change what is built
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.pal = coloured_ground_palette()
+        cls.man = cls._build("full", example_identity())
+        ident = example_identity()
+        ident["logo"]["type"] = "symbol"
+        cls.man_sym = cls._build("symbol", ident)
+        pal = coloured_ground_palette()
+        pal["brand"][0]["hex"] = "#7fc8e8"       # a light brand-1: the symbol reads 10.05:1 on the dark accent
+        pal["modes"]["light"]["accent"] = "#0b1418"  # the wordmark (text #111e24) reads 1.1:1
+        cls.man_light_symbol = cls._build("light-symbol", example_identity(), pal)
+        ident = example_identity()
+        ident["logo"]["device"] = "tile"
+        cls.man_tile = cls._build("tile", ident)
+        pal = coloured_ground_palette()
+        del pal["brand"][0]["hex"]               # a core entry without a hex keeps its slot
+        cls.man_no_hex = cls._build("no-hex", example_identity(), pal)
+
+    @classmethod
+    def _build(cls, name, identity, pal=None):
+        set_dir = os.path.join(cls.tmp.name, name)
+        os.makedirs(os.path.join(set_dir, "logo"))
+        with open(os.path.join(set_dir, "logo", "symbol.svg"), "w", encoding="utf-8") as fh:
+            fh.write(DISC_WITH_HOLE)
+        return L.variants(identity, pal or cls.pal, os.path.join(set_dir, "logo", "build"))
+
+    @classmethod
+    def tearDownClass(cls):
+        L.DELIVERY_PX = cls._px
+        cls.tmp.cleanup()
+
+    def test_full_colour_on_accent_when_symbol_and_wordmark_both_pass(self):
+        v = self.man["versions"]["on-light-accent"]
+        self.assertFalse(v["one_color"])
+        hexes = {p["role"]: p["hex"] for p in v["parts"]}
+        self.assertEqual(hexes["primary"], "#1f5f7a")             # brand-1, not the UI tone
+        self.assertEqual(hexes["text"], self.pal["modes"]["light"]["text"])
+        self.assertIn({"mode": "light", "ground": "accent", "on": "full colour"}, self.man["grounds"])
+
+    def test_one_colour_when_only_the_wordmark_passes(self):
+        v = self.man["versions"]["on-light-primary"]              # wordmark 3.07:1, symbol 1.27:1
+        self.assertTrue(v["one_color"])
+        self.assertEqual({p["hex"] for p in v["parts"]}, {self.pal["modes"]["light"]["onPrimary"]})
+        self.assertIn({"mode": "light", "ground": "primary", "on": "onPrimary"}, self.man["grounds"])
+
+    def test_symbol_only_logo_judges_its_one_part(self):
+        self.assertFalse(self.man_sym["versions"]["on-light-accent"]["one_color"])
+        self.assertTrue(self.man_sym["versions"]["on-light-primary"]["one_color"])
+
+    def test_one_colour_when_only_the_symbol_passes(self):
+        v = self.man_light_symbol["versions"]["on-light-accent"]
+        self.assertTrue(v["one_color"])
+        self.assertIn({"mode": "light", "ground": "accent", "on": "onAccent"}, self.man_light_symbol["grounds"])
+
+    def test_full_colour_when_a_device_carries_the_weak_symbol(self):
+        v = self.man_tile["versions"]["on-light-primary"]         # symbol 1.27:1 sits on a tile; wordmark 3.07:1
+        self.assertFalse(v["one_color"])
+        self.assertIn({"mode": "light", "ground": "primary", "on": "full colour"}, self.man_tile["grounds"])
+
+    def test_core_brand_entry_without_hex_keeps_its_slot(self):
+        # brand-1 has no hex: primary keeps the UI tone (3.02:1 on the accent), brand-2 never stands in for it
+        v = self.man_no_hex["versions"]["on-light-accent"]
+        self.assertFalse(v["one_color"])
+        hexes = {p["role"]: p["hex"] for p in v["parts"]}
+        self.assertEqual(hexes["primary"], "#24708f")
 
 
 STRIPED = ('<svg viewBox="0 0 100 100"><rect id="block" width="100" height="100" data-color="text"/>'
@@ -402,6 +491,62 @@ class OneColour(unittest.TestCase):
                 self.assertEqual(len(man["versions"][name]["parts"]), 1, name)
                 with open(os.path.join(build, f"{name}.svg"), encoding="utf-8") as fh:
                     self.assertEqual(fh.read().count("<path"), 1, name)
+
+
+ABUT = ('<svg viewBox="0 0 100 100"><rect id="l" width="50" height="100" data-color="primary"/>'
+        '<rect id="r" x="50" width="50" height="100" data-color="accent"/></svg>')
+
+
+def contours(build, name):
+    """Subpath count of each <path> in a built version's SVG."""
+    with open(os.path.join(build, f"{name}.svg"), encoding="utf-8") as fh:
+        return [len(re.findall(r"[Mm]", d)) for d in re.findall(r'<path\b[^>]*\bd="([^"]*)"', fh.read())]
+
+
+class DarkInset(unittest.TestCase):
+    """Reversed versions inset the outline after parts painted alike are merged, so touching parts stay closed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._px = L.DELIVERY_PX
+        L.DELIVERY_PX = 128  # keep the test fast; the size does not change what is built
+        cls.tmp = tempfile.TemporaryDirectory()
+        ident = example_identity()
+        ident["logo"]["type"] = "symbol"
+        cls.sym, _ = cls._build("symbol", ident, ABUT)
+        cls.lockup, _ = cls._build("lockup", example_identity(), ABUT)
+        ident = example_identity()
+        ident["logo"]["type"] = "symbol"
+        cls.hole, cls.hole_man = cls._build("hole", ident, DISC_WITH_HOLE)
+
+    @classmethod
+    def _build(cls, name, identity, svg):
+        set_dir = os.path.join(cls.tmp.name, name)
+        os.makedirs(os.path.join(set_dir, "logo"))
+        for f in ("symbol.svg", "symbol-small.svg"):
+            with open(os.path.join(set_dir, "logo", f), "w", encoding="utf-8") as fh:
+                fh.write(svg)
+        build = os.path.join(set_dir, "logo", "build")
+        return build, L.variants(identity, example_palette(), build)
+
+    @classmethod
+    def tearDownClass(cls):
+        L.DELIVERY_PX = cls._px
+        cls.tmp.cleanup()
+
+    def test_touching_parts_stay_one_shape_in_reversed_versions(self):
+        for name in ("one-color-light", "small-16-one-color-light", "small-32-one-color-light"):
+            self.assertEqual(contours(self.sym, name), [1], name)
+
+    def test_lockup_symbol_has_no_seam_when_reversed(self):
+        self.assertEqual(sum(contours(self.lockup, "one-color-light")),
+                         sum(contours(self.lockup, "one-color-dark")))
+
+    def test_inset_after_merge_keeps_real_holes(self):
+        self.assertEqual(contours(self.hole, "one-color-light"), [2])
+        light = self.hole_man["versions"]["one-color-light"]["parts"][0]["area"]
+        dark = self.hole_man["versions"]["one-color-dark"]["parts"][0]["area"]
+        self.assertLess(light, dark)                               # the inset still applies
 
 
 class Sync(unittest.TestCase):

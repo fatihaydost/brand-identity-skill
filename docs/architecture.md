@@ -100,7 +100,9 @@ on Python 3.10 and 3.12.
   "sources": { "palette": "site/extract.json" },   // for keep/refresh/none-with-asset
   "sets": 3, "sector": "", "audience": "", "attributes": [], "competitors": [], "axes": ["warm_cool", "quiet_loud"] }
 ```
-Component state's authority after `init` is each `identity.json` (copied from the brief).
+Component state's authority after `init` is each `identity.json` (copied from the brief); re-running `init --force`
+merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component
+mode and source to match, printing one `set X: ...` line per change.
 
 ### 3.2 `identity.json` (`brand-identity/identity@1`) — per set, written only by pipeline/brand.py
 
@@ -246,7 +248,7 @@ Handlers: `font_audit.cli_fonts`, `logo_audit.cli_logos`, `site_preview.cli_site
 | Command | Does | Prints |
 |---|---|---|
 | `check` | Python packages (and the uv environment in use), browser (started for real, §4.7) | ok / install lines |
-| `init NAME [--site URL] [--sets 3] [--langs en,tr] [--doc-lang tr] [--numbers] [--state logo=keep …]` | work folder, brief.json, sets.json skeleton, set folders | paths |
+| `init NAME [--site URL] [--sets 3] [--langs en,tr] [--doc-lang tr] [--numbers] [--state logo=keep …] [--force]` | work folder, brief.json, sets.json skeleton, set folders; `--force` merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component mode/source to match | paths (+ one `set X: ...` line per change on `--force`) |
 | `site extract URL WORK` / `site competitors WORK URL…` | colours, fonts, logo, signals | ≤ 15 lines |
 | `fonts search [--class …] [--mood …] [--exclude-defaults]` | catalogue query | ≤ 12 rows |
 | `fonts audit FAMILY [--langs …] [--numbers]` | §4.3 checks on one family | finding lines |
@@ -282,9 +284,10 @@ stdout: one row per set (name · mechanism · gates ✔/✘ · warnings · flags
   (licence unconfirmed), never committed. Fontshare entries: `license: "ITF-FFL-2.0"`, `render: false`.
   `ai_default` flag from `ai-defaults.json`.
 - **`resolve_font(family, location=None, source=None, file=None) -> Path`**: downloads/caches the family, returns a
-  **static instance** with every fvar axis pinned (`fontTools.varLib.instancer`, overlaps removed). Instances live only
-  in caches: they are OFL Modified Versions and are never written to user outputs as font files.
-  `font_info(path) -> dict` (names, metrics, axes, features, cmap size).
+  **static instance** with every fvar axis pinned (`fontTools.varLib.instancer`, overlaps removed on non-CJK glyphs;
+  CJK-block glyphs keep their overlaps flagged `OVERLAP_SIMPLE`). Instances live only in caches: they are OFL Modified
+  Versions and are never written to user outputs as font files. `font_info(path) -> dict` (names, metrics, axes,
+  features, cmap size).
 - **Coverage:** for each brief language, map to a gflanguages id via its default script (`tr` → `tr_Latn`; data from
   the bundled `assets/languages.json.gz`); **gate**:
   100% of the precomposed **base** exemplars (combining-mark entries skipped); auxiliary + punctuation: warn;
@@ -312,13 +315,15 @@ stdout: one row per set (name · mechanism · gates ✔/✘ · warnings · flags
   height, not the box.
 - `variants(identity, palette, out_dir) -> dict`: full colour, one-colour dark, one-colour light, on each palette surface,
   symbol only, favicon 16/32/48 (uses `symbol-small.svg` when present), app icon 512 with safe area; SVG + PNG.
-  Roles resolve in the mode of the surface they sit on.
+  Roles resolve in the mode of the surface they sit on; coloured role grounds try full colour (in the brand's locked
+  hexes) first and fall back to one colour if the largest painted part of either the symbol or the wordmark is below
+  3:1 (unless a tile/outline device carries the symbol).
 - `logo_audit.audit(identity, palette, build_dir) -> list[finding]`. Gates: master has no `<text>/<image>/filter/
   foreignObject` and has a viewBox; colours only from palette roles; 16 and 32 px renders exist; every coloured part
-  ≥ 3:1 against each surface it is placed on, or a tile/outline device declared (largest-area part is the main check,
-  the others warn). Warns (heuristic, uncalibrated): more than 3 colours without a reason; smallest feature narrower
-  than 1 px at 16 px (raster erosion test); false holes (non-zero vs even-odd raster difference); wordmark font licence
-  missing.
+  ≥ 3:1 against each surface it is placed on, or a tile/outline device declared (largest painted part (`data-area`) is
+  the main check, the others warn). Warns (heuristic, uncalibrated): more than 3 colours without a reason; smallest
+  feature narrower than 1 px at 16 px (raster erosion test); false holes (non-zero vs even-odd raster difference);
+  wordmark font licence missing.
 - `cli_logos`: sync, build all sets, render **one contact sheet** (each set: primary large, 32 and 16 px, one-colour on
   light and dark) ≤ 1600 px long edge.
 

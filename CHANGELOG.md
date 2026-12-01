@@ -19,6 +19,41 @@
   import-by-name patterns in the shipped scripts.
 - **Other agents:** manifests for Codex, Gemini CLI, Antigravity and Cursor, all at the same version as the Claude
   Code plugin, and `agents/openai.yaml` for Codex's skill listing. The README gives the install line for each agent.
+- **Variable fonts without a `wght` axis:** requesting a weight on a variable font that has no `wght` axis (such as
+  Tilt Neon) now ignores the weight instead of failing font resolution; other unknown axis names still fail.
+- **Dark-first palettes:** when the dark background is a brand colour, light-mode primary and accent fills are darkened
+  until they reach 3:1 against the light ground instead of leaving a bright night-mode colour illegible on white
+  (behaviour change: for example, a yellow `#f6d84a` on a slate night ground becomes `#895a06` in light mode). Dark
+  mode and explicitly given roles are unchanged, and the original brand hex stays in the palette.
+- **Palette accent separation:** automatic accent roles now stay at least CIEDE2000 10 (heuristic, uncalibrated) away
+  from the primary role in each mode, picking another accent step (or logging a warning and keeping the first pick when
+  no step is far enough) so analogous and monochromatic palettes no longer collapse accent and primary to nearly the
+  same tone. Accent roles given in a partial palette are unchanged; an accent colour passed as a brand colour stays in
+  the palette, but the accent role may move to another step.
+- **Logos on coloured grounds:** coloured palette surfaces now try the full-colour logo painted in the brand's own
+  colours first and fall back to one colour only when the largest painted part of either the symbol or the wordmark is
+  below 3:1 on that ground (unless a tile or outline device carries the symbol), instead of forcing every coloured
+  surface to one colour.
+- **Reversed logos:** parts painted the same colour are merged before the optical dark-mode inset is applied, so
+  touching shapes no longer open hairline gaps in one-colour light, small light and on-dark logo versions.
+- **CJK variable fonts:** instancing a variable font that contains CJK characters now removes overlaps only outside the
+  CJK blocks and leaves CJK glyphs flagged as overlapping, cutting CJK font instancing time by more than half while
+  leaving non-CJK fonts unchanged.
+- **Large-font WOFF2 estimates:** estimating WOFF2 size for fonts with more than 5,000 glyphs now runs in a child
+  process that is terminated on timeout, instead of leaving an abandoned background thread running and risking silenced
+  font-tool logging after a timeout.
+- **Logo cliché tags:** the regular-hexagon detector now reports `hexagon-nodes` instead of `hexagon`, matching the
+  AI-defaults catalogue so a single justification clears both the logo audit and the defaults check.
+- **Logo contrast probe:** rendered logo paths now record their painted area, and the browser probe picks each logo's
+  main part by largest painted area (matching the logo audit) rather than by bounding box, so a thin decorative ring no
+  longer overrides a solid mark as the gated main part.
+- **`critique` work folders:** each `--site` input now gets its own work folder (host or path slug plus a short hash of
+  the full input), so critiquing different pages on the same host or long paths with the same prefix no longer
+  overwrites earlier outputs.
+- **`init --force`:** re-initialising an existing work folder now keeps unnamed component states and sources from the
+  previous brief, updates every existing set's component modes and sources to match (printing one line per change and
+  leaving untouched components and checksums intact), and applies the merged modes to newly added sets so `build` no
+  longer fails on stale set modes.
 - **Language data:** refreshed from gflanguages 0.7.12 (was 0.7.11): two new records, `gvr_Gukh` and `unr_Onao`;
   `gvr` now resolves to `gvr_Gukh`. The font catalog's language index is unchanged (both are under its 1M-speaker
   threshold and carry no exemplars).

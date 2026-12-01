@@ -1598,6 +1598,18 @@ def _merge_painted(parts, paint):
     return [(r, ids, ps[0] if len(ps) == 1 else _union(ps)) for r, ids, ps in (groups[k] for k in order)]
 
 
+def _merge_inset(parts, paint, amounts):
+    """Inset parts by their `amounts` (units, one per part) after merging those painted alike, so parts that touch
+    stay one closed shape instead of each shrinking away from the shared edge."""
+    order, buckets = [], {}
+    for part, amount in zip(parts, amounts):
+        if amount not in buckets:
+            order.append(amount)
+            buckets[amount] = []
+        buckets[amount].append(part)
+    return [(r, ids, _inset(p, a) if a > 0 else p) for a in order for r, ids, p in _merge_painted(buckets[a], paint)]
+
+
 def _parts_svg(parts, view, kind, extra_attrs="", ground=None, colors=None):
     """parts: [(role, ids, path)] -> SVG text. colors: {role: hex} paints fills (else data-color only)."""
     boxes = [_bounds(p) for _c, _i, p in parts]
@@ -1613,7 +1625,8 @@ def _parts_svg(parts, view, kind, extra_attrs="", ground=None, colors=None):
         fill = f' fill="{colors[role]}"' if colors and role in colors else ""
         pid = ids[0] if len(ids) == 1 else f"part-{re.sub(r'[^A-Za-z0-9_-]+', '-', str(role))}"
         out.append(f'<path id="{_xml_attr(pid)}" data-color="{_xml_attr(str(role))}" '
-                   f'data-parts="{_xml_attr(" ".join(ids))}"{fill} d="{path_to_d(path)}"/>')
+                   f'data-parts="{_xml_attr(" ".join(ids))}" data-area="{_fmt(abs(path.area))}"{fill} '
+                   f'd="{path_to_d(path)}"/>')
     out.append("</svg>")
     return "".join(out)
 
@@ -1753,6 +1766,16 @@ def resolve_color(palette, ref, mode="light"):
                 return v if isinstance(v, str) else v.get("hex") if isinstance(v, dict) else e.get("hex")
             return e.get("hex")
     return None
+
+
+def _brand_hex(palette, role):
+    """The locked brand hex behind a palette role: core brand[] (role != "extended"), primary -> [0], accent -> [1];
+    None for other roles, when the palette has no such entry or the entry has no hex."""
+    idx = {"primary": 0, "accent": 1}.get(role)
+    if idx is None:
+        return None
+    core = [b for b in (palette or {}).get("brand") or [] if b.get("role") != "extended"]
+    return core[idx].get("hex") if len(core) > idx else None
 
 
 def _raw_hex(ref):
@@ -2396,16 +2419,19 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
     if dark_font:
         manifest["dark_grade"] = dark_loc.get("GRAD")
     wm_args = (wm_cfg.get("text", ""), features, tracking, case, lang, colors.get("wordmark") or "text", detail)
-    dark_parts = _dark_adjusted(pparts, masters, primary_key, lg, wm_args, dark_font, dark_loc)
+    dark_parts, dark_insets = _dark_adjusted(pparts, masters, primary_key, lg, wm_args, dark_font, dark_loc)
 
     device = (lg.get("device") or "").strip().lower()
     implicit = {"full-color": light.get("background"), "full-color-dark": dark.get("background"),
                 "one-color-dark": light.get("background"), "one-color-light": dark.get("background"),
                 "symbol-only": light.get("background")}
 
-    def version(name, parts, view, paint, mode, ground_role=None, ground=None, one_color=False, png_px=None):
+    def version(name, parts, view, paint, mode, ground_role=None, ground=None, one_color=False, png_px=None,
+                inset=None):
         dev_info = None
         eff_ground = ground or implicit.get(name)
+        if inset is not None:
+            parts = _merge_inset(parts, paint, inset)
         parts = _merge_painted(parts, paint)
         if device in ("tile", "outline") and eff_ground and not name.startswith(("favicon", "small-", "app-icon")):
             dparts, dpaint, dev_info = _device_parts(device, parts, paint, eff_ground, mode, palette,
@@ -2436,6 +2462,25 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
                        **({"device": ids[0][len("device-"):]} if ids and ids[0].startswith("device-") else {})}
                       for r, ids, p in parts]}
 
+    def carried(role, parts, devices=True):   # a tile/outline device carries a symbol role; favicons draw none
+        return devices and device in ("tile", "outline") and not any(is_wordmark_part(ids) for r, ids, _p in parts
+                                                          if r == role)
+
+    def reads_in_full(use, paint, ground):
+        """True when the largest painted symbol part and the largest painted wordmark part each reach 3:1 on
+        `ground` (a symbol part a device carries counts as reaching it). A logo with one of the two judges that
+        one; smaller weak parts are left to the audit's warn."""
+        import colorlib
+        for wordmark_group in (False, True):
+            group = _merge_painted([t for t in use if is_wordmark_part(t[1]) == wordmark_group], paint)
+            if not group:
+                continue
+            role = max(group, key=lambda t: abs(t[2].area))[0]
+            if colorlib.contrast_ratio(paint[role], ground) < DEVICE_CONTRAST and \
+                    (wordmark_group or not carried(role, use)):
+                return False
+        return True
+
     def ground_safe(name, use, paint, ground, mode, devices=True):
         """Keep the logo readable on its ground. When the largest part (the one the contrast gate judges) is under
         3:1 on `ground` and no tile/outline device carries it, its colour is drawn in that mode's text colour: dark
@@ -2447,19 +2492,15 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
         import colorlib
         if not ground or not use:
             return paint
-
-        def carried(role, parts):   # favicons draw no device (devices=False)
-            return devices and device in ("tile", "outline") and not any(is_wordmark_part(ids) for r, ids, _p in parts
-                                                              if r == role)
         role = max(use, key=lambda t: abs(t[2].area))[0]
-        if role.startswith("raw:") or role not in paint or carried(role, use):
+        if role.startswith("raw:") or role not in paint or carried(role, use, devices):
             return paint
         ratio = colorlib.contrast_ratio(paint[role], ground)
         if ratio >= DEVICE_CONTRAST:
             return paint
         ink = ink_dark if mode == "light" else ink_light
         kept = any(r != role and not r.startswith("raw:") and r in paint and
-                   (colorlib.contrast_ratio(paint[r], ground) >= DEVICE_CONTRAST or carried(r, use))
+                   (colorlib.contrast_ratio(paint[r], ground) >= DEVICE_CONTRAST or carried(r, use, devices))
                    for r, _i, _p in use)
         manifest.setdefault(f"{mode}_swaps", []).append(
             {"version": name, "role": role, "from": paint[role], "to": ink, "ground": ground, "ratio": round(ratio, 2),
@@ -2474,22 +2515,30 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
             "dark")
     version("one-color-dark", pparts, pad_view, _paint(pparts, palette, "light", ink_dark), "light", one_color=True)
     version("one-color-light", dark_parts, pad_view, _paint(dark_parts, palette, "dark", ink_light), "dark",
-            one_color=True)
+            one_color=True, inset=dark_insets)
     grounds = [("light", "background", None), ("dark", "background", None)]
     for role, on in (("primary", "onPrimary"), ("accent", "onAccent")):
         if light.get(role) and light.get(on):
             grounds.append(("light", role, on))
+    chosen = {}   # (mode, ground role) -> "full colour" or the on-role the logo went one colour in
     for mode, role, on in grounds:
         g = (modes.get(mode) or {}).get(role)
         if not g:
             continue
         use = dark_parts if mode == "dark" else pparts
+        mono = False
         if on:
-            paint = _paint(use, palette, mode, (modes.get(mode) or {}).get(on))
+            # a coloured ground: full colour in the locked brand hexes where it reads, else one colour in `on`
+            paint = _paint(use, palette, mode)
+            paint.update({r: _brand_hex(palette, r) for r in paint if _brand_hex(palette, r)})
+            if not reads_in_full(use, paint, g):
+                paint, mono = _paint(use, palette, mode, (modes.get(mode) or {}).get(on)), True
+                chosen[(mode, role)] = on
         else:
             paint = ground_safe(f"on-{mode}-{role}", use, _paint(use, palette, mode), g, mode)
-        version(f"on-{mode}-{role}", use, pad_view, paint, mode, ground_role=role, ground=g, one_color=bool(on))
-    manifest["grounds"] = [{"mode": m, "ground": r, "on": on or "full colour"} for m, r, on in grounds]
+        version(f"on-{mode}-{role}", use, pad_view, paint, mode, ground_role=role, ground=g, one_color=mono,
+                inset=dark_insets if mode == "dark" else None)
+    manifest["grounds"] = [{"mode": m, "ground": r, "on": chosen.get((m, r), "full colour")} for m, r, _on in grounds]
 
     # symbol only, favicons, app icon
     icon_svg = symbol
@@ -2526,12 +2575,12 @@ def variants(identity, palette, out_dir, set_dir=None, font_path=None):
                     ground_safe(f"favicon-{px}", fparts, _paint(fparts, palette, "light"), light.get("background"),
                                 "light", devices=False),
                     "light", png_px=px)
-        dparts = [(r, ids, _inset(p, DARK_INSET_UNITS * (fview[2] / 100.0))) for r, ids, p in fparts]
         for px in (16, 32):
             version(f"small-{px}-one-color-dark", fparts, fview, _paint(fparts, palette, "light", ink_dark), "light",
                     one_color=True, png_px=px)
-            version(f"small-{px}-one-color-light", dparts, fview, _paint(dparts, palette, "dark", ink_light), "dark",
-                    ground=dark.get("background"), ground_role="background", one_color=True, png_px=px)
+            version(f"small-{px}-one-color-light", fparts, fview, _paint(fparts, palette, "dark", ink_light), "dark",
+                    ground=dark.get("background"), ground_role="background", one_color=True, png_px=px,
+                    inset=[DARK_INSET_UNITS * fview[2] / 100.0] * len(fparts))
         tile_role, on_role = ("primary", "onPrimary") if light.get("primary") and light.get("onPrimary") else \
             ("background", "text")
         tile = light.get(tile_role) or "#ffffff"
@@ -2589,15 +2638,17 @@ def _dark_font(identity, set_dir, role_key, fpath, loc):
 
 
 def _dark_adjusted(pparts, masters, primary_key, lg, wm_args, dark_font, dark_loc):
-    """Primary parts for light-on-dark use: the wordmark re-outlined at a negative GRAD when the font has that
-    axis, the symbol outline inset by DARK_INSET_UNITS of its 100 grid (both heuristic, uncalibrated)."""
+    """(parts, inset units per part) for light-on-dark use: the wordmark re-outlined at a negative GRAD when the
+    font has that axis, the symbol outline to be inset by DARK_INSET_UNITS of its 100 grid (both heuristic,
+    uncalibrated). The parts come back whole; version() insets them after merging parts painted alike."""
     wm_dark = masters.get("wordmark")
     if dark_font and wm_dark is not None:
         text, features, tracking, case, lang, role, detail = wm_args
         wm_dark = wordmark_svg(text, dark_font, dark_loc, features, tracking, case, lang, color_role=role,
                                detail_svg=detail)
     if primary_key == "wordmark":
-        return parse_parts(wm_dark)[2]
+        parts = parse_parts(wm_dark)[2]
+        return parts, [0.0] * len(parts)
     if primary_key.startswith("lockup-"):
         scale = (lg.get("lockup") or {}).get("symbol_scale")
         svg = lockup(masters["symbol"], wm_dark, primary_key[len("lockup-"):], symbol_scale=scale)
@@ -2605,11 +2656,9 @@ def _dark_adjusted(pparts, masters, primary_key, lg, wm_args, dark_font, dark_lo
         sb = [float(x) for x in root.get("data-symbol-box").split()]
         ink = [float(x) for x in ET.fromstring(masters["symbol"]).get("data-ink").split()]
         k = (sb[3] - sb[1]) / max(1e-6, ink[3] - ink[1])
-        out = []
-        for r, ids, p in parse_parts(svg)[2]:
-            out.append((r, ids, p if is_wordmark_part(ids) else _inset(p, DARK_INSET_UNITS * k)))
-        return out
-    return [(r, ids, _inset(p, DARK_INSET_UNITS)) for r, ids, p in pparts]
+        parts = parse_parts(svg)[2]
+        return parts, [0.0 if is_wordmark_part(ids) else DARK_INSET_UNITS * k for _r, ids, _p in parts]
+    return list(pparts), [DARK_INSET_UNITS] * len(pparts)
 
 
 # ---------------------------------------------------------------- sets.json -> set folders
