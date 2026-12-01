@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: critique-identity
+expected_outcome: |
+  Critique mode on an existing identity: site, logo SVG with live text, named fonts; no redesign.
+  brand.py critique with --logo and --fonts (and the site), findings per component with measured contrast ratios, the logo's live <text> flagged, top three measurable fixes, no new identity built, user files untouched.
+context:
+  scaffold_script: place-files.sh

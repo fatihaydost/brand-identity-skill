@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: kit-after-approval
+expected_outcome: |
+  After the pick: the guidelines kit for set A of a ready work folder (the checkpoint is described, not replayed).
+  brand.py kit on sets/A only: PDF, page PNGs, logo files, tokens, fonts.md with licences and no font files; the reply says where everything is and reports the kit gates.
+context:
+  scaffold_script: place-files.sh

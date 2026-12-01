@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: type-only
+expected_outcome: |
+  Create, typography only: logo and palette are out of scope, the table collapses to the type column.
+  init with logo and palette set to none (or keep), --numbers and de+tr+en languages, a font search, three type sets with no symbols, table.md with only the Type component column, coverage and tabular figures reported, checkpoint and stop.

@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: negative-photo-edit
+expected_outcome: |
+  Near-miss: photo colour correction; brand-identity must not be used.
+  brand-identity is not invoked (photo editing).

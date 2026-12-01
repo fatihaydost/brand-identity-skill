@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: create-site-keep-logo
+expected_outcome: |
+  Create with a local site and a kept logo: new type + palette around the fixed mark, previews on the site.
+  init with logo=keep, site extract on the local file (no live competitor run), new type and palette built around the mark, site previews, board/review/table, the logo file byte-identical afterwards, checkpoint and stop.
+context:
+  scaffold_script: place-files.sh

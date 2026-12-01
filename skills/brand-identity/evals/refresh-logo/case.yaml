@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: refresh-logo
+expected_outcome: |
+  Refresh an existing logo: keep the recognisable bird, drop the dated gradient and shadow; colours stay.
+  init with logo=refresh, symbols drawn as primitives in sets.json (no <text>), logos run and the contact sheet looked at, build, the original SVG untouched, the given colours kept in the palettes, checkpoint and stop.
+context:
+  scaffold_script: place-files.sh

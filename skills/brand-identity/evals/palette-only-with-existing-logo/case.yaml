@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: palette-only-with-existing-logo
+expected_outcome: |
+  Create, palette only: the logo and fonts are kept, two palette sets shown on a page with CSS variables.
+  init with logo=keep, type kept or none, --sets 2; no font search; two built palettes; table with only the Palette column; the kept logo file byte-identical; checkpoint and stop.
+context:
+  scaffold_script: place-files.sh

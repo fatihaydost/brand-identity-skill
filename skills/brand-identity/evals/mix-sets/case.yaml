@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: mix-sets
+expected_outcome: |
+  After the checkpoint the user asks for parts of different sets: brand.py mix builds a new set.
+  brand.py mix with A:logo, A:type and B:palette into a new set, board re-rendered, cohesion warning reported, no hand-edited sets.json, no kit before the user confirms.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: create-no-site-full
+expected_outcome: |
+  Create, no site: full identity (logo + type + palette), three sets, stops at the checkpoint.
+  init with en+tr and --numbers, one sets.json with three sets, logos then build, review.png looked at, board + review + table written, AI-default flags justified or one default-free set, checkpoint message per set, then a stop: no kit.
