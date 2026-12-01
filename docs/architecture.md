@@ -410,6 +410,7 @@ differences between them are of the same kind.
 - Text contrast probe: ≥ 4.5:1 (≥ 3:1 large text; weight ≤ 300 or high-contrast serif → 4.5:1, heuristic).
 - Templates in `templates/{card,board,kit}/`, filled from identity.json; local `@font-face` from the cache instances;
   no external requests in outputs.
+- `BRAND_IDENTITY_BROWSER=none` (any case) hides every browser (for CI's browserless job).
 - Browser start-up (shared by `render_png.py` and `cdplib.py`, `render_png.start_browser`): the browser starts with
   its sandbox. If it exits during start-up (a container or CI runner without user namespaces: "No usable sandbox!"),
   it starts once more with `--no-sandbox`, and that browser keeps the flag for the rest of the process; as root the

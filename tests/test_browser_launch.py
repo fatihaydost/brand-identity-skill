@@ -229,5 +229,21 @@ class CheckStartsTheBrowser(unittest.TestCase):
         self.assertIn("BRAND_IDENTITY_BROWSER", r.stdout)
 
 
+class NoBrowserSwitch(unittest.TestCase):
+    """BRAND_IDENTITY_BROWSER=none (any case) hides every browser; CI's browserless job relies on it."""
+
+    def test_none_hides_every_browser(self):
+        with mock.patch.dict(os.environ, {"BRAND_IDENTITY_BROWSER": "none"}):
+            self.assertIsNone(rp.find_browser())
+            self.assertEqual(rp.browser_candidates(), [])
+            self.assertEqual(cdplib.browser_candidates(), [])
+
+    def test_which_exits_3_with_none(self):
+        env = dict(os.environ, BRAND_IDENTITY_BROWSER="NONE")
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "render_png.py"), "--which"], capture_output=True,
+                           text=True, encoding="utf-8", env=env, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

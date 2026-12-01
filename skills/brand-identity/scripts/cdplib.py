@@ -594,7 +594,10 @@ class Connection:
 
 def browser_candidates():
     """Browsers in the order the Node tool tried them: BRAND_IDENTITY_BROWSER / CHROMIUM_PATH, any Chromium in the
-    Playwright cache (newest revision, full before headless shell), then installed Chrome / Edge / Brave / Chromium."""
+    Playwright cache (newest revision, full before headless shell), then installed Chrome / Edge / Brave / Chromium.
+    None when render_png.browser_hidden()."""
+    if render_png.browser_hidden():
+        return []
     out = []
     env = os.environ.get("BRAND_IDENTITY_BROWSER") or os.environ.get("CHROMIUM_PATH")
     if env:
