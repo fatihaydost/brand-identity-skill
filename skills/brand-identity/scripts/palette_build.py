@@ -541,16 +541,19 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
                 r[role] = fill
                 put(on_role, lambda on=on: on)
         de_ap = cl.delta_e2000(r["accent"], r["primary"])
-        if not route_fill and ("accent" in g or accent_given) and de_ap < ACCENT_MIN_DE and findings is not None:
+        if not route_fill and ("accent" in g or accent_given) and de_ap < ACCENT_MIN_DE:
             # the user chose this accent: report the closeness, do not move the role
-            findings.append(idl.finding(
-                "palette.accent-near-primary", "palette", "warn",
-                f"{mode} mode: the given accent {r['accent']} is only CIEDE2000 {de_ap:.1f} from the primary "
-                f"{r['primary']} (< {ACCENT_MIN_DE:g}); buttons and highlights may read as one colour",
-                measured=round(de_ap, 1), threshold=ACCENT_MIN_DE,
-                suggested_fix={"change": "accent", "how": f"pick an accent at least CIEDE2000 {ACCENT_MIN_DE:g} "
-                                                          "from the primary, or keep it on purpose"},
-                roles=[f"{mode}.accent", f"{mode}.primary"]))
+            log(f"warning: {mode}.accent: the given accent {r['accent']} is CIEDE2000 {de_ap:.1f} from the primary "
+                f"{r['primary']} (< {ACCENT_MIN_DE:g}); kept as given")
+            if findings is not None:
+                findings.append(idl.finding(
+                    "palette.accent-near-primary", "palette", "warn",
+                    f"{mode} mode: the given accent {r['accent']} is only CIEDE2000 {de_ap:.1f} from the primary "
+                    f"{r['primary']} (< {ACCENT_MIN_DE:g}); buttons and highlights may read as one colour",
+                    measured=round(de_ap, 1), threshold=ACCENT_MIN_DE,
+                    suggested_fix={"change": "accent", "how": f"pick an accent at least CIEDE2000 {ACCENT_MIN_DE:g} "
+                                                              "from the primary, or keep it on purpose"},
+                    roles=[f"{mode}.accent", f"{mode}.primary"]))
         elif not route_fill and "accent" not in g and not accent_given and de_ap < ACCENT_MIN_DE:
             # the accent fill was chosen alone and can collapse onto the primary (a mono or analogous palette,
             # mostly in dark mode): pick it again, also keeping CIEDE2000 ACCENT_MIN_DE from the primary role
