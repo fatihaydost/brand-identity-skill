@@ -58,7 +58,7 @@ Board + table (+ site preview). **Stop and wait for the user's pick.** Then the 
 ## 2. Repository layout (repo root = plugin root = marketplace root)
 
 ```
-.claude-plugin/{plugin.json, marketplace.json}      # name "brand-identity", version 1.1.1
+.claude-plugin/{plugin.json, marketplace.json}  .codex-plugin/plugin.json  .agents/plugins/marketplace.json  .antigravity-plugin/plugin.json  .cursor-plugin/plugin.json  gemini-extension.json   # name "brand-identity", one version (smoke test)
 .claude/ (.gitkeep, eval guard)   .github/workflows/test.yml
 README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt
 docs/{architecture.md, testing.md}
@@ -66,7 +66,7 @@ evals/   tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalo
                ai_defaults_experiment.py}
 tests/   tests/fixtures/fonts/{Arvo-Regular.ttf (static, lacks Turkish), Outfit[wght].ttf (variable), OFL-*.txt}
 skills/brand-identity/
-  SKILL.md (≤ 8 KB)   references/*.md (§8)   scripts/ (§4)
+  SKILL.md (≤ 8 KB)   references/*.md (§8)   scripts/ (§4)   agents/openai.yaml
   templates/{identity.example.json, palette.example.json, sets.example.json, card/, board/, kit/, mock-sites/}
   assets/{fonts/catalog.json, fonts/gf-latin-core.txt, languages.json.gz, ai-defaults.json, library/ (website palettes),
           i18n/{en.json (canonical tool text), tr.json} (§3.6)}
@@ -230,8 +230,8 @@ it in brief.json (an edit in identity.json is overwritten by the next build).
   --with-requirements requirements.txt` (cached, isolated, never installed into the user's Python; a first `uv run`
   probes the imports so an offline failure is reported, not fatal); else it uses the venv at
   `${XDG_CACHE_HOME:-~/.cache}/brand-identity/venv` when present. `BRAND_IDENTITY_ENV` marks the re-run (no second
-  hop). uv is never installed by the scripts. `brand.py check` lists what is missing and prints the uv installer line
-  and a pip-in-a-venv line (PEP 668 safe); no silent fallbacks.
+  hop). uv is never installed by the scripts. `brand.py check` lists what is missing and prints the address of uv's
+  installation page and a pip-in-a-venv line (PEP 668 safe); no silent fallbacks.
 - Every command: `--help` with examples; stdout ≤ 1.2 KB by default (`--full`, `--json`); diagnostics → stderr;
   non-zero exit on failure; UTF-8 console fix.
 - Network only for fonts (Google Fonts CSS/files, GitHub raw google/fonts) and site work; cache under
@@ -347,7 +347,7 @@ exactly as `JSON.stringify(v, null, 2)` writes them. What `cdplib.py` does for e
 | Playwright (Node tool) | CDP in `cdplib.py` |
 |---|---|
 | `chromium.launch({headless})` | same executable search; Playwright 1.63's switches except `--no-sandbox` (start-up below); `--remote-debugging-pipe` + `--no-startup-window` on POSIX (over the websocket port Chrome orders custom properties and rasterizes images differently), websocket port on Windows |
-| `browser.newContext({viewport, deviceScaleFactor, isMobile, hasTouch, userAgent, reducedMotion, colorScheme, bypassCSP, locale, ignoreHTTPSErrors})` | `Target.createBrowserContext` + paused `Target.createTarget` (auto-attach, `waitForDebuggerOnStart`); then, in Playwright's order: `Page.enable`, `Log.enable`, lifecycle events, `Runtime.enable`, utility world, `Network.enable`, `Target.setAutoAttach`, `Emulation.setFocusEmulationEnabled`, `Page.setBypassCSP`, `Security.setIgnoreCertificateErrors`, `Browser.setWindowBounds`, `Emulation.setDeviceMetricsOverride` (+ screen orientation), `Emulation.setTouchEmulationEnabled`, `Emulation.setUserAgentOverride` (+ client hints), `Emulation.setLocaleOverride`, `Page.setFontFamilies` (headless defaults), `Emulation.setEmulatedMedia`, `Runtime.runIfWaitingForDebugger` |
+| `browser.newContext({viewport, deviceScaleFactor, isMobile, hasTouch, userAgent, reducedMotion, colorScheme, bypassCSP, locale, ignoreHTTPSErrors})` | `Target.createBrowserContext` + paused `Target.createTarget` (auto-attach, `waitForDebuggerOnStart`); then, in Playwright's order: `Page.enable`, `Log.enable`, lifecycle events, `Runtime.enable`, utility world, `Network.enable`, `Target.setAutoAttach`, `Emulation.setFocusEmulationEnabled`, `Page.setBypassCSP`, `Security.setIgnoreCertificateErrors` (only with --ignore-cert-errors), `Browser.setWindowBounds`, `Emulation.setDeviceMetricsOverride` (+ screen orientation), `Emulation.setTouchEmulationEnabled`, `Emulation.setUserAgentOverride` (+ client hints), `Emulation.setLocaleOverride`, `Page.setFontFamilies` (headless defaults), `Emulation.setEmulatedMedia`, `Runtime.runIfWaitingForDebugger` |
 | `page.goto(url, {waitUntil: 'domcontentloaded', timeout})` | `Page.navigate` → first committed document → `DOMContentLoaded` lifecycle event; response = the main document's final `Network.responseReceived`; error texts as Playwright's (`page.goto: net::… at URL`) |
 | `page.waitForLoadState('networkidle')` | per-frame inflight requests (favicon, EventSource excluded), 500 ms idle timer, page idle when every frame is, sticky until the next commit |
 | `page.evaluate(fn, arg)` | `Runtime.evaluate` of `(fn)(arg)` in the main world, awaited, result by value through the tree |
@@ -358,7 +358,7 @@ exactly as `JSON.stringify(v, null, 2)` writes them. What `cdplib.py` does for e
 | `page.emulateMedia({colorScheme})` | `Emulation.setEmulatedMedia` on every frame session |
 | `page.route('**/*')` + `route.fetch()` + `route.fulfill()` (stylesheets) | `Fetch.enable` for stylesheets at the response stage + `Network.setCacheDisabled`; `Fetch.getResponseBody`, rewrite in the engine page, `Fetch.fulfillRequest` (redirects continue) |
 | `page.on('response')` + `response.text()` (stylesheets) | body read with `Network.getResponseBody` as soon as each OK stylesheet finishes |
-| `context.request.get(src)` (logo download) | `urllib` GET, 20 s, ≤ 5 http(s) redirects, browser user agent, TLS errors ignored (as `ignoreHTTPSErrors`) |
+| `context.request.get(src)` (logo download) | `urllib` GET, 20 s, ≤ 5 http(s) redirects, browser user agent, TLS verified (a certificate error skips the logo with a warning; `--ignore-cert-errors` does not change this) |
 | `browser.newPage()` for the k-means of the screenshot | the engine page |
 | OOPIFs and workers | `Target.setAutoAttach` on the page; iframes get the same set-up, workers `Runtime`/`Network`; their requests count for network idle |
 | `competitors --concurrency 3` | three browsers over the pipe (one client each), or three websocket clients |
@@ -489,5 +489,5 @@ Measured with `tools/measure_run.py` (turn = unique assistant `message.id`; toke
 ## 10. Quality gates
 
 Unit tests (Linux, macOS, Windows; Python 3.10 and 3.12; they include the live-site tool on fixture pages), the smoke test,
-`claude plugin validate`, byte caps for SKILL.md and references, and the end-to-end checks described in
-`docs/testing.md`.
+`claude plugin validate --strict` and `agy plugin validate --strict` (smoke test, when the CLIs are installed; not in
+CI), byte caps for SKILL.md and references, and the end-to-end checks described in `docs/testing.md`.

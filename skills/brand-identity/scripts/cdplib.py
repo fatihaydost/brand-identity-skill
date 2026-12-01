@@ -862,7 +862,7 @@ class Client:
 
     def new_page(self, viewport=(1280, 720), device_scale_factor=1, mobile=False, has_touch=False, user_agent=None,
                  color_scheme="light", reduced_motion="reduce", locale="en-US", bypass_csp=True,
-                 ignore_https_errors=True, context=True):
+                 ignore_https_errors=False, context=True):
         ctx = None
         if context:
             ctx = self.conn.call("Target.createBrowserContext", {"disposeOnDetach": True})["browserContextId"]

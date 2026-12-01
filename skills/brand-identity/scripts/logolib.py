@@ -38,7 +38,6 @@ Needs fontTools, uharfbuzz and skia-pathops (brand.py check).
 """
 import copy
 import hashlib
-import importlib
 import itertools
 import json
 import math
@@ -926,7 +925,8 @@ def apply_case(text, case="as-is", lang=None):
     """Locale-aware upper/lower casing (Turkic dotted/dotless i). Uses typelib.case_text when installed, so the
     wordmark, specimens and CSS agree; the local fallback follows the same rule."""
     try:
-        helper = getattr(importlib.import_module("typelib"), "case_text", None)
+        import typelib
+        helper = getattr(typelib, "case_text", None)
     except ImportError:
         helper = None
     if callable(helper):
@@ -1793,7 +1793,7 @@ def font_for(identity, set_dir, role="display", location=None):
         if not os.path.isfile(p):
             raise LogoError(f"type.{role}.file not found: {p}")
         try:
-            typelib = importlib.import_module("typelib")
+            import typelib
             if hasattr(typelib, "resolve_font"):
                 return str(typelib.resolve_font(face.get("family"), loc, face.get("source"), p))
         except ImportError:
@@ -1802,7 +1802,7 @@ def font_for(identity, set_dir, role="display", location=None):
             pass
         return p
     try:
-        typelib = importlib.import_module("typelib")
+        import typelib
     except ImportError:
         raise LogoError(f"type.{role}: no font file given and typelib (font resolver) is not installed; "
                         f"set type.{role}.file to a font path") from None

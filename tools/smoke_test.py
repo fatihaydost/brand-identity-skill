@@ -4,7 +4,8 @@
   python3 tools/smoke_test.py
 
 What it checks, in order:
-  * manifests: plugin.json / marketplace.json names and one shared version;
+  * manifests: every agent manifest names the plugin and carries one shared version; agents/openai.yaml exists;
+  * the agents' own validators (claude / agy plugin validate --strict) when their CLIs are on PATH;
   * SKILL.md: frontmatter, size <= 8 KB, description <= 600 characters, every named path exists;
   * references: docs/architecture.md section 8 byte caps, for the cards that exist;
   * no removed flags or files in the skill;
@@ -13,7 +14,7 @@ What it checks, in order:
   * the colour chain (palette_build -> palette_audit -> export_tokens) in a temp folder, including exit status 1 on a
     failing gate and the short default stdout (<= 1.2 KB);
   * a mock-site preview when a Chromium-based browser is installed;
-  * the packager (zip contents and licences).
+  * the packager (zip contents, licences and agents/openai.yaml).
 Each script runs in a subprocess with the platform's default console encoding, so UnicodeEncodeError on report
 symbols shows up. Standard library only.
 """
@@ -95,29 +96,74 @@ def skill_text():
 
 # ----------------------------------------------------------------------------- static checks
 
+# Codex marketplace: no version field, but its entries must carry the plugin name like the manifests in MANIFESTS.
+AGENT_MARKETPLACE = ".agents/plugins/marketplace.json"
+OPENAI_YAML = os.path.join(SKILL, "agents", "openai.yaml")
+
+
 def check_manifests():
+    problems, unreadable = [], set()
+    for rel in skillmeta.MANIFESTS + (AGENT_MARKETPLACE,):
+        try:
+            data = read_json(os.path.join(ROOT, *rel.split("/")))
+        except (OSError, ValueError) as exc:
+            problems.append(f"missing or unreadable {rel}: {exc}")
+            unreadable.add(rel)
+            continue
+        if not isinstance(data, dict):
+            problems.append(f"{rel} is not a JSON object")
+            continue
+        if rel.endswith("marketplace.json"):
+            entries = data.get("plugins") or []
+            if not entries or not all(isinstance(e, dict) and e.get("name") == PLUGIN for e in entries):
+                problems.append(f"{rel}: every entry must carry the name {PLUGIN!r} (else install says 'not found')")
+        elif data.get("name") != PLUGIN:
+            problems.append(f"{rel} name is {data.get('name')!r}, expected {PLUGIN!r}")
     try:
         plugin = read_json(os.path.join(ROOT, ".claude-plugin", "plugin.json"))
-        market = read_json(os.path.join(ROOT, ".claude-plugin", "marketplace.json"))
-    except (OSError, ValueError) as exc:
-        verdict(False, "plugin.json and marketplace.json parse", exc)
-        return
-    entries = market.get("plugins") or []
-    problems = []
-    if plugin.get("name") != PLUGIN:
-        problems.append(f"plugin.json name is {plugin.get('name')!r}, expected {PLUGIN!r}")
-    if not entries or entries[0].get("name") != plugin.get("name"):
-        problems.append("the marketplace entry must carry the plugin's name (else install says 'not found')")
-    problems += [f"plugin.json lacks {k}" for k in ("description", "version", "license") if not plugin.get(k)]
-    versions = {plugin.get("version"), market.get("metadata", {}).get("version")} | {e.get("version") for e in entries}
-    if len(versions) != 1:
-        problems.append("version differs between plugin.json, marketplace metadata and the marketplace entry: "
-                        + ", ".join(sorted(map(str, versions))))
-    if not str(plugin.get("homepage", "")).startswith("https://"):
-        problems.append("plugin.json homepage must be an https URL")
-    verdict(not problems, f"manifests: plugin '{PLUGIN}', one version ({', '.join(sorted(map(str, versions)))})",
-            "\n".join(problems))
+    except (OSError, ValueError):
+        plugin = {}
+    if isinstance(plugin, dict):
+        problems += [f"plugin.json lacks {k}" for k in ("description", "version", "license") if not plugin.get(k)]
+        if not str(plugin.get("homepage", "")).startswith("https://"):
+            problems.append("plugin.json homepage must be an https URL")
+    versions = skillmeta.manifest_versions(ROOT)
+    problems += [f"no version at {key}" for key, value in versions.items()
+                 if value is None and key.split("#")[0] not in unreadable]
+    distinct = sorted({str(v) for v in versions.values() if v is not None})
+    if len(distinct) > 1:
+        problems.append("versions differ between manifests:\n" + "\n".join(f"  {key}: {value}"
+                                                                         for key, value in versions.items()))
+    try:
+        with open(OPENAI_YAML, encoding="utf-8") as fh:
+            if not any(line.strip().startswith("display_name:") for line in fh):
+                problems.append("skills/brand-identity/agents/openai.yaml lacks a display_name: line")
+    except OSError:
+        problems.append("missing or unreadable skills/brand-identity/agents/openai.yaml")
+    label = f"manifests: plugin '{PLUGIN}', one version ({', '.join(distinct)}) in {len(versions)} version fields"
+    verdict(not problems, label, "\n".join(problems))
     verdict(os.path.isfile(os.path.join(ROOT, ".claude", ".gitkeep")), ".claude/.gitkeep exists (eval project-root guard)")
+
+
+def check_validators():
+    """Run the agents' own manifest validators when their CLIs are installed (not in CI)."""
+    for cli in ("claude", "agy"):
+        label = f"{cli} plugin validate --strict"
+        exe = shutil.which(cli)
+        if not exe:
+            skipped(label, "not on PATH")
+            continue
+        try:
+            proc = subprocess.run([exe, "plugin", "validate", "--strict", "."], cwd=ROOT, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=180)
+        except subprocess.TimeoutExpired:
+            verdict(False, label, "timed out after 180 s")
+            continue
+        text = (proc.stdout + proc.stderr).decode("utf-8", "replace")
+        problems = [f"exit code {proc.returncode}"] if proc.returncode != 0 else []
+        if "Traceback (most recent call last)" in text:
+            problems.append("traceback")
+        verdict(not problems, label, "; ".join(problems) + "\n" + text if problems else "")
 
 
 def check_skill_md():
@@ -162,6 +208,11 @@ def check_removed_traces():
             hits += [f"{os.path.relpath(path, SKILL)}: {token}" for token, rx in zip(REMOVED, REMOVED_RE)
                      if rx.search(body)]
     verdict(not hits, "no removed flags or files in the skill (" + ", ".join(REMOVED) + ")", "\n".join(hits))
+
+
+def check_script_hazards():
+    hits = skillmeta.script_hazards(SKILL)
+    verdict(not hits, "no TLS-off, pipe-to-shell or import-by-name pattern in the skill", "\n".join(hits))
 
 
 def has_cli(path):
@@ -269,6 +320,7 @@ def check_package():
     verdict(f"{PLUGIN}/SKILL.md" in names and not junk, "zip has SKILL.md and no evals/ or __pycache__", ", ".join(junk))
     absent = [n for n in (f"{PLUGIN}/LICENSE", f"{PLUGIN}/THIRD_PARTY_NOTICES.md") if n not in names]
     verdict(not absent, "zip carries LICENSE and THIRD_PARTY_NOTICES.md", "missing: " + ", ".join(absent))
+    verdict(f"{PLUGIN}/agents/openai.yaml" in names, "zip carries agents/openai.yaml")
 
 
 def note_caches():
@@ -284,9 +336,11 @@ def main():
     tmp = tempfile.mkdtemp(prefix="brand-identity-smoke-")
     try:
         check_manifests()
+        check_validators()
         check_skill_md()
         check_references()
         check_removed_traces()
+        check_script_hazards()
         check_help()
         check_templates()
         palette = check_colour_chain(tmp)

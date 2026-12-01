@@ -39,7 +39,9 @@ PROBE = textwrap.dedent("""\
 class Lines(unittest.TestCase):
     def test_install_lines_offer_uv_then_a_venv_never_a_bare_pip(self):
         lines = pydeps.install_lines()
-        self.assertIn("astral.sh/uv/install", lines[0])
+        self.assertIn("https://docs.astral.sh/uv/getting-started/installation/", lines[0])
+        self.assertNotRegex(" ".join(lines), r"\|\s*(sh|bash|iex)\b")
+        self.assertNotIn("install.sh", " ".join(lines))
         self.assertIn("-m venv", lines[1])
         self.assertIn(pydeps.venv_dir(), lines[1])
         self.assertNotIn("--break-system-packages", " ".join(lines))

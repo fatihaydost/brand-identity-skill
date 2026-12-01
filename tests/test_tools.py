@@ -95,5 +95,84 @@ class TestSkillBudgets(unittest.TestCase):
             self.assertTrue(any(p.startswith("type.md") for p in problems))
             self.assertTrue(any(p.startswith("mystery.md") for p in problems))
 
+
+class TestScriptHazards(unittest.TestCase):
+    def test_script_hazards_flag_tls_off_and_pipe_to_shell(self):
+        with tempfile.TemporaryDirectory() as d:
+            skill = os.path.join(d, "skill")
+            write(os.path.join(skill, "scripts", "a.py"),
+                  "import ssl\nctx.verify_mode = ssl.CERT_NONE\nHINT = \"curl -LsSf https://x/install.sh | sh\"\n")
+            write(os.path.join(skill, "scripts", "b.py"), "ctx = make()\nctx.check_hostname = False\n")
+            hits = sm.script_hazards(skill)
+            self.assertEqual(len(hits), 3)
+            a_py, b_py = "scripts/a.py", "scripts/b.py"
+            self.assertTrue(any(h.startswith(a_py + ":2: ") for h in hits), hits)
+            self.assertTrue(any(h.startswith(a_py + ":3: ") for h in hits), hits)
+            self.assertTrue(any(h.startswith(b_py + ":2: ") for h in hits), hits)
+
+    def test_script_hazards_flag_ignore_https_errors_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "scripts", "d.py"),
+                  "ctx = browser.new_context(ignore_https_errors=True)\n"
+                  "def open_ctx(b, ignore_https_errors: bool = True):\n"
+                  "def open_ctx2(b, ignore_https_errors=True):\n"
+                  "ctx = browser.new_context(ignore_https_errors=self.ignore)\n")
+            hits = sm.script_hazards(d)
+            self.assertEqual([h.split(": ", 1)[0] for h in hits], ["scripts/d.py:1", "scripts/d.py:2", "scripts/d.py:3"])
+
+    def test_script_hazards_flag_more_pipe_to_shell_forms(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "scripts", "e.sh"),
+                  "curl -fsSL https://x/i.sh | sudo sh\niwr https://x/i.ps1 | pwsh\ncurl https://x/get.py | python\n"
+                  "curl https://x/get.py | python3 -\n")
+            hits = sm.script_hazards(d)
+            self.assertEqual([h.split(": ", 1)[0] for h in hits],
+                             ["scripts/e.sh:1", "scripts/e.sh:2", "scripts/e.sh:3", "scripts/e.sh:4"])
+
+    def test_script_hazards_flag_imports_by_computed_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "scripts", "c.py"),
+                  "import importlib\nmod = importlib.import_module(name)\nother = __import__(name)\nimport typelib\n")
+            hits = sm.script_hazards(d)
+            self.assertEqual(len(hits), 2, hits)
+            self.assertTrue(hits[0].startswith("scripts/c.py:2: "), hits)
+            self.assertTrue(hits[1].startswith("scripts/c.py:3: "), hits)
+
+    def test_script_hazards_ignore_safe_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, "scripts", "safe.py"),
+                  "ok = a || b\nHINT = \"see https://docs.astral.sh/uv/getting-started/installation/\"\nx | shlex\n")
+            self.assertEqual(sm.script_hazards(d), [])
+
+    def test_script_hazards_skip_folders_the_packager_leaves_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            for folder in ("evals", "node_modules", "__pycache__", ".git", "run-workspace"):
+                write(os.path.join(d, folder, "x.py"), "ctx.verify_mode = ssl.CERT_NONE\n")
+            write(os.path.join(d, "scripts", "y.py"), "ctx.verify_mode = ssl.CERT_NONE\n")
+            self.assertEqual([h.split(":")[0] for h in sm.script_hazards(d)], ["scripts/y.py"])
+
+    def test_shipped_skill_has_no_script_hazards(self):
+        self.assertEqual(sm.script_hazards(os.path.join(ROOT, "skills", "brand-identity")), [])
+
+
+class TestManifestVersions(unittest.TestCase):
+    def test_manifest_versions_reads_every_manifest(self):
+        versions = sm.manifest_versions(ROOT)
+        expected = {".claude-plugin/plugin.json", ".claude-plugin/marketplace.json#/metadata/version",
+                    ".claude-plugin/marketplace.json#/plugins/0/version", ".codex-plugin/plugin.json",
+                    ".antigravity-plugin/plugin.json", ".cursor-plugin/plugin.json", "gemini-extension.json"}
+        self.assertTrue(expected <= set(versions), sorted(versions))
+        self.assertEqual(set(versions.values()), {"1.1.1"})
+
+    def test_manifest_versions_report_a_mismatch_and_a_missing_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(os.path.join(d, ".codex-plugin", "plugin.json"), json.dumps({"version": "1.1.1"}))
+            write(os.path.join(d, "gemini-extension.json"), json.dumps({"version": "1.2.0"}))
+            versions = sm.manifest_versions(d)
+            self.assertEqual(versions[".codex-plugin/plugin.json"], "1.1.1")
+            self.assertEqual(versions["gemini-extension.json"], "1.2.0")
+            self.assertIsNone(versions[".cursor-plugin/plugin.json"])
+
+
 if __name__ == "__main__":
     unittest.main()

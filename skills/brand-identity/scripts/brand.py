@@ -17,7 +17,6 @@ Examples:
   python3 brand.py critique --site https://example.com
 """
 import argparse
-import importlib
 import importlib.util
 import json
 import os
@@ -60,7 +59,19 @@ def _module(name, what):
     """Import a sibling module that implements a command; explain clearly when it is missing."""
     if importlib.util.find_spec(name) is None:
         _fail(f"{what} needs scripts/{name}.py, which is not installed in this copy of the skill")
-    return importlib.import_module(name)
+    if name == "site_preview":
+        import site_preview as mod
+    elif name == "font_audit":
+        import font_audit as mod
+    elif name == "logo_audit":
+        import logo_audit as mod
+    elif name == "pipeline":
+        import pipeline as mod
+    elif name == "kit_build":
+        import kit_build as mod
+    else:
+        raise ValueError(f"no delegated command lives in {name!r}")
+    return mod
 
 
 _FOLD = str.maketrans({"ı": "i", "İ": "i", "ş": "s", "Ş": "s", "ğ": "g", "Ğ": "g", "ç": "c", "Ç": "c", "ö": "o",
@@ -293,6 +304,9 @@ def build_parser():
     p.add_argument("targets", nargs="+", help="extract URL WORK | competitors WORK URL... | apply URL WORK")
     p.add_argument("--sets")
     p.add_argument("--full", action="store_true")
+    p.add_argument("--ignore-cert-errors", action="store_true", dest="ignore_cert_errors",
+                   help="accept an untrusted TLS certificate in the browser (your own local site with a "
+                        "self-signed certificate only; logo downloads are still verified)")
     p.set_defaults(func=_delegate("site_preview", "cli_site", "brand.py site"))
 
     p = sub.add_parser("fonts", help="search the font catalogue or audit a family")

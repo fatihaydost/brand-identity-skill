@@ -2,7 +2,7 @@
 """site_palette.py - read a live site's colour roles and preview brand-identity palettes on it.
 
 usage:
-  python3 site_palette.py extract <url> --out DIR [--no-dark | --dark-only]
+  python3 site_palette.py extract <url> --out DIR [--no-dark | --dark-only] [--ignore-cert-errors]
       (reads the site's own dark scheme too when it has one; corrected roles in an existing extract.json are kept)
   python3 site_palette.py apply <url> --palette a.json [--palette b.json ...] [--roles extract.json]
                                       --out DIR [--mode light|dark] [--recolor-logo]
@@ -15,6 +15,8 @@ usage:
       stdout is a compact table (one line per site + hue-family spread): read THAT, not competitors.json
   python3 site_palette.py check
   --json  print the full JSON summary on stdout instead of the compact text summary
+  --ignore-cert-errors  (extract, apply, competitors) let the headless browser accept an untrusted TLS certificate:
+      only for the user's own local site with a self-signed certificate; logo downloads are still verified
 
 Examples:
   python3 site_palette.py extract https://vitepress.dev --out preview/
@@ -27,7 +29,9 @@ stdout is a short summary meant to be read; the full data (all colours, tokens, 
 extract.json roles are a PROPOSAL with per-role confidence: confirm them with the user, edit
 extract.json if needed, then run apply (it reads the roles from --roles or DIR/extract.json).
 
-Exit codes: 0 ok, 1 failure, 4 no browser, 5 site blocks automated browsers (DIR/blocked.json).
+Exit codes: 0 ok, 1 failure, 2 a flag given a value it does not take (--ignore-cert-errors=X), 4 no browser,
+  5 site blocks automated browsers (DIR/blocked.json),
+  6 the site's TLS certificate is not trusted (--ignore-cert-errors for your own local site).
 
 Output layout (DIR): extract.json, logo.png, current/{desktop,mobile,full}.png,
   <palette-slug>/{desktop,mobile,full}.png + apply.json; identity sets: <id-name>/{desktop,mobile,full,header}.png
@@ -87,6 +91,13 @@ class Die(Exception):
     def __init__(self, msg, code=1):
         super().__init__(msg)
         self.code = code
+
+
+class CertError(Die):
+    """The browser refused the site's TLS certificate (exit 6)."""
+
+    def __init__(self, msg):
+        super().__init__(msg, 6)
 
 
 class Blocked(Exception):
@@ -257,15 +268,16 @@ class Engine:
 class Session:
     """What one worker needs: a browser client and its engine."""
 
-    def __init__(self, browser, client=None):
+    def __init__(self, browser, client=None, ignore_cert_errors=False):
         self.browser = browser
         self.client = client or browser.main
+        self.ignore_cert_errors = bool(ignore_cert_errors)
         self.eng = Engine(self.client)
         self.src = self.eng.src
 
     def new_page(self, kind, scheme="light"):
         return self.client.new_page(**VIEWPORTS[kind], reduced_motion="reduce", color_scheme=scheme, bypass_csp=True,
-                                    locale="en-US", ignore_https_errors=True)
+                                    locale="en-US", ignore_https_errors=self.ignore_cert_errors)
 
 
 # ----------------------------------------------------------------------------- capture hygiene
@@ -298,6 +310,14 @@ def settle(S, page):
     page.wait_for_timeout(300)
 
 
+# Chromium's certificate failures: ERR_CERT_*, a pinned key or changed server certificate, a bad client certificate.
+CERT_ERROR_RE = re.compile(r"ERR_CERT|ERR_SSL_(PINNED_KEY|SERVER_CERT)|ERR_BAD_SSL_CLIENT_AUTH_CERT")
+# Connection-level failures where https is plausibly not served at all (parked / for-sale domains): the only ones a
+# competitor is retried over plain http after. A TLS failure (ERR_SSL_*, ERR_CERT_*) never is, with or without
+# --ignore-cert-errors: that flag relaxes certificate checks, it does not allow a downgrade.
+HTTP_RETRY_RE = re.compile(r"ERR_(CONNECTION_REFUSED|CONNECTION_CLOSED|CONNECTION_RESET|EMPTY_RESPONSE|TIMED_OUT)\b")
+
+
 def open_page(S, page, url, check_block=True):
     try:
         resp = page.goto(url, NAV_TIMEOUT)
@@ -305,6 +325,9 @@ def open_page(S, page, url, check_block=True):
         if e.detail:  # where a timed-out load stopped (stderr only; the error line stays as it was)
             log(f"note: {url}: {e.detail}")
         first = str(e).splitlines()[0].rstrip(".")
+        if CERT_ERROR_RE.search(str(e)):
+            raise CertError(f"could not load {url}: {first}. The site's TLS certificate is not trusted; for your own "
+                            f"local site with a self-signed certificate, run again with --ignore-cert-errors.") from None
         raise RuntimeError(f"could not load {url}: {first}. If the site blocks headless browsers, "
                            f"ask the user for screenshots. {NO_SITE_FALLBACK}") from None
     settle(S, page)
@@ -380,22 +403,24 @@ def _lenient_b64(text):
     return base64.b64decode(t) if t else b""
 
 
-def _download(url, user_agent):
-    """context.request.get(url, {timeout: 20 s, maxRedirects: 5}) with ignoreHTTPSErrors: (status, final url,
-    headers, body)."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+class DowngradeError(Exception):
+    """A logo download over https was redirected to plain http: refused, like an unverified certificate."""
 
+
+def _download(url, user_agent):
+    """context.request.get(url, {timeout: 20 s, maxRedirects: 5}), TLS verified: (status, final url, headers,
+    body)."""
     class Redirects(urllib.request.HTTPRedirectHandler):
         max_redirections = 5
 
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             if not re.match(r"^https?://", newurl, re.I):
                 return None
+            if re.match(r"^https:", req.full_url, re.I) and not re.match(r"^https:", newurl, re.I):
+                raise DowngradeError(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), Redirects())
+    opener = urllib.request.build_opener(Redirects())
     req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*",
                                                "Accept-Encoding": "gzip, deflate"})
     try:
@@ -492,8 +517,19 @@ def save_logo_source(S, page, raw, out):
             with open(os.path.join(out, name), "wb") as fh:
                 fh.write(buf)
         lg["source"] = name
+    except DowngradeError:
+        lg["sourceSkipped"] = "skipped: redirected from https to http"
+        log("logo source skipped: redirected from https to http")
     except Exception as e:  # noqa: BLE001
-        log(f"logo source not saved: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        err = e.reason if isinstance(e, urllib.error.URLError) else None
+        if not isinstance(err, ssl.SSLError):
+            log(f"logo source not saved: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+            return
+        what = ("TLS certificate not verified" if isinstance(err, ssl.SSLCertVerificationError) else
+                "TLS handshake failed")
+        reason = ((getattr(err, "verify_message", None) or str(err)).splitlines() or [type(err).__name__])[0][:120]
+        lg["sourceSkipped"] = f"skipped: {what} ({reason})"
+        log(f"logo source skipped: {what} ({reason})")
 
 
 def _write_text(path, text):
@@ -1115,10 +1151,13 @@ def _one_competitor(S, url, out):
             try:
                 resp = open_page(S, page, url)
             except Exception as e:  # noqa: BLE001
-                # parked / for-sale domains often have no TLS: one plain-http retry on a connection error
-                if getattr(e, "blocked", False) or not re.match(r"^https:", url, re.I) or \
-                        not re.search(r"ERR_(CONNECTION|SSL|CERT|TIMED_OUT|NAME)|net::", str(e), re.I):
+                # parked / for-sale domains often have no TLS: one plain-http retry on a connection-level error;
+                # never after a TLS failure (HTTP_RETRY_RE)
+                m = None if isinstance(e, CertError) or getattr(e, "blocked", False) or \
+                    not re.match(r"^https:", url, re.I) else HTTP_RETRY_RE.search(str(e))
+                if not m:
                     raise
+                log(f"{url}: https failed ({m.group(0)}), retrying once over plain http")
                 resp = open_page(S, page, re.sub(r"^https:", "http:", url, flags=re.I))
             hb = S.eng.call("httpBlockReason", resp["status"], resp["headers"]) if resp else None
             if truthy(hb):
@@ -1201,8 +1240,9 @@ def cmd_competitors(S, urls, out, concurrency=3):
                         sess.client.idle(lambda: running[0] == 0)
 
         try:
-            sessions += ([Session(b) for b in extra] if extra else
-                         [Session(S.browser, S.browser.client()) for _ in range(workers - 1)])
+            sessions += ([Session(b, ignore_cert_errors=S.ignore_cert_errors) for b in extra] if extra else
+                         [Session(S.browser, S.browser.client(), ignore_cert_errors=S.ignore_cert_errors)
+                          for _ in range(workers - 1)])
             threads = [threading.Thread(target=work, args=(s,), daemon=True) for s in sessions]
             for t in threads:
                 t.start()
@@ -1374,6 +1414,7 @@ def competitors_summary(S, d, out, skipped):
 # ----------------------------------------------------------------------------- CLI
 
 REPEAT = {"palette", "palettes"}
+BOOL_FLAGS = {"ignore-cert-errors"}   # never take the next argument as their value
 
 
 def parse_args(argv):
@@ -1387,8 +1428,12 @@ def parse_args(argv):
             o["_"].append(a)
         else:
             k, eq, v = a[2:].partition("=")
+            if eq and k in BOOL_FLAGS:
+                raise Die(f"--{k} takes no value (got --{k}={v})", 2)
             if not eq:
-                if i + 1 < len(argv) and argv[i + 1] and not argv[i + 1].startswith("--"):
+                if k in BOOL_FLAGS:
+                    v = True
+                elif i + 1 < len(argv) and argv[i + 1] and not argv[i + 1].startswith("--"):
                     i += 1
                     v = argv[i]
                 else:
@@ -1419,7 +1464,11 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    a = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        a = parse_args(sys.argv[1:] if argv is None else argv)
+    except Die as e:
+        log(f"error: {e}")
+        return e.code
     cmd, rest = (a["_"][0] if a["_"] else None), a["_"][1:]
     if not cmd or a.get("help") or cmd == "help":
         print(__doc__.strip())
@@ -1452,11 +1501,15 @@ def main(argv=None):
         for p in a["identity"]:
             if not os.path.exists(p):
                 raise Die(f"identity not found: {p}")
+        ignore = truthy(a.get("ignore-cert-errors"))
+        if ignore:
+            log("warning: --ignore-cert-errors: the headless browser accepts any TLS certificate in this run; "
+                "logo downloads are still verified")
         browser, errors = cdplib.launch()
         if not browser:
             raise Die("no usable Chromium-based browser.\nTried:\n  " + ("\n  ".join(errors) or "(none found)") +
                       "\nInstall Chrome or Chromium, or set BRAND_IDENTITY_BROWSER=/path/to/chrome.\n" + NO_SITE_FALLBACK, 4)
-        S = Session(browser)
+        S = Session(browser, ignore_cert_errors=ignore)
         if a.get("verbose"):
             log(f"browser: {browser.executable} ({browser.version}), DevTools protocol driver")
         urls = []

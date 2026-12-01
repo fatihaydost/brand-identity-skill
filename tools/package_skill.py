@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Zip the skill folder for upload (for example claude.ai -> Settings -> Capabilities -> Skills).
+"""Zip the skill folder for a manual install (unzip it into an agent's skills folder).
 
   python3 tools/package_skill.py                 # dist/brand-identity.zip
   python3 tools/package_skill.py --out build/    # build/brand-identity.zip
 
 Refuses to package when SKILL.md is missing, its frontmatter uses a field outside the Agent Skills spec (name,
 description, license, compatibility, metadata, allowed-tools), SKILL.md is over 8 KB or its description over
-600 characters, or a reference card is over its docs/architecture.md section 8 cap. The zip leaves out evals/, __pycache__, *.pyc
-and node_modules, and carries LICENSE plus the repository's THIRD_PARTY_NOTICES.md (bundled fonts and data keep
-their licences with them). Standard library only.
+600 characters, a reference card is over its docs/architecture.md section 8 cap, or a shipped file carries a
+TLS-off, pipe-to-shell or import-by-name pattern (tools/skillmeta.py HAZARDS). The zip leaves out evals/,
+*-workspace/, __pycache__, .git, *.pyc and node_modules, and carries LICENSE plus the repository's
+THIRD_PARTY_NOTICES.md (bundled fonts and data keep their licences with them). Standard library only.
 """
 import argparse
 import os
@@ -24,7 +25,6 @@ NAME = skillmeta.SKILL_NAME
 SKILL_DIR = os.path.join(ROOT, "skills", NAME)
 DEFAULT_OUT = os.path.join(ROOT, "dist")
 NOTICES = os.path.join(ROOT, "THIRD_PARTY_NOTICES.md")
-EXCLUDED_DIRS = {"__pycache__", "evals", "node_modules", ".git"}
 
 
 def preflight():
@@ -37,6 +37,7 @@ def preflight():
     reasons = skillmeta.check_frontmatter(text, NAME)
     reasons += skillmeta.check_budgets(SKILL_DIR, text)
     reasons += skillmeta.check_reference_caps(os.path.join(SKILL_DIR, "references"))
+    reasons += skillmeta.script_hazards(SKILL_DIR)
     for needed in (os.path.join(SKILL_DIR, "LICENSE"), NOTICES):
         if not os.path.isfile(needed):
             reasons.append(f"{os.path.relpath(needed, ROOT)} not found (the zip must carry its licences)")
@@ -46,7 +47,7 @@ def preflight():
 def members():
     """Yield (absolute path, archive name) for every file that goes into the zip, in a stable order."""
     for here, subdirs, files in os.walk(SKILL_DIR):
-        subdirs[:] = sorted(d for d in subdirs if d not in EXCLUDED_DIRS and not d.endswith("-workspace"))
+        subdirs[:] = sorted(d for d in subdirs if not skillmeta.is_excluded_dir(d))
         for fn in sorted(files):
             if fn == ".DS_Store" or fn.endswith(".pyc"):
                 continue

@@ -4,6 +4,7 @@
 The parser is deliberately small: it understands the flat `key: value` frontmatter that Agent Skills use and
 reports anything fancier (folded scalars, continuation lines) as a problem instead of guessing.
 """
+import json
 import os
 import re
 
@@ -136,3 +137,73 @@ def check_reference_caps(ref_dir):
         elif size > cap * 1024:
             problems.append(f"{fn} is {size} bytes (cap {cap * 1024})")
     return problems
+
+
+# Patterns no shipped file may carry: TLS verification switched off, a download piped into a shell, or an import by
+# computed name (every sibling module is imported by a plain `import`, so a reviewer sees what can run).
+HAZARDS = (
+    ("TLS verification off (CERT_NONE)", re.compile(r"CERT_NONE")),
+    ("TLS hostname check off", re.compile(r"check_hostname\s*=\s*False")),
+    ("unverified TLS context", re.compile(r"_create_unverified_context")),
+    ("browser TLS errors ignored (ignore_https_errors=True)",
+     re.compile(r"ignore_https_errors\s*(:\s*bool\s*)?=\s*True\b")),
+    ("pipe to a shell", re.compile(r"\|\s*(sudo\s+)?(sh|bash|zsh|iex|pwsh|python3?)\b")),
+    ("import by computed name (importlib.import_module)", re.compile(r"importlib\.import_module\(")),
+    ("import by computed name (__import__)", re.compile(r"__import__\(")),
+)
+HAZARD_SUFFIXES = (".py", ".js", ".sh", ".ps1", ".md", ".html")
+# Folders the packager leaves out of the zip; the hazard scan skips the same ones, so it covers what ships.
+PACKAGE_EXCLUDED_DIRS = {"__pycache__", "evals", "node_modules", ".git"}
+
+
+def is_excluded_dir(name):
+    """True for a folder that does not ship: the packager and the hazard scan share this rule."""
+    return name in PACKAGE_EXCLUDED_DIRS or name.endswith("-workspace")
+
+
+def script_hazards(skill_dir):
+    """Scan the skill's scripts and text for HAZARDS. Returns "<relpath>:<line>: <label>" strings (empty = ok)."""
+    hits = []
+    for here, subdirs, files in os.walk(skill_dir):
+        subdirs[:] = sorted(d for d in subdirs if not is_excluded_dir(d))
+        for fn in sorted(files):
+            if not fn.endswith(HAZARD_SUFFIXES):
+                continue
+            path = os.path.join(here, fn)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    lines = fh.read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            rel = os.path.relpath(path, skill_dir).replace(os.sep, "/")
+            for n, line in enumerate(lines, 1):
+                hits += [f"{rel}:{n}: {label}" for label, rx in HAZARDS if rx.search(line)]
+    return hits
+
+
+# Manifests that carry the plugin version, relative to the repository root. .agents/plugins/marketplace.json and
+# skills/brand-identity/agents/openai.yaml have no version field in their formats.
+MANIFESTS = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
+             ".antigravity-plugin/plugin.json", ".cursor-plugin/plugin.json", "gemini-extension.json")
+
+
+def manifest_versions(root):
+    """Map every version field of MANIFESTS to its value: "<path>" for a top-level `version`, "<path>#<json-pointer>"
+    inside a marketplace. A missing or unreadable file, or a missing field, maps to None."""
+    found = {}
+    for rel in MANIFESTS:
+        try:
+            with open(os.path.join(root, *rel.split("/")), encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            found[rel] = None
+        elif rel.endswith("marketplace.json"):
+            metadata = data.get("metadata")
+            found[rel + "#/metadata/version"] = metadata.get("version") if isinstance(metadata, dict) else None
+            for i, entry in enumerate(data.get("plugins") or []):
+                found[f"{rel}#/plugins/{i}/version"] = entry.get("version") if isinstance(entry, dict) else None
+        else:
+            found[rel] = data.get("version")
+    return found

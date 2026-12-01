@@ -19,7 +19,6 @@ Usage:
 """
 import argparse
 import html as _html
-import importlib
 import importlib.util
 import json
 import os
@@ -914,7 +913,7 @@ def _logo_files(k, kit):
     if importlib.util.find_spec("logolib") is None:
         return "skipped: logolib not installed"
     try:
-        lib = importlib.import_module("logolib")
+        import logolib as lib
         res = lib.variants(k.ident, k.pal, os.path.join(kit, "logo"), set_dir=k.info["dir"])
         return f"{len(res) if hasattr(res, '__len__') else 'ok'} variant(s)"
     except Exception as exc:  # noqa: BLE001 - logo files are optional for the kit pages
