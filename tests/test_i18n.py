@@ -460,7 +460,8 @@ class TestMisuse(unittest.TestCase):
         d["logo"]["misuse"] = ok
         identitylib.validate_identity(d)
         bad = [ok[:3], ok + ok[:3], ok[:3] + [{"do": "melt"}], ok[:3] + [{"do": "stretch"}],
-               ok[:3] + [{"svg": "/etc/x.svg", "label": "x"}], ok[:3] + [{"svg": "../x.svg", "label": "x"}],
+               ok[:3] + [{"svg": "/etc/x.svg", "label": "x"}], ok[:3] + [{"svg": "\\etc\\x.svg", "label": "x"}],
+               ok[:3] + [{"svg": "../x.svg", "label": "x"}],
                ok[:3] + [{"svg": "logo/m.png", "label": "x"}], ok[:3] + [{"svg": "logo/m.svg"}],
                ok[:3] + [{"svg": "logo/m.svg", "label": "x", "do": "rotate"}], "stretch"]
         for b in bad:

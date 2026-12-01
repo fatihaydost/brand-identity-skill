@@ -68,6 +68,11 @@ def _is_str(v):
     return isinstance(v, str) and v.strip() != ""
 
 
+def _is_rooted(p):
+    """True for a path that is absolute or rooted on any OS (Python 3.13 ntpath.isabs no longer counts "/x")."""
+    return os.path.isabs(p) or p.startswith(("/", "\\")) or ":" in p
+
+
 def _check_face(face, where):
     _need(isinstance(face, dict), where, "must be an object")
     _need(_is_str(face.get("family")), f"{where}.family", "required non-empty string")
@@ -102,7 +107,7 @@ def _check_misuse(lg):
                   "rearrange needs a symbol+wordmark logo")
             continue
         svg = it.get("svg")
-        _need(_is_str(svg) and svg.lower().endswith(".svg") and not os.path.isabs(svg) and ":" not in svg
+        _need(_is_str(svg) and svg.lower().endswith(".svg") and not _is_rooted(svg)
               and ".." not in re.split(r"[\\/]", svg), f"{where}.svg",
               "relative path to an SVG in the set folder, e.g. logo/misuse-1.svg")
         _need(_is_str(it.get("label")) and len(it["label"]) <= 90, f"{where}.label",
