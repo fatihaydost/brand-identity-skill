@@ -1,0 +1,105 @@
+name: Nightly
+
+# Weekly watch: the newest dependencies in the >= ranges users get, the newest Python and the runner's Chrome.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    name: nightly (${{ matrix.os }}, ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.14"]
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # checkout v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # setup-python v7.0.0
+        id: py
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # setup-uv v10.4.1
+      - name: Install the newest dependencies (no lock)
+        run: python -m pip install -r requirements-dev.txt
+      - name: Unit tests with the network tests
+        env:
+          BI_NETWORK_TESTS: "1"
+          UV_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: python -m unittest discover -s tests
+      - name: Smoke test
+        env:
+          UV_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: python tools/smoke_test.py
+      - name: Browser version
+        run: python -c "import sys; sys.path[:0] = ['tools']; import e2e_user_flow as e; b = e.render_png.find_browser(); print(b); print(e.browser_version(b))"
+      - name: End-to-end user flow (requirements.txt ranges)
+        env:
+          UV_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: |
+          args=(--runner uv --requirements requirements.txt --work e2e-work --json e2e.json)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            args+=(--known-issue "site-extract=#8 Chrome sandbox crash on Windows")
+          fi
+          python tools/e2e_user_flow.py "${args[@]}"
+      - name: End-to-end summary
+        if: always()
+        run: |
+          if [ -f e2e.json ]; then
+            { echo '### End-to-end user flow'; echo '```json'; cat e2e.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Keep the end-to-end files
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # upload-artifact v7.0.2
+        with:
+          name: nightly-e2e-${{ matrix.os }}-${{ matrix.python }}
+          path: |
+            e2e-work
+            e2e.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    name: report
+    needs: nightly
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.nightly.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open, update or close the ci-nightly issue
+        run: |
+          labels=$(gh label list --search ci-nightly --json name --jq '.[].name')
+          if ! grep -qx ci-nightly <<< "$labels"; then
+            gh label create ci-nightly --color B60205 --description "The weekly CI watch failed"
+          fi
+          issue=$(gh issue list --label ci-nightly --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = "failure" ]; then
+            if [ -z "$issue" ]; then
+              gh issue create --label ci-nightly --title "Weekly CI watch failed" \
+                --body "The weekly run failed: $RUN_URL"
+            else
+              gh issue comment "$issue" --body "Failed again: $RUN_URL"
+            fi
+          elif [ "$RESULT" = "success" ] && [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "fixed in $RUN_URL"
+          fi

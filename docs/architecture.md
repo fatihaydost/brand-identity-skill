@@ -59,7 +59,7 @@ Board + table (+ site preview). **Stop and wait for the user's pick.** Then the 
 
 ```
 .claude-plugin/{plugin.json, marketplace.json}  .codex-plugin/plugin.json  .agents/plugins/marketplace.json  .antigravity-plugin/plugin.json  .cursor-plugin/plugin.json  gemini-extension.json   # name "brand-identity", one version (smoke test)
-.claude/ (.gitkeep, eval guard)   .github/workflows/test.yml
+.claude/ (.gitkeep, eval guard)   .github/workflows/{ci.yml, nightly.yml}
 README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt
 docs/{architecture.md, testing.md}
 tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalog.py, export_languages.py, measure_run.py,
@@ -73,8 +73,8 @@ skills/brand-identity/
   evals/ (skill-creator case folders and trigger-evals.json; left out of the zip)
 dist/ (packager output, ignored)
 ```
-Network tests are opt-in (`BI_NETWORK_TESTS=1`); CI installs `requirements-dev.txt` (requirements.txt + gflanguages)
-on Python 3.10 and 3.12.
+Network tests are opt-in (`BI_NETWORK_TESTS=1`); CI installs `requirements-ci.lock` (the locked `requirements-dev.txt`:
+requirements.txt + gflanguages) and the weekly nightly the newest `requirements-dev.txt` (`docs/testing.md`, CI).
 
 ## 3. Contracts
 
@@ -530,6 +530,6 @@ Measured with `tools/measure_run.py` (turn = unique assistant `message.id`; toke
 
 ## 10. Quality gates
 
-Unit tests (Linux, macOS, Windows; Python 3.10 and 3.12; they include the live-site tool on fixture pages), the smoke test,
-`claude plugin validate --strict` and `agy plugin validate --strict` (smoke test, when the CLIs are installed; not in
-CI), byte caps for SKILL.md and references, and the end-to-end checks described in `docs/testing.md`.
+Unit tests (Linux, macOS, Windows; Python 3.10 and 3.13, nightly 3.14; they include the live-site tool on fixture
+pages), the smoke test, `claude plugin validate --strict` and `agy plugin validate --strict` (smoke test, when the CLIs
+are installed; CI installs `claude`, not `agy`), byte caps for SKILL.md and references, and the end-to-end checks described in `docs/testing.md`.

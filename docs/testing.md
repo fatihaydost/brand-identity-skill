@@ -2,14 +2,14 @@
 
 ## Code
 
-- **622 unit tests** (`python -m unittest discover -s tests`), run in CI on Linux, macOS and Windows with Python 3.10
-  and 3.12. They include the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on
-  the fixture pages in `tests/site/fixtures/`, the bundled language data against gflanguages
-  (`tests/test_languages_data.py`, needs `requirements-dev.txt`) and the uv re-run of the entry scripts
-  (`tests/test_pydeps.py`).
+- **640 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
+  the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on the fixture pages in
+  `tests/site/fixtures/`, the bundled language data against gflanguages (`tests/test_languages_data.py`, needs
+  `requirements-dev.txt`) and the uv re-run of the entry scripts (`tests/test_pydeps.py`).
 - **CI lock** (`requirements-ci.lock`): CI installs the exact, hashed versions in this file so a run can be
-  repeated; users get the `>=` ranges of `requirements.txt`, which the nightly run exercises. `tests/test_ci_lock.py`
-  checks that every requirement is pinned, every pin meets its floor and every pin has a hash. Refresh it with
+  repeated; users get the `>=` ranges of `requirements.txt`, which the weekly nightly workflow exercises.
+  `tests/test_ci_lock.py` checks that every requirement is pinned, every pin meets its floor and every pin has a
+  hash. Refresh it with
   `uv pip compile --universal --generate-hashes --python-version 3.10 requirements-dev.txt -o requirements-ci.lock`.
 - **Node-to-Python equivalence** (when the live-site tool moved from Node + playwright-core to Python + CDP): both
   tools ran the same 25 cases on fixture and mock pages (extract, palette and identity apply, dark mode, bot walls,
@@ -25,6 +25,32 @@
 - **Rendered-output probes**: every card, board and kit page is checked in the browser after it is drawn: fonts
   actually loaded (not a fallback), no clipped text, text contrast, logo size, logo contrast against its own ground,
   fonts embedded in the PDF.
+
+## CI
+
+Three layers, in `.github/workflows/`:
+
+| Layer | When | Runners | Python | Dependencies | What runs |
+|---|---|---|---|---|---|
+| `fast-gate` (`ci.yml`) | every PR, push to `main`, by hand | Ubuntu | 3.13 | locked | unit tests with the browser hidden (`BRAND_IDENTITY_BROWSER=none`, the browser tests skip), the smoke test with `claude plugin validate --strict`, the eval case check (`tools/check_eval_cases.py --scaffold`) |
+| `platform (<os>, <python>)` (`ci.yml`, after the fast gate) | same | Ubuntu, macOS, Windows | 3.10, 3.13 | locked | all unit tests with the runner's Chrome, the smoke test, the end-to-end user flow (`tools/e2e_user_flow.py`: init, draft, logos, build, kit, site extract through `uv run`, as SKILL.md calls the scripts); the Chrome version is logged and the flow's JSON goes into the job summary |
+| `nightly` (`nightly.yml`) | Mondays 06:00 UTC, by hand | Ubuntu, macOS, Windows | 3.10, 3.14 | newest in the `>=` ranges | all unit tests with the network tests (`BI_NETWORK_TESTS=1`), the smoke test, the end-to-end flow on `requirements.txt` |
+
+On Windows the flow's `site extract` step is known issue #8 (Chrome sandbox crash): if it fails it is reported as
+KNOWN and does not fail the job. A failed platform or nightly job keeps the flow's work folder and JSON as an
+artifact for 7 days. When the nightly fails, its `report` job opens one issue labelled `ci-nightly`, or comments on
+the open one; the next green nightly closes it. An upstream release that breaks the skill turns the nightly red, not
+the PRs.
+
+What CI does not check:
+
+- **Agent behaviour** (how an agent follows SKILL.md): the skill-creator evals in `skills/brand-identity/evals/`,
+  run in Claude Code. CI only checks that the cases are well formed.
+- **Users' machines** (other browsers, distributions, proxies): reported through issues or volunteer runs.
+- **The site tool golden**: it runs only on the machine that captured it, see below.
+
+**Refreshing the lock:** run the `uv pip compile` command above, run the tests, and commit the new
+`requirements-ci.lock` on its own. Do it on purpose, for example when the nightly shows a newer release working.
 
 ## Build speed
 
