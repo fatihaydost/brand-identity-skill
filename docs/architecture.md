@@ -150,10 +150,25 @@ Component state's authority after `init` is each `identity.json` (copied from th
 }
 ```
 
-- `inputs_sha256` = sha256 over the canonical JSON (sorted keys, no spaces) of the `requires` subtrees of identity.json
-  plus the bytes of every file they reference (symbol SVG, palette.json, font files). A rebuild skips outputs whose hash
-  is unchanged and marks changed ones stale (no deletes). Palette change → logo re-coloured, not re-drawn; type change
-  → wordmark and lockups rebuilt, symbol kept.
+- Freshness is by content, never by file time (`freshness.py`). `inputs_sha256` = sha256 of the card's HTML with the
+  date pinned (`freshness.DATE_SENTINEL`; logos inline, labels, set count) + the bytes of the local files it points at
+  (font faces, a raster logo) + the tool fingerprint (path and bytes of every file under `scripts/`, `templates/`,
+  `assets/i18n/` and `assets/ai-defaults.json`, so an upgrade redraws what it could change) + size and probe. The
+  date never enters a hash: a new day alone redraws nothing. The hashes are kept with their outputs and readable as
+  JSON: the card in `.cache/cards/<SET>.json`, the board and review in `.cache/board.json`, the set build in
+  `.cache/build/<SET>.json` (sets.json entry, brief, identity.json without `audit`/`derived`, the bytes of
+  palette.json, `type/fonts.json` and its font files, each role's own `type.<role>.file`, the non-PNG files under
+  `logo/`, component sources, `site/logo.svg`, `site/competitors.json`, tool fingerprint), the kit in
+  `kit/<SET>/.manifest.json` (§7.3). An output whose hash is unchanged is skipped; an input that cannot be read
+  counts as stale. Palette change → logo re-coloured, not re-drawn; type change → wordmark and lockups rebuilt,
+  symbol kept.
+- A build with nothing changed writes nothing (no file in the work folder changes). This holds for builds without
+  `brief.site`: a site build re-runs `site apply`, which rewrites `site/apply.json` and the shot PNGs, so the board
+  is redrawn once.
+- A user-supplied font file edited in place makes its set stale (the set hash reads each role's own file). Clearing
+  the font cache (`${XDG_CACHE_HOME:-~/.cache}/brand-identity/`) makes the next build a full build.
+- To force: build with `build --force`, or delete `<work>/.cache`; kit with deleting `kit/<SET>/.manifest.json`
+  (`kit` has no `--force`, and `.cache` holds no kit hash).
 - `wordmark.location` null = the display face's location with `wght` from `type.display.weights[0]`.
 
 ### 3.3 `palette.json`
@@ -257,7 +272,7 @@ Handlers: `font_audit.cli_fonts`, `logo_audit.cli_logos`, `site_preview.cli_site
 | `kit SET_DIR [--full]` | §7.3 | pages + PDF path + gates |
 | `critique [--site URL] [--logo f.svg] [--fonts …] [--palette p.json] [--langs …]` | audits on existing assets | findings summary |
 
-### 4.2 `build` pipeline (`pipeline.py`, per set; a gate failure stops that set, others continue)
+### 4.2 `build` pipeline (`pipeline.py`, per set; a failure is isolated: one component's crash is that set's `<comp>.error` gate, a set whose build raises gets `build.error`, a card that cannot be drawn gets `card.render-error`; the other sets and components continue)
 
 1. sync sets.json; validate identity.json + palette.json; check `keep` sources' sha256.
 2. fonts: `resolve_font` for every role at its pinned location → font audit.
@@ -268,7 +283,14 @@ Handlers: `font_audit.cli_fonts`, `logo_audit.cli_logos`, `site_preview.cli_site
 6. render the card through `render_png.render` with the probe (§4.7) → card gates (fonts loaded, overflow, text
    contrast, logo px).
 7. write `identity.audit` and `derived[]`.
-After all sets: cohesion warnings (axis distance between sets, default-free set exists), board, `review.png`, table.
+A set whose inputs hash matches `.cache/build/<SET>.json` is not built again; its card is drawn only when its own
+hash changed (once per build).
+After all sets: cohesion warnings (axis distance between sets, default-free set exists), then the board, `review.png`
+and table once, skipped when `.cache/board.json` records the same hash.
+`build --force` builds every set and draws every card, the board and the review (deleting `<work>/.cache` does the
+same). `build --json`: per set `findings`, `defaults`, `built`; `rendered` (PNG paths drawn in this run, relative to
+the work folder), `skipped` (outputs left as they were); `board` (error or `board.set-unreadable` findings); exit 1
+on any gate.
 A set that failed a gate still gets a card, marked FAILED with its first gate message.
 stdout: one row per set (name · mechanism · gates ✔/✘ · warnings · flags), then failures, then paths.
 
@@ -428,7 +450,8 @@ card) → checks row (gates ✔/✘, flags) → footer. `none` blocks collapse; 
 "kept"; FAILED sets show the gate message.
 
 ### 7.2 Board, review image and table
-`board.png`: cards side by side, RECOMMENDED framed; with a site, each card's applied first screen + header close-up.
+`board.png`: cards side by side, RECOMMENDED framed; with a site, each card's applied first screen + header close-up,
+read from `site/apply.json` (the last `site apply`, live or mock).
 `review.png` for the model: ≤ 2000 px long edge, 2×2 grid, logo rows legible. Table (`table.md` + on the board):
 set · mechanism · then one column per component in `new`/`refresh` · where it differs · risks/flags. Components in
 `keep`/`none` get no column; a single-component request gives set · mechanism · that component · where it differs ·
@@ -443,7 +466,14 @@ rows) · 7 Typography (roles, weight columns: at most four, at least one per rol
 "Aa", scale, features, licence line, embed code with the mono variable) · 8 Applications (business card, social
 avatar, site header).
 Outputs (per set, `kit/<SET>/`): `pages/*.png`, `<brand>-guidelines.pdf`, `logo/` (variants SVG+PNG), `tokens/`
-(`export_tokens.py`, plus font CSS variables), `fonts.md` (sources, licences, links; no font files).
+(`export_tokens.py`, plus font CSS variables), `fonts.md` (sources, licences, links; no font files), `.manifest.json`
+(`brand-identity/kit-manifest@1`: the files the kit wrote, the hash of its inputs, the result).
+A rebuild with the same inputs hash and every listed file present is skipped. Otherwise it first deletes what the
+previous kit wrote: with a manifest, only the files it lists, contained by real path inside the kit folder (a
+symlinked tree pointing outside is never deleted through), then the folders that became empty; without one (a v1.1
+kit), the `pages/`, `tokens/`, `logo/` trees and the root `*-guidelines.pdf` and `fonts.md`. Other files are kept.
+A failed `export_tokens` or `logolib.variants` step is retried on the next `kit` run. To force a kit rebuild, delete
+its `.manifest.json`.
 `--full` adds grid, iconography, imagery, dark mode and accessibility pages. Pages for `none` components are omitted.
 
 **Misuse page.** `logo.misuse` = 4–6 items, each either `{"do": <generic>}` or `{"svg": <path>, "label": <text>}`.

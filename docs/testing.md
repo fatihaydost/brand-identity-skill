@@ -2,7 +2,7 @@
 
 ## Code
 
-- **474 unit tests** (`python -m unittest discover -s tests`), run in CI on Linux, macOS and Windows with Python 3.10
+- **542 unit tests** (`python -m unittest discover -s tests`), run in CI on Linux, macOS and Windows with Python 3.10
   and 3.12. They include the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on
   the fixture pages in `tests/site/fixtures/`, the bundled language data against gflanguages
   (`tests/test_languages_data.py`, needs `requirements-dev.txt`) and the uv re-run of the entry scripts
@@ -17,6 +17,24 @@
 - **Rendered-output probes**: every card, board and kit page is checked in the browser after it is drawn: fonts
   actually loaded (not a fallback), no clipped text, text contrast, logo size, logo contrast against its own ground,
   fonts embedded in the PDF.
+
+## Build speed
+
+`tools/bench_build.py` builds an offline three-set draft (fixture fonts, no downloads) in a fresh interpreter and
+times the wall clock, start-up included: **cold** (empty work folder and font cache), **noop** (the same build
+again), **sets_b** (set B renamed, then `build --sets B`). Median of three runs; cards = card PNGs drawn, launches =
+browser starts. Linux (CachyOS, kernel 7.3), 12 CPUs, Python 3.13, Google Chrome 158.0.8127.88, 2026-12-01.
+
+| Code | cold | noop | sets_b |
+|---|---|---|---|
+| before (52c91f5, v1.1 freshness) | 21.9 s · 6 cards · 8 launches | 20.6 s · 6 cards · 8 launches | 9.2 s · 2 cards · 4 launches |
+| hash-based freshness (17cd684) | 15.5 s · 3 cards · 5 launches | 0.2 s · 0 cards · 0 launches | 6.8 s · 1 card · 3 launches |
+
+The before row was measured in the same session as the after row. The first baseline (2026-11-29, Chrome
+158.0.8127.36, with other builds running on the machine) gave cold 30.7–35.1 s and noop 27.2–27.5 s with the same
+counts. sets_b leaves every file of sets A and C untouched in both rows.
+
+≤ 10 s target: P6, parallel page rendering in one browser session.
 
 ## Real runs
 
