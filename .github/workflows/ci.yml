@@ -50,7 +50,7 @@ jobs:
     name: platform (${{ matrix.os }}, ${{ matrix.python }})
     needs: fast-gate
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:

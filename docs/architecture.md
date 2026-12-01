@@ -74,7 +74,7 @@ skills/brand-identity/
 dist/ (packager output, ignored)
 ```
 Network tests are opt-in (`BI_NETWORK_TESTS=1`); CI installs `requirements-ci.lock` (the locked `requirements-dev.txt`:
-requirements.txt + gflanguages) and the weekly nightly the newest `requirements-dev.txt` (`docs/testing.md`, CI).
+requirements.txt + gflanguages) and the weekly watch (`nightly.yml`) the newest `requirements-dev.txt` (`docs/testing.md`, CI).
 
 ## 3. Contracts
 
