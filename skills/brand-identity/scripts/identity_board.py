@@ -361,12 +361,13 @@ def _board_record(path):
     return data
 
 
-def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
+def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None, redraw_board=False):
     """Cards (when stale) -> board.html/png, review.png, table.md. Returns paths, per-set card findings and what
     was drawn (`rendered`) or left as it was (`skipped`), as paths relative to the work folder.
     cards: {absolute set dir: {"findings": [...], "inputs_sha256": h}} for cards the caller already settled;
     those are neither hashed nor drawn here. The board and the review are left as they are when
-    <work>/.cache/board.json records the inputs hash they were last drawn from and that hash is unchanged."""
+    <work>/.cache/board.json records the inputs hash they were last drawn from and that hash is unchanged.
+    rerender draws every card, the board and the review; redraw_board only the board and the review."""
     work = os.path.abspath(work_dir)
     dirs = identitylib.set_dirs(work)
     if not dirs:
@@ -433,7 +434,7 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
         h = None
     cache_path = _board_cache(work)
     cached = _board_record(cache_path)
-    if (h and not rerender and cached and cached["inputs_sha256"] == h
+    if (h and not (rerender or redraw_board) and cached and cached["inputs_sha256"] == h
             and all(os.path.isfile(p) for p in (board_png, review_png, table))):
         size = tuple(cached["review_size"]) if cached["review_size"] else None
         return {**out, "board_findings": cached["board_findings"], "review_size": size,

@@ -103,6 +103,8 @@ class Incremental(unittest.TestCase):
         write_draft(cls.work, draft)
         cls.sets_b = run_brand("build", cls.work, "--sets", "B", "--json", env=cls.env)
         cls.snap_sets_b = snapshot(cls.work)
+        cls.sets_b_forced = run_brand("build", cls.work, "--sets", "B", "--force", "--json", env=cls.env)
+        cls.snap_sets_b_forced = snapshot(cls.work)
         cls.forced = run_brand("build", cls.work, "--force", "--json", env=cls.env)
 
     @classmethod
@@ -110,7 +112,7 @@ class Incremental(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_every_build_exits_cleanly(self):
-        for name in ("cold", "noop", "sets_b", "forced"):
+        for name in ("cold", "noop", "sets_b", "sets_b_forced", "forced"):
             r = getattr(self, name)
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
 
@@ -172,6 +174,12 @@ class Incremental(unittest.TestCase):
         others = ("sets/A/", "sets/C/", "kit/")
         self.assertEqual(only(self.snap_noop, others), only(self.snap_sets_b, others))
         self.assertEqual(Counter(json.loads(self.sets_b.stdout)["rendered"]),
+                         {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
+
+    def test_sets_b_force_leaves_other_sets_untouched(self):
+        others = ("sets/A/", "sets/C/", "kit/")
+        self.assertEqual(only(self.snap_sets_b, others), only(self.snap_sets_b_forced, others))
+        self.assertEqual(Counter(json.loads(self.sets_b_forced.stdout)["rendered"]),
                          {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
 
 

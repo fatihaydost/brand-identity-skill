@@ -462,11 +462,11 @@ def _failed_state(rec, exc):
             "axes": ident.get("axes") or {}}
 
 
-def _board(work, cards=None, rerender=False):
+def _board(work, cards=None, rerender=False, redraw_board=False):
     """identity_board.render, or {"error": message} when it raises (the summary says so; the exit is 1)."""
     import identity_board
     try:
-        return identity_board.render(work, cards=cards, rerender=rerender)
+        return identity_board.render(work, cards=cards, rerender=rerender, redraw_board=redraw_board)
     except Exception as exc:  # noqa: BLE001
         return {"error": f"{type(exc).__name__}: {exc}"}
 
@@ -617,7 +617,8 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
             code, buf = 1, io.StringIO(str(e))
         last = (buf.getvalue().strip().splitlines() or [""])[-1][:120]
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
-    board = _board(work, cards, rerender=force)  # once, after the site shots it shows
+    # once, after the site shots it shows; a --sets force redraws the board but not the other sets' cards
+    board = _board(work, cards, rerender=force and not sets, redraw_board=force)
     board["skipped"] = skipped + (board.get("skipped") or [])
     return states, board, site_line
 
