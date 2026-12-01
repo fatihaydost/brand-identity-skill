@@ -15,7 +15,6 @@ Usage:
   python3 scripts/identity_board.py brand-identity/ferrow
 """
 import argparse
-import glob
 import json
 import os
 import shutil
@@ -186,16 +185,28 @@ def table_html(infos, results, t=None):
 
 # ----------------------------------------------------------------------------- board
 
-def _site_shots(set_dir):
-    """Applied-site screenshots from site_preview (WP4), if any: (first screen, header close-up)."""
-    def first(pats):
-        for p in pats:
-            hits = sorted(glob.glob(os.path.join(set_dir, "site", p)))
-            if hits:
-                return hits[0]
-        return None
-    return (first(["*first*screen*.png", "*desktop*.png", "*applied*.png"]),
-            first(["*header*.png", "*close*.png"]))
+def _site_shots(work, set_id):
+    """The set's applied site from <work>/site/apply.json (`site apply`, live or mock): absolute paths of
+    (first screen, header close-up). The first screen is the `desktop` shot (live), else `landing-desktop`, else
+    the first `*-desktop` key in sorted order; the header is `header` (live only). The key is chosen before the
+    file is looked at: a chosen shot missing on disk is None (no fallback to another shot)."""
+    data = freshness.read_cache(os.path.join(work, "site", "apply.json"))
+    st = (data.get("sets") or {}).get(set_id) if isinstance(data, dict) and isinstance(data.get("sets"), dict) \
+        else None
+    shots = st.get("shots") if isinstance(st, dict) else None
+    if not isinstance(shots, dict):
+        return None, None
+
+    def path(key):
+        rel = shots.get(key) if key else None
+        if not isinstance(rel, str) or not rel:
+            return None
+        p = os.path.join(work, rel)
+        return p if os.path.isfile(p) else None
+
+    desktop = sorted(k for k in shots if isinstance(k, str) and k.endswith("-desktop"))
+    first = next((k for k in ("desktop", "landing-desktop") if k in shots), desktop[0] if desktop else None)
+    return path(first), path("header")
 
 
 def cards_html(infos, results, work, t=None):
@@ -209,15 +220,13 @@ def cards_html(infos, results, work, t=None):
                  f'<span class="fail">{e(t("card.failed"))}</span>' if failed else "")
         rel = os.path.relpath(os.path.join(info["dir"], "card.png"), work).replace(os.sep, "/")
         site = ""
-        first, header = _site_shots(info["dir"])
+        first, header = _site_shots(work, st["id"])
         if first or header:
             imgs = ""
-            if first:
-                imgs += (f'<div><img src="{e(os.path.relpath(first, work))}" alt="">'
-                         f'<div class="cap">{e(t("board.site_first"))}</div></div>')
-            if header:
-                imgs += (f'<div><img src="{e(os.path.relpath(header, work))}" alt="">'
-                         f'<div class="cap">{e(t("board.site_header"))}</div></div>')
+            for shot, cap in ((first, "board.site_first"), (header, "board.site_header")):
+                if shot:
+                    src = os.path.relpath(shot, work).replace(os.sep, "/")
+                    imgs += f'<div><img src="{e(src)}" alt=""><div class="cap">{e(t(cap))}</div></div>'
             site = f'<div class="site">{imgs}</div>'
         cls = "col is-rec" if st.get("recommended") and not failed else "col"
         cols.append(f'<div class="{cls}"><div class="hd">{e(st["id"])}<b>{e(st.get("name") or "")}</b>{badge}</div>'
@@ -294,48 +303,62 @@ def _render_page(html_path, png_path, width, height, scale):
     return r
 
 
-def board_page(infos, results, work, date_str=None, t=None):
-    """The board's HTML (labels in the document language) -> (html, width)."""
+def _board_parts(infos, results, work, t):
+    """The board template's values except DATE and YEAR, and the page width."""
     n = len(infos)
     cols = n if n <= 3 else 2
     width = 3344 if cols == 3 else (2300 if cols == 2 else 1400)
-    css = pl.read_template("board", "board.css")
-    font = _frame_font()
     brand = infos[0]["identity"]["brand"]
-    t = t or _t(infos)
-    d = date_str or pl.today(t=t)
     nw = _num_word(t, n)
     values = {
-        "LANG": e((brand.get("languages") or ["en"])[0]), "BRAND": e(brand["name"]), "FRAME_FONT": font,
-        "WIDTH": width, "COLS": cols, "CSS": css, "ARROW": pl.ARROW, "DOC_LANG": e(t.html_lang),
-        "T_DOC": e(t("card.doc")), "T_SUB": e(t("board.sub", n_word=nw)), "T_PICK": e(t("board.pick")),
-        "T_COMPARISON": e(t("board.comparison")), "T_DRAFT": e(t("card.draft")),
-        "VERSION": identity_card.VERSION, "DATE": e(d), "N": n,
+        "LANG": e((brand.get("languages") or ["en"])[0]), "BRAND": e(brand["name"]), "FRAME_FONT": _frame_font(),
+        "WIDTH": width, "COLS": cols, "CSS": pl.read_template("board", "board.css"), "ARROW": pl.ARROW,
+        "DOC_LANG": e(t.html_lang), "T_DOC": e(t("card.doc")), "T_SUB": e(t("board.sub", n_word=nw)),
+        "T_PICK": e(t("board.pick")), "T_COMPARISON": e(t("board.comparison")), "T_DRAFT": e(t("card.draft")),
+        "VERSION": identity_card.VERSION, "N": n,
         "TITLE": e(t("board.title", n_word=nw, brand=brand["name"])), "LEDE": lede(infos, t),
         "CARDS": cards_html(infos, results, work, t), "TABLE": table_html(infos, results, t),
         "WARNINGS": board_warnings(infos, t),
-        "FOOT_MID": e(" · ".join(x for x in (brand["name"], brand.get("sector")) if x)), "YEAR": d[-4:],
+        "FOOT_MID": e(" · ".join(x for x in (brand["name"], brand.get("sector")) if x)),
     }
-    return pl.fill(pl.read_template("board", "board.html"), values), width
+    return values, width
 
 
-def inputs_sha(work, infos, results, card_hashes, scale):
-    """Hash of everything the board and the review are drawn from: their HTML with the date fixed, the inputs hash
-    of each card they show (card_hashes: {set dir: hash}), the bytes of the site shots, the tool fingerprint and
-    the scale."""
-    t = _t(infos)
-    css, font = pl.read_template("board", "board.css"), _frame_font()
-    page = board_page(infos, results, work, date_str=freshness.DATE_SENTINEL, t=t)[0]
-    shots = [p for info in infos for p in _site_shots(info["dir"])]
-    return freshness.sha_json({"board": freshness.sha_text(page),
-                               "review": freshness.sha_text(review_html(infos, results, work, css, font, t)),
-                               "cards": [card_hashes.get(info["dir"]) for info in infos],
-                               "shots": freshness.sha_files(shots), "tool": freshness.tool_fingerprint(),
-                               "scale": scale})
+def _fill_board(values, d):
+    return pl.fill(pl.read_template("board", "board.html"), {**values, "DATE": e(d), "YEAR": d[-4:]})
+
+
+def board_page(infos, results, work, date_str=None, t=None):
+    """The board's HTML (labels in the document language) -> (html, width)."""
+    t = t or _t(infos)
+    values, width = _board_parts(infos, results, work, t)
+    return _fill_board(values, date_str or pl.today(t=t)), width
+
+
+def inputs_sha(page, review, cards, scale, shots):
+    """Hash of everything the board and the review are drawn from: the board's HTML with the date fixed
+    (freshness.DATE_SENTINEL), the review's HTML, the inputs hash of each card they show (in board order), the
+    bytes of the site shots (None: missing), the tool fingerprint and the scale."""
+    return freshness.sha_json({"board": freshness.sha_text(page), "review": freshness.sha_text(review),
+                               "cards": cards, "shots": freshness.sha_files(shots),
+                               "tool": freshness.tool_fingerprint(), "scale": scale})
 
 
 def _board_cache(work):
     return os.path.join(work, ".cache", "board.json")
+
+
+def _board_record(path):
+    """<work>/.cache/board.json when it has the shape render writes, else None (stale: the board is redrawn)."""
+    data = freshness.read_cache(path)
+    if not isinstance(data, dict) or not isinstance(data.get("inputs_sha256"), str):
+        return None
+    size = data.get("review_size")
+    if not isinstance(data.get("board_findings"), list) or not (
+            size is None or (isinstance(size, list) and len(size) == 2
+                             and all(isinstance(x, int) and not isinstance(x, bool) for x in size))):
+        return None
+    return data
 
 
 def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
@@ -398,34 +421,36 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None):
     out = {"board": board_png, "board_html": board_html, "review": review_png, "table": table,
            "cards": {os.path.basename(k): v["png"] for k, v in drawn.items()},
            "card_findings": {os.path.basename(k): v for k, v in results.items()}}
-    hashes = {info["dir"]: (given[info["dir"]].get("inputs_sha256") if info["dir"] in given
-                            else identity_card.card_sha(info["dir"])) for info in infos}
+    hashes = [given[info["dir"]].get("inputs_sha256") if info["dir"] in given else identity_card.card_sha(info["dir"])
+              for info in infos]
+    css, font = pl.read_template("board", "board.css"), _frame_font()
+    values, width = _board_parts(infos, results, work, t)  # each page is built once: hashed, then written
+    review_page = review_html(infos, results, work, css, font, t)
     try:
-        h = inputs_sha(work, infos, results, hashes, scale)
+        shots = [p for info in infos for p in _site_shots(work, info["identity"]["set"]["id"])]
+        h = inputs_sha(_fill_board(values, freshness.DATE_SENTINEL), review_page, hashes, scale, shots)
     except Exception:  # noqa: BLE001 - cannot hash: draw it (the render reports the problem)
         h = None
     cache_path = _board_cache(work)
-    cached = freshness.read_cache(cache_path)
-    if (h and not rerender and isinstance(cached, dict) and cached.get("inputs_sha256") == h
+    cached = _board_record(cache_path)
+    if (h and not rerender and cached and cached["inputs_sha256"] == h
             and all(os.path.isfile(p) for p in (board_png, review_png, table))):
-        return {**out, "board_findings": cached.get("board_findings") or [], "review_size": tuple(cached["review_size"]) if cached.get("review_size") else None,
+        size = tuple(cached["review_size"]) if cached["review_size"] else None
+        return {**out, "board_findings": cached["board_findings"], "review_size": size,
                 "rendered": [rel(r["png"]) for r in drawn.values()],
                 "skipped": skipped + [rel(board_png), rel(review_png)]}
     try:  # what is drawn below no longer matches the record until both pages are written
         os.remove(cache_path)
     except OSError:
         pass
-    page, width = board_page(infos, results, work, date_str, t)
-    css, font = pl.read_template("board", "board.css"), _frame_font()
     with open(board_html, "w", encoding="utf-8") as fh:
-        fh.write(page)
+        fh.write(_fill_board(values, date_str or pl.today(t=t)))
     board = _render_page(board_html, board_png, width, 1200, scale)
     review_path = os.path.join(work, ".cache", "review.html")
     os.makedirs(os.path.dirname(review_path), exist_ok=True)
     with open(review_path, "w", encoding="utf-8") as fh:
         # the review page lives in .cache/, so image paths are relative to the work folder via <base>
-        fh.write(review_html(infos, results, work, css, font, t).replace(
-            "<head>", f'<head><base href="{pl._url(work, None).rstrip("/")}/">', 1))
+        fh.write(review_page.replace("<head>", f'<head><base href="{pl._url(work, None).rstrip("/")}/">', 1))
     review = _render_page(review_path, review_png, 2000, 1250, 1.0)
     with open(table, "w", encoding="utf-8") as fh:
         fh.write(table_md(infos, results, t))

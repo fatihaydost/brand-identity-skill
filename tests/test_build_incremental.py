@@ -5,6 +5,7 @@ Needs a Chromium-based browser for the card render; skipped when none is install
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,6 +64,25 @@ def identity(work, sid):
 def card_renders(build):
     """{card path: times drawn} from one `build --json` stdout."""
     return Counter(p for p in json.loads(build.stdout)["rendered"] if p.endswith("card.png"))
+
+
+def site_srcs(html):
+    """The src of every image inside the board's `class="site"` blocks."""
+    out = []
+    for block in re.split(r'class="col', html)[1:]:
+        if 'class="site"' in block:
+            out += re.findall(r'src="([^"]+)"', block.split('class="site"', 1)[1])
+    return out
+
+
+def board_html(work):
+    with open(os.path.join(work, "board.html"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def site_apply(work):
+    with open(os.path.join(work, "site", "apply.json"), encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def only(snap, prefixes):
@@ -170,6 +190,7 @@ class SiteMock(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(brief, fh, indent=2)
         cls.r = run_brand("build", cls.work, "--json", env=cls.env)
+        cls.build_board = board_html(cls.work)
         cls.apply = run_brand("site", "apply", "mock", cls.work, env=cls.env)
 
     @classmethod
@@ -186,6 +207,40 @@ class SiteMock(unittest.TestCase):
         self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
         self.assertIn(f"board: {os.path.join(self.work, 'board.png')}", self.apply.stdout)
 
+    def assert_each_set_shows_its_site(self, html):
+        self.assertEqual(html.count('class="site"'), 3)
+        srcs = site_srcs(html)
+        for sid, st in site_apply(self.work)["sets"].items():
+            prefix = st["dir"].replace(os.sep, "/") + "/"
+            self.assertTrue(any(s.startswith(prefix) for s in srcs), (sid, prefix, srcs))
+        for s in srcs:
+            self.assertTrue(os.path.isfile(os.path.join(self.work, s)), s)
+
+    def test_board_shows_each_sets_applied_site(self):
+        self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
+        self.assert_each_set_shows_its_site(board_html(self.work))
+
+    def test_site_build_board_shows_shots(self):
+        self.assert_each_set_shows_its_site(self.build_board)  # the build draws the board after the site apply
+
+    def test_missing_shot_is_not_referenced(self):
+        self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
+        tmp = tempfile.mkdtemp()  # a copy: the shared work folder stays as the other tests expect it
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work = os.path.join(tmp, "ferrow")
+        shutil.copytree(self.work, work)
+        sets = site_apply(work)["sets"]
+        os.remove(os.path.join(work, sets["A"]["shots"]["landing-desktop"]))
+        r = run_brand("site", "apply", "mock", work, "--sets", "B", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        srcs = site_srcs(board_html(work))
+        prefix = {sid: st["dir"].replace(os.sep, "/") + "/" for sid, st in sets.items()}
+        self.assertFalse([s for s in srcs if s.startswith(prefix["A"])], srcs)
+        for sid in "BC":
+            self.assertTrue(any(s.startswith(prefix[sid]) for s in srcs), (sid, srcs))
+        for s in srcs:
+            self.assertTrue(os.path.isfile(os.path.join(work, s)), s)
+
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
 class BoardCache(unittest.TestCase):
@@ -195,9 +250,13 @@ class BoardCache(unittest.TestCase):
         work, env, _draft = make_work(tmp, 2)
         cold = run_brand("build", work, "--json", env=env)
         self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
-        shot = os.path.join(work, "sets", "A", "site", "a-desktop.png")  # a site shot the board shows
+        shot = os.path.join(work, "site", "a", "landing-desktop.png")  # a site shot the board shows
         os.makedirs(os.path.dirname(shot))
         shutil.copy(os.path.join(work, "sets", "A", "card.png"), shot)
+        with open(os.path.join(work, "site", "apply.json"), "w", encoding="utf-8") as fh:
+            json.dump({"schema": "brand-identity/site-apply@1", "source": "mock",
+                       "sets": {"A": {"dir": "site/a", "shots": {"landing-desktop": "site/a/landing-desktop.png"}}}},
+                      fh)
         real = identity_board._render_page
 
         def review_fails(html, png, *a, **kw):
@@ -213,6 +272,62 @@ class BoardCache(unittest.TestCase):
             again = identity_board.render(work)
         self.assertIn("board.png", again["rendered"])
         self.assertIn("review.png", again["rendered"])
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class BoardRecord(unittest.TestCase):
+    """What `.cache/board.json` and the drawn files must hold for `identity_board.render` to skip the board."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, cls.env, _draft = make_work(cls.tmp, 2)
+        cold = run_brand("build", cls.work, "--json", env=cls.env)
+        if cold.returncode != 0:
+            raise RuntimeError(cold.stdout + cold.stderr)
+        cls.record = os.path.join(cls.work, ".cache", "board.json")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def render(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}):
+            return identity_board.render(self.work)
+
+    def assert_redrawn(self, r):
+        self.assertIn("board.png", r["rendered"])
+        self.assertIn("review.png", r["rendered"])
+
+    def test_unchanged_board_is_skipped(self):
+        self.render()
+        self.assertIn("board.png", self.render()["skipped"])
+
+    def test_malformed_record_redraws(self):
+        for bad in ({"board_findings": "x"}, {"review_size": 5}, {"review_size": [1, "2"]},
+                    {"review_size": [1, 2, 3]}, {"board_findings": None}):
+            with self.subTest(bad=bad):
+                self.render()  # a valid record first
+                with open(self.record, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+                with open(self.record, "w", encoding="utf-8") as fh:
+                    json.dump({**rec, **bad}, fh)  # the hash still matches
+                self.assert_redrawn(self.render())
+
+    def test_malformed_record_build_exits_cleanly(self):
+        with open(self.record, "w", encoding="utf-8") as fh:
+            json.dump(["not", "a", "record"], fh)
+        r = run_brand("build", self.work, "--json", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("board.png", json.loads(r.stdout)["rendered"])
+
+    def test_missing_table_or_review_redraws(self):
+        for name in ("table.md", "review.png"):
+            with self.subTest(name=name):
+                self.render()
+                os.remove(os.path.join(self.work, name))
+                self.assert_redrawn(self.render())
+                self.assertTrue(os.path.isfile(os.path.join(self.work, name)))
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
