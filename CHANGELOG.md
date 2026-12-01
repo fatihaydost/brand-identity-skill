@@ -28,8 +28,9 @@
 - **Palette accent separation:** automatic accent roles now stay at least CIEDE2000 10 (heuristic, uncalibrated) away
   from the primary role in each mode, picking another accent step (or logging a warning and keeping the first pick when
   no step is far enough) so analogous and monochromatic palettes no longer collapse accent and primary to nearly the
-  same tone. Accent roles given in a partial palette are unchanged; an accent colour passed as a brand colour stays in
-  the palette, but the accent role may move to another step.
+  same tone. An accent you give (`--accent`, a brand colour, or an accent role in a partial palette) is exempt: its
+  role is not moved, and a mode where it lands within CIEDE2000 10 of the primary gets a warn finding
+  `palette.accent-near-primary` (mode and ΔE in the message) in the palette's `build.findings`.
 - **Logos on coloured grounds:** coloured palette surfaces now try the full-colour logo painted in the brand's own
   colours first and fall back to one colour only when the largest painted part of either the symbol or the wordmark is
   below 3:1 on that ground (unless a tile or outline device carries the symbol), instead of forcing every coloured

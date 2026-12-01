@@ -413,6 +413,7 @@
   "finding.logo.master": "The logo master is missing",
   "finding.logo.parse": "The logo file could not be read",
   "finding.palette": "A palette check needs a look",
+  "finding.palette.accent-near-primary": "The given accent is close to the primary colour ({roles})",
   "finding.palette.audit": "The palette audit could not run",
   "finding.palette.build": "The palette could not be built",
   "finding.palette.missing": "The palette is missing",

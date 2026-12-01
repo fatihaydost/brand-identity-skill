@@ -613,20 +613,33 @@ class TestAccentDistance(unittest.TestCase):
                                              and "to_step" in a), 1)
 
     def test_no_distant_accent_step_keeps_the_first_pick_and_warns(self):
-        # a given dark primary equal to a very light accent: in dark mode only lighter accent steps are tried,
-        # and none of them is CIEDE2000 10 away
+        # an automatic (complement) accent against a given teal light primary: no accent step that keeps the label
+        # contrast is CIEDE2000 10 away, so the first pick stays and the build warns
+        partial = cl.validate_palette({"schema": cl.SCHEMA_ID, "name": "Close", "brand": [
+            {"id": "brand-1", "hex": "#c2410c", "source": "chosen", "locked": True}],
+            "modes": {"light": {"primary": "#2a6e79"}}}, partial=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            pal = pb.build_palette(None, partial=partial, strategy="complement")
+        self.assertIn({"mode": "light", "role": "accent",
+                       "reason": "no accent step is CIEDE2000 >= 10 from the primary; kept 700"},
+                      pal["build"]["adjustments"])
+        self.assertIn("warning: light.accent: no accent step", err.getvalue())
+        self.assertEqual(pal["build"]["findings"], [])
+
+    def test_given_accent_equal_to_a_given_primary_role_is_kept_and_warns(self):
+        # the accent brand colour equals the given dark primary: it stays (ΔE 0) and is reported, not moved
         partial = cl.validate_palette({"schema": cl.SCHEMA_ID, "name": "Close", "brand": [
             {"id": "brand-1", "hex": "#1f5f7a", "source": "chosen", "locked": True},
             {"id": "brand-2", "hex": "#fff4e0", "source": "chosen", "locked": True}],
             "modes": {"dark": {"primary": "#fff4e0"}}}, partial=True)
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        with contextlib.redirect_stderr(io.StringIO()):
             pal = pb.build_palette(None, partial=partial)
         self.assertEqual(pal["modes"]["dark"]["accent"], "#fff4e0")
-        self.assertIn({"mode": "dark", "role": "accent",
-                       "reason": "no accent step is CIEDE2000 >= 10 from the primary; kept 50"},
-                      pal["build"]["adjustments"])
-        self.assertIn("warning: dark.accent: no accent step", err.getvalue())
+        self.assertFalse(any("no accent step" in str(a.get("reason")) for a in pal["build"]["adjustments"]))
+        f = [f for f in pal["build"]["findings"] if f["roles"][0] == "dark.accent"]
+        self.assertEqual([(x["id"], x["severity"], x["measured"]) for x in f],
+                         [("palette.accent-near-primary", "warn", 0.0)])
 
     def test_given_accent_role_is_kept(self):
         partial = cl.validate_palette({"schema": cl.SCHEMA_ID, "name": "Given", "brand": [
@@ -635,6 +648,35 @@ class TestAccentDistance(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             pal = pb.build_palette(None, partial=partial, strategy="mono")
         self.assertEqual(pal["modes"]["dark"]["accent"], "#958cfb")      # given roles are never moved
+
+    def test_given_accent_near_primary_keeps_its_role_and_warns(self):
+        # a user-given accent (--accent, or a brand colour) is exempt from the distance rule: its role stays where
+        # the fill/contrast rules put it, and the build reports the closeness as a warn finding instead
+        given = build("#968efa", accent="#9d95fb")
+        auto = build("#968efa", strategy="mono")
+        for m in ("light", "dark"):
+            self.assertNotIn("CIEDE2000", " ".join(str(a.get("reason", "")) for a in given["build"]["adjustments"]
+                                                     if a.get("mode") == m and a.get("role") == "accent"))
+        near = [m for m in ("light", "dark")
+                if cl.delta_e2000(given["modes"][m]["accent"], given["modes"][m]["primary"]) < pb.ACCENT_MIN_DE]
+        self.assertTrue(near)
+        found = [f for f in given["build"]["findings"] if f["id"] == "palette.accent-near-primary"]
+        self.assertEqual(sorted(f["roles"][0].split(".")[0] for f in found), sorted(near))
+        for f in found:
+            self.assertEqual(f["severity"], "warn")
+            mode = f["roles"][0].split(".")[0]
+            self.assertIn(mode, f["message"])
+            self.assertIn(f"{f['measured']:.1f}", f["message"])
+            self.assertEqual(f["threshold"], pb.ACCENT_MIN_DE)
+        self.assertEqual(auto["build"]["findings"], [])                  # automatic accents still move
+
+    def test_given_accent_from_brand_colours_is_exempt(self):
+        partial = cl.validate_palette({"schema": cl.SCHEMA_ID, "name": "Pair", "brand": [
+            {"id": "brand-1", "hex": "#968efa", "source": "chosen", "locked": True},
+            {"id": "brand-2", "hex": "#9d95fb", "source": "chosen", "locked": True}]}, partial=True)
+        with contextlib.redirect_stderr(io.StringIO()):
+            pal = pb.build_palette(None, partial=partial)
+        self.assertTrue(any(f["id"] == "palette.accent-near-primary" for f in pal["build"]["findings"]))
 
 
 class TestCLI(unittest.TestCase):

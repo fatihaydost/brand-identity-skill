@@ -42,6 +42,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import colorlib as cl  # noqa: E402
+import identitylib as idl  # noqa: E402
 
 STEPS = cl.STEP_KEYS
 # Lightness ladder for chromatic scales: medians of Tailwind v4 chromatic families (tailwindcss.com/docs/colors).
@@ -452,7 +453,7 @@ def achromatic_extreme(hex_):
 
 
 def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, grounds=None, seed=None,
-                dark_first=False):
+                dark_first=False, accent_given=False, findings=None):
     """Neutral and brand roles for both modes (semantic roles are added by semantic_roles).
     `given` = {mode: {role: hex}} from a partial palette: those values are kept and the other roles are derived
     against them (e.g. a given background changes which text step passes).
@@ -462,7 +463,10 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
     near-black primary in light mode, which keeps its charcoal button with a white label. All moves are logged.
     `dark_first` = the dark ground is one of the core brand colours: the brand colours were chosen for the night
     ground, so in light mode the primary and accent fills also need UI_AA on the light background and surface
-    (a darker step of the same scale); the brand hex and the dark-mode roles are unchanged."""
+    (a darker step of the same scale); the brand hex and the dark-mode roles are unchanged.
+    `accent_given` = the user gave the accent colour (--accent or a brand colour): like a given accent role it is
+    exempt from the CIEDE2000 ACCENT_MIN_DE rule; a mode where it lands that close to the primary appends a warn
+    finding `palette.accent-near-primary` to `findings` instead of moving the role."""
     rb = RoleBuilder(scales, adjustments)
     N = scales["neutral"]["steps"]
     route_to_accent = seed is not None and achromatic_extreme(seed)
@@ -536,8 +540,18 @@ def brand_roles(scales, primary_anchor, accent_anchor, adjustments, given=None, 
                 steps[role] = k
                 r[role] = fill
                 put(on_role, lambda on=on: on)
-        if not route_fill and "accent" not in g and \
-                cl.delta_e2000(r["accent"], r["primary"]) < ACCENT_MIN_DE:
+        de_ap = cl.delta_e2000(r["accent"], r["primary"])
+        if not route_fill and ("accent" in g or accent_given) and de_ap < ACCENT_MIN_DE and findings is not None:
+            # the user chose this accent: report the closeness, do not move the role
+            findings.append(idl.finding(
+                "palette.accent-near-primary", "palette", "warn",
+                f"{mode} mode: the given accent {r['accent']} is only CIEDE2000 {de_ap:.1f} from the primary "
+                f"{r['primary']} (< {ACCENT_MIN_DE:g}); buttons and highlights may read as one colour",
+                measured=round(de_ap, 1), threshold=ACCENT_MIN_DE,
+                suggested_fix={"change": "accent", "how": f"pick an accent at least CIEDE2000 {ACCENT_MIN_DE:g} "
+                                                          "from the primary, or keep it on purpose"},
+                roles=[f"{mode}.accent", f"{mode}.primary"]))
+        elif not route_fill and "accent" not in g and not accent_given and de_ap < ACCENT_MIN_DE:
             # the accent fill was chosen alone and can collapse onto the primary (a mono or analogous palette,
             # mostly in dark mode): pick it again, also keeping CIEDE2000 ACCENT_MIN_DE from the primary role
             def extra_ok2(c, extra_ok=extra_ok, primary=r["primary"]):
@@ -868,8 +882,9 @@ def build_palette(seed, accent=None, strategy=None, neutral_tint=None, neutral_c
     # dark-first: the night ground is itself a core brand colour, so the brand colours were picked for it
     dark_ground = _ground_colour(dark_bg) or _ground_colour(given_bgs[1])
     dark_first = dark_ground is not None and dark_ground in {cl.normalize_hex(b["hex"]) for b in core}
+    findings = []
     modes = brand_roles(scales, primary["anchor"], accent_sc["anchor"], adjustments, given_modes, grounds, seed,
-                        dark_first=dark_first)
+                        dark_first=dark_first, accent_given=accent_why == "given", findings=findings)
     sem, notes = semantic_roles(modes, [b["hex"] for b in brand if b.get("role") != "extended"], hue_drift)
     for k, v in sem.items():
         scales[k] = keep_or_build(k, lambda v=v: v)
@@ -917,6 +932,7 @@ def build_palette(seed, accent=None, strategy=None, neutral_tint=None, neutral_c
             "grounds": {"light": light_bg or "white", "dark": dark_bg or "neutral-950"},
             "adjustments": adjustments,
             "warnings": warnings,
+            "findings": findings,
             "semantic_shifts": notes,
         },
     }

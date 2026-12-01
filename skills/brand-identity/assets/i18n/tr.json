@@ -413,6 +413,7 @@
   "finding.logo.master": "Ana logo dosyası eksik",
   "finding.logo.parse": "Logo dosyası okunamadı",
   "finding.palette": "Bir palet denetimine bakılmalı",
+  "finding.palette.accent-near-primary": "Verilen vurgu rengi ana renge çok yakın ({roles})",
   "finding.palette.audit": "Palet denetimi çalışamadı",
   "finding.palette.build": "Palet üretilemedi",
   "finding.palette.missing": "Palet eksik",
