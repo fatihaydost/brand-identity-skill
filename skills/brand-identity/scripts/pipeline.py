@@ -685,10 +685,11 @@ def cli_build(args):
     if getattr(args, "json", False):
         out = {sid: {"findings": st.get("final"), "defaults": st["hits"], "built": st["built"]}
                for sid, st in states.items()}
-        out["rendered"] = [os.path.relpath(p, work).replace(os.sep, "/") for p in identity_card.RENDERS[n0:]]
-        out["skipped"] = board.get("skipped") or []
-        out["board"] = {"error": board["error"]} if board.get("error") else {
-            "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"]}
+        out["_build"] = {   # build-level fields under one key, so every other key is a set id
+            "rendered": [os.path.relpath(p, work).replace(os.sep, "/") for p in identity_card.RENDERS[n0:]],
+            "skipped": board.get("skipped") or [],
+            "board": {"error": board["error"]} if board.get("error") else {
+                "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"]}}
         print(json.dumps(out, indent=1, default=str))
         return 1 if _summary(states, board, site_line)[1] else 0
     text, failed = _summary(states, board, site_line, getattr(args, "full", False))

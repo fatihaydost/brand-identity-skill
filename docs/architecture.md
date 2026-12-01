@@ -293,9 +293,9 @@ After all sets: cohesion warnings (axis distance between sets, default-free set 
 and table once, skipped when `.cache/board.json` records the same hash.
 `build --force` builds every set and draws every card, the board and the review (deleting `<work>/.cache` does the
 same); with `--sets` it builds and draws only the sets given, then the board and the review, and leaves the other
-sets' cards as they are. `build --json`: per set `findings`, `defaults`, `built`; `rendered` (PNG paths drawn in this run, relative to
-the work folder), `skipped` (outputs left as they were); `board` (error or `board.set-unreadable` findings); exit 1
-on any gate.
+sets' cards as they are. `build --json`: per set id `findings`, `defaults`, `built`; build-level fields under `_build`:
+`rendered` (PNG paths drawn in this run, relative to the work folder), `skipped` (outputs left as they were), `board`
+(error or `board.set-unreadable` findings); exit 1 on any gate.
 A set that failed a gate still gets a card, marked FAILED with its first gate message.
 stdout: one row per set (name · mechanism · gates ✔/✘ · warnings · flags), then failures, then paths.
 

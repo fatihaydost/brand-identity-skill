@@ -97,7 +97,7 @@ def _run(work, env, *rest):
     except (IndexError, ValueError):
         sys.stderr.write(r.stdout + r.stderr)
         res = {"exit": r.returncode, "build": None, "launches": None}
-    build = res.get("build") or {}
+    build = (res.get("build") or {}).get("_build") or {}
     rendered = build.get("rendered") or []
     return {"seconds": seconds, "exit": res["exit"], "card_renders": sum(1 for p in rendered if CARD.match(p)),
             "rendered": rendered, "skipped": build.get("skipped") or [], "browser_launches": res["launches"]}

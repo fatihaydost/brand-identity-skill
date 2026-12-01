@@ -61,8 +61,9 @@
   build re-applies the site and redraws the board once). `build --force` (or deleting `<work>/.cache`) rebuilds
   everything. On the three-set benchmark a cold build went from 21.9 s to 15.5 s and a no-op build from 20.6 s to
   0.2 s (`tools/bench_build.py`, `docs/testing.md`).
-- **`build --json`:** new `rendered` and `skipped` lists, a `board` entry and a per-set `built` flag; it now exits
-  1 on any gate, as the text summary already did (it exited 0).
+- **`build --json`:** a per-set `built` flag and a new `_build` entry holding the build-level `rendered` and
+  `skipped` lists and the `board` entry, so every other top-level key is a set id; it now exits 1 on any gate, as the
+  text summary already did (it exited 0).
 - **Failure isolation:** one component's crash is that set's `<comp>.error` gate, a set whose build raises gets
   `build.error`, a card that cannot be drawn `card.render-error`; the other sets still build. Board failures are
   reported in `build --json`.

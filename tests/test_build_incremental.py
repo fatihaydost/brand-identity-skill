@@ -61,9 +61,14 @@ def identity(work, sid):
         return json.load(fh)
 
 
+def build_info(build):
+    """The build-level `_build` entry (rendered, skipped, board) of one `build --json` stdout."""
+    return json.loads(build.stdout)["_build"]
+
+
 def card_renders(build):
     """{card path: times drawn} from one `build --json` stdout."""
-    return Counter(p for p in json.loads(build.stdout)["rendered"] if p.endswith("card.png"))
+    return Counter(p for p in build_info(build)["rendered"] if p.endswith("card.png"))
 
 
 def site_srcs(html):
@@ -116,15 +121,18 @@ class Incremental(unittest.TestCase):
             r = getattr(self, name)
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
 
-    def test_json_keeps_set_keys_and_adds_render_lists(self):
+    def test_json_keeps_set_keys_and_puts_build_fields_under_build(self):
         data = json.loads(self.cold.stdout)
+        self.assertEqual(set(data), {"A", "B", "C", "_build"})
         for sid in "ABC":
             self.assertLessEqual({"findings", "defaults"}, set(data[sid]))
-        self.assertIsInstance(data["rendered"], list)
-        self.assertIsInstance(data["skipped"], list)
-        self.assertIn("sets/A/card.png", data["rendered"])
-        self.assertIn("board.png", data["rendered"])
-        self.assertIn("review.png", data["rendered"])
+        info = data["_build"]
+        self.assertEqual(set(info), {"rendered", "skipped", "board"})
+        self.assertIsInstance(info["rendered"], list)
+        self.assertIsInstance(info["skipped"], list)
+        self.assertIn("sets/A/card.png", info["rendered"])
+        self.assertIn("board.png", info["rendered"])
+        self.assertIn("review.png", info["rendered"])
 
     def test_cold_build_renders_each_card_once(self):
         self.assertEqual(card_renders(self.cold),
@@ -144,7 +152,7 @@ class Incremental(unittest.TestCase):
             self.assertEqual(noop[sid]["findings"], cold[sid]["findings"], sid)
 
     def test_noop_build_renders_nothing(self):
-        noop = json.loads(self.noop.stdout)
+        noop = build_info(self.noop)
         self.assertEqual(noop["rendered"], [])
         self.assertLessEqual({"sets/A/card.png", "sets/B/card.png", "sets/C/card.png", "board.png", "review.png"},
                              set(noop["skipped"]))
@@ -161,25 +169,25 @@ class Incremental(unittest.TestCase):
             self.assertIs(noop[sid]["built"], False, sid)
 
     def test_force_rebuilds_and_redraws_everything(self):
-        forced = json.loads(self.forced.stdout)
+        forced = build_info(self.forced)
         self.assertEqual(card_renders(self.forced),
                          {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
         self.assertIn("board.png", forced["rendered"])
         self.assertIn("review.png", forced["rendered"])
         self.assertEqual(forced["skipped"], [])
         for sid in "ABC":
-            self.assertIs(forced[sid]["built"], True, sid)
+            self.assertIs(json.loads(self.forced.stdout)[sid]["built"], True, sid)
 
     def test_sets_b_leaves_other_sets_untouched(self):
         others = ("sets/A/", "sets/C/", "kit/")
         self.assertEqual(only(self.snap_noop, others), only(self.snap_sets_b, others))
-        self.assertEqual(Counter(json.loads(self.sets_b.stdout)["rendered"]),
+        self.assertEqual(Counter(build_info(self.sets_b)["rendered"]),
                          {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
 
     def test_sets_b_force_leaves_other_sets_untouched(self):
         others = ("sets/A/", "sets/C/", "kit/")
         self.assertEqual(only(self.snap_sets_b, others), only(self.snap_sets_b_forced, others))
-        self.assertEqual(Counter(json.loads(self.sets_b_forced.stdout)["rendered"]),
+        self.assertEqual(Counter(build_info(self.sets_b_forced)["rendered"]),
                          {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
 
 
@@ -207,7 +215,7 @@ class SiteMock(unittest.TestCase):
 
     def test_site_build_draws_the_board_once(self):
         self.assertEqual(self.r.returncode, 0, self.r.stdout + self.r.stderr)
-        rendered = Counter(json.loads(self.r.stdout)["rendered"])
+        rendered = Counter(build_info(self.r)["rendered"])
         self.assertEqual(rendered["board.png"], 1, rendered)
         self.assertEqual(rendered["review.png"], 1, rendered)
 
@@ -330,7 +338,7 @@ class BoardRecord(unittest.TestCase):
             json.dump({**rec, "review_size": 5}, fh)  # the hash still matches: only the shape check stops a crash
         r = run_brand("build", self.work, "--json", env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("board.png", json.loads(r.stdout)["rendered"])
+        self.assertIn("board.png", build_info(r)["rendered"])
 
     def test_missing_table_or_review_redraws(self):
         for name in ("table.md", "review.png"):
@@ -440,7 +448,7 @@ class Exit(unittest.TestCase):
         self.assertIs(json.loads(self.second.stdout)["A"]["built"], True)
 
     def test_json_board_findings_on_success(self):
-        self.assertEqual(json.loads(self.first.stdout)["board"], {"findings": []})
+        self.assertEqual(build_info(self.first)["board"], {"findings": []})
 
     def test_json_reports_no_readable_set(self):
         tmp = tempfile.mkdtemp()
@@ -451,7 +459,7 @@ class Exit(unittest.TestCase):
         r = run_brand("build", work, "--json", env=env)
         self.assertNotIn("Traceback", r.stderr)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("no readable set", json.loads(r.stdout)["board"]["error"])
+        self.assertIn("no readable set", build_info(r)["board"]["error"])
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
@@ -489,7 +497,7 @@ class Broken(unittest.TestCase):
         self.assertIn("board: failed:", r.stdout)
         js = run_brand("build", work, "--json", env={**env, "BRAND_IDENTITY_BROWSER": shutil.which("false")})
         self.assertNotIn("Traceback", js.stderr)
-        self.assertTrue(json.loads(js.stdout)["board"]["error"], js.stdout)
+        self.assertTrue(build_info(js)["board"]["error"], js.stdout)
 
     @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
     def test_failed_card_render_redraws_on_the_next_build(self):
