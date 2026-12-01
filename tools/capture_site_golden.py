@@ -6,11 +6,12 @@
 The golden is always captured from the code at --code (default af7ba40), extracted with git archive, never from
 the working tree: tests/test_site_golden.py runs the working tree's site tool against it. Every run gets the
 browser as BRAND_IDENTITY_BROWSER, so a different browser pick does not look like a code change.
-Per case: tests/site/golden/<case>.json = {"_meta": {"code", "platform", "browser", "browser_version"},
+Per case: tests/site/golden/<case>.json = {"_meta": {"code", "platform", "machine", "browser", "browser_version"},
 "result": {"stdout": [parsed --json stdout or None per step], "files": {relpath: parsed JSON | SVG text}}}, with
 paths replaced by <OUT>, <FIXTURES>, <ROOT> and the TIMESTAMP_KEYS dropped.
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -116,6 +117,25 @@ def capture_case(case, tool, browser, out):
     return normalize(result, subs)
 
 
+def machine_id():
+    """12 hex chars of a salted sha256 of this machine's id (/etc/machine-id, else the host name), or "" when
+    neither is readable. The golden depends on the machine's fonts and rasteriser, not only on the browser, so
+    tests/test_site_golden.py runs it only on the machine that captured it. The raw id never leaves the machine."""
+    raw = ""
+    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                raw = fh.read().strip()
+        except OSError:
+            continue
+        if raw:
+            break
+    if not raw:
+        import platform
+        raw = platform.node()
+    return hashlib.sha256(f"brand-identity-site-golden\n{raw}".encode()).hexdigest()[:12] if raw else ""
+
+
 def browser_version(browser):
     return subprocess.run([browser, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                           timeout=60).stdout.strip()
@@ -150,7 +170,7 @@ def main(argv=None):
         if not browser:
             raise SystemExit("error: " + render_png.NO_BROWSER)
     browser = os.path.abspath(browser)
-    meta = {"code": args.code, "platform": sys.platform, "browser": home_collapsed(browser),
+    meta = {"code": args.code, "platform": sys.platform, "machine": machine_id(), "browser": home_collapsed(browser),
             "browser_version": browser_version(browser)}
     os.makedirs(args.out, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="bi-golden-") as tmp:

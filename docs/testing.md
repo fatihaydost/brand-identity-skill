@@ -2,7 +2,7 @@
 
 ## Code
 
-- **618 unit tests** (`python -m unittest discover -s tests`), run in CI on Linux, macOS and Windows with Python 3.10
+- **622 unit tests** (`python -m unittest discover -s tests`), run in CI on Linux, macOS and Windows with Python 3.10
   and 3.12. They include the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on
   the fixture pages in `tests/site/fixtures/`, the bundled language data against gflanguages
   (`tests/test_languages_data.py`, needs `requirements-dev.txt`) and the uv re-run of the entry scripts
@@ -12,9 +12,9 @@
   competitors); all 204 output files, stdout and exit codes were identical (PNGs byte for byte, JSON apart from
   timestamps). Live sites vary run to run with either tool.
 - **Site tool golden** (`tests/test_site_golden.py`): six fixture cases of `site_palette.py` compared exactly with
-  JSON captured from the `af7ba40` code (`tools/capture_site_golden.py`). They run when the installed browser has the
-  same major version as the capture (Chrome 158) on the same platform, and skip with both versions in the message
-  otherwise.
+  JSON captured from the `af7ba40` code (`tools/capture_site_golden.py`). They run only on the machine that captured them
+  (`_meta.machine`, a salted hash of its machine id: fonts and rasteriser change the measurements, so CI skips) and
+  with the same browser major version (Chrome 158); otherwise they skip with the reason in the message.
 - **Smoke test** (`python tools/smoke_test.py`): every script runs end to end the way an agent calls it, every agent
   manifest carries the same version, no shipped script disables TLS or pipes a download into a shell, SKILL.md stays
   under 8 KB with a description under 600 characters, and each reference card stays under its byte cap.

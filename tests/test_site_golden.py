@@ -33,6 +33,14 @@ def version_skip(captured, installed):
     return None
 
 
+def machine_skip(captured, here):
+    """None on the machine that captured the golden, else the skip reason (fonts and rasteriser differ elsewhere)."""
+    if not captured or not here or captured != here:
+        return (f"golden captured on another machine ({captured or 'unstamped'}; this one is {here or 'unknown'}): "
+                "its fonts and rasteriser change the measurements")
+    return None
+
+
 class VersionGate(unittest.TestCase):
     """The golden runs within the Chrome major it was captured with; another major skips with the reason."""
 
@@ -50,6 +58,26 @@ class VersionGate(unittest.TestCase):
         self.assertIsNotNone(version_skip("Google Chrome 158.0.8127.88", ""))
 
 
+class MachineGate(unittest.TestCase):
+    """The golden also depends on the capturing machine's fonts and rasteriser: another machine skips (CI too)."""
+
+    def test_same_machine_runs(self):
+        self.assertIsNone(machine_skip("a1b2c3d4e5f6", "a1b2c3d4e5f6"))
+
+    def test_other_machine_skips_with_the_reason(self):
+        why = machine_skip("a1b2c3d4e5f6", "0f0f0f0f0f0f")
+        self.assertIn("another machine", why)
+
+    def test_unstamped_golden_or_unknown_machine_skips(self):
+        self.assertIsNotNone(machine_skip(None, "a1b2c3d4e5f6"))
+        self.assertIsNotNone(machine_skip("a1b2c3d4e5f6", ""))
+
+    def test_machine_id_is_a_short_stable_hash(self):
+        a, b = G.machine_id(), G.machine_id()
+        self.assertEqual(a, b)
+        self.assertRegex(a, r"^([0-9a-f]{12})?$")
+
+
 class SiteGolden(unittest.TestCase):
     def golden(self, name):
         with open(os.path.join(G.GOLDEN, f"{name}.json"), encoding="utf-8") as fh:
@@ -61,6 +89,9 @@ class SiteGolden(unittest.TestCase):
         browser = os.path.expanduser(meta["browser"])
         why = f"golden captured with {meta['browser_version']} on {meta['platform']}"
         if meta["platform"] != sys.platform or not os.path.isfile(browser):
+            self.skipTest(why)
+        why = machine_skip(meta.get("machine"), G.machine_id())
+        if why:
             self.skipTest(why)
         why = version_skip(meta["browser_version"], G.browser_version(browser))
         if why:
