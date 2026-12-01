@@ -28,6 +28,7 @@ import render_png as rp  # noqa: E402
 BROWSER = rp.find_browser()
 HAS_FT = importlib.util.find_spec("fontTools") is not None
 _real_find_spec = importlib.util.find_spec
+_real_typelib = pl._typelib
 
 
 def _offline():
@@ -41,6 +42,7 @@ def _offline():
 
 def _restore():
     kb.importlib.util.find_spec = _real_find_spec
+    pl._typelib = _real_typelib
 
 
 def _copy_demo(tmp):
@@ -555,7 +557,7 @@ class TestKit(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(rb["kit"], "tokens", "only-in-a.txt")))
         self.assertEqual([f["message"] for f in rb["findings"] if f["severity"] == "gate"], [])
         ra = kb.build(os.path.join(self.work, "sets", "A"))
-        self.assertFalse(os.path.exists(marker))  # a rebuild of A starts clean
+        self.assertTrue(os.path.isfile(marker))  # a rebuild of A does not delete a file the kit did not write
         self.assertTrue(ra["passed"])
 
     def test_none_component_pages_omitted(self):
@@ -573,6 +575,79 @@ class TestKit(unittest.TestCase):
         full = [fn(k)["name"] for _g, fn in kb.plan(k, full=True)]
         self.assertIn("grid", full)
         self.assertNotIn("dark-mode", full)
+
+
+def _files_under(root):
+    return {os.path.relpath(os.path.join(r, f), root).replace(os.sep, "/") for r, _d, fs in os.walk(root) for f in fs}
+
+
+@unittest.skipUnless(BROWSER and HAS_FT, "needs a Chromium-based browser and fontTools")
+class TestKitManifest(unittest.TestCase):
+    """kit/<SET>/.manifest.json: the kit deletes only what it wrote and skips a build whose inputs did not change."""
+
+    def setUp(self):
+        _offline()
+        self.addCleanup(_restore)
+        self.tmp = tempfile.mkdtemp(prefix="bi-kitman-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = _copy_demo(self.tmp)
+
+    def _set(self, sid):
+        return os.path.join(self.work, "sets", sid)
+
+    def _manifest(self, sid):
+        with open(os.path.join(self.work, "kit", sid, kb.MANIFEST), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_manifest_lists_what_the_kit_wrote(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        m = self._manifest("A")
+        self.assertEqual(m["schema"], "brand-identity/kit-manifest@1")
+        self.assertEqual(m["files"], sorted(m["files"]))
+        self.assertEqual(set(m["files"]), _files_under(kit) - {kb.MANIFEST})
+        self.assertIn("pages/01-cover.png", m["files"])
+        self.assertFalse(m["full"])
+        self.assertEqual(m["inputs_sha256"], kb.inputs_sha(self._set("A"), False, 1.0))
+
+    def test_rebuild_removes_only_listed_files(self):
+        kit = os.path.join(self.work, "kit", "A")
+        os.makedirs(os.path.join(kit, "source"))
+        for rel in ("source/keep.txt", "notes.md"):
+            with open(os.path.join(kit, rel), "w", encoding="utf-8") as fh:
+                fh.write("mine")
+        full = kb.build(self._set("A"), full=True)
+        self.assertEqual(len(full["pages"]), 13)
+        r = kb.build(self._set("A"))
+        self.assertFalse(r["skipped"])
+        self.assertEqual(len([f for f in os.listdir(os.path.join(kit, "pages")) if f.endswith(".png")]), 8)
+        self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(kit, "notes.md")))
+        self.assertNotIn("notes.md", self._manifest("A")["files"])
+
+    def test_unchanged_kit_is_skipped(self):
+        first = kb.build(self._set("A"))
+        self.assertFalse(first["skipped"])
+        pages = os.path.join(self.work, "kit", "A", "pages")
+        before = {f: os.stat(os.path.join(pages, f)).st_mtime_ns for f in os.listdir(pages)}
+        second = kb.build(self._set("A"))
+        self.assertTrue(second["skipped"])
+        self.assertEqual(second["passed"], first["passed"])
+        self.assertEqual(second["pages"], first["pages"])
+        self.assertEqual(second["pdf"], first["pdf"])
+        self.assertEqual({f: os.stat(os.path.join(pages, f)).st_mtime_ns for f in os.listdir(pages)}, before)
+
+    def test_legacy_kit_folder_without_manifest(self):
+        kit = os.path.join(self.work, "kit", "B")
+        os.makedirs(os.path.join(kit, "pages"))
+        os.makedirs(os.path.join(kit, "source"))
+        for rel in ("pages/99-old.png", "source/keep.txt"):
+            with open(os.path.join(kit, rel), "w", encoding="utf-8") as fh:
+                fh.write("old")
+        kb.build(self._set("B"))
+        self.assertFalse(os.path.exists(os.path.join(kit, "pages", "99-old.png")))
+        self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
+        self.assertNotIn("source/keep.txt", self._manifest("B")["files"])
 
 
 if __name__ == "__main__":

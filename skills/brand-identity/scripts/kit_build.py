@@ -8,8 +8,11 @@ Pages (1920x1080, reference frame: meta strip `→ [ n.m ] SECTION`, `BRAND GUID
   embed code) · 8 Applications (site header, business card, social avatar).
   --full adds grid, iconography, imagery, dark mode and accessibility pages. Pages of `none` components are
   omitted (a `none` logo with an existing asset is still documented).
-Outputs in <work>/kit/<SET>/ (cleaned on every build): pages/NN-*.png, <brand>-guidelines.pdf, logo/ (logolib.variants when installed),
-tokens/ (export_tokens.py + fonts.css), fonts.md (sources, licences, links; never font files).
+Outputs in <work>/kit/<SET>/: pages/NN-*.png, <brand>-guidelines.pdf, logo/ (logolib.variants when installed),
+tokens/ (export_tokens.py + fonts.css), fonts.md (sources, licences, links; never font files), and .manifest.json
+(the files the kit wrote and the hash of its inputs). A rebuild deletes only the files its manifest lists (no
+manifest: the pages/, tokens/ and logo/ trees, *-guidelines.pdf and fonts.md); a kit whose inputs did not change is
+not built again (delete .manifest.json to force it).
 Gates: every face loaded and used by its role, no text overflow, text contrast, logo >= min size, PDF fonts
 embedded (FontFile2/3, no Type3), expected page count, no external requests in the HTML.
 
@@ -37,6 +40,7 @@ if __name__ == "__main__":
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import colorlib  # noqa: E402
+import freshness  # noqa: E402
 import identitylib  # noqa: E402
 import presentlib as pl  # noqa: E402
 import render_png  # noqa: E402
@@ -44,6 +48,8 @@ import render_png  # noqa: E402
 e = pl.e
 W, H = 1920, 1080
 VERSION = "1.0"
+MANIFEST = ".manifest.json"
+MANIFEST_SCHEMA = "brand-identity/kit-manifest@1"
 WEIGHT_NAMES = {100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold",
                 700: "Bold", 800: "ExtraBold", 900: "Black"}
 ALPHA = "".join(c + c.lower() for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -949,16 +955,126 @@ def _tokens(k, kit):
     return written
 
 
+def inputs_sha(set_dir, full, scale):
+    """Hash of everything the kit is made from: its HTML with the date fixed, the bytes of the font faces and the
+    palette file, the identity without its audit and derived, the tool fingerprint, --full and the scale."""
+    k = Kit(set_dir)  # a Kit of its own: build_html adds to k.findings
+    html_dir = os.path.join(k.info["work"], ".cache")
+    html, _n = build_html(k, full, html_dir, freshness.DATE_SENTINEL)
+    files = [f["path"] for f in k.faces]
+    if k.pal:
+        files.append(os.path.join(k.info["dir"], k.ident.get("palette") or "palette.json"))
+    ident = {key: v for key, v in k.ident.items() if key not in ("audit", "derived")}
+    return freshness.sha_json({"html": freshness.sha_text(html), "files": freshness.sha_files(files), "ident": ident,
+                               "tool": freshness.tool_fingerprint(), "full": full, "scale": scale})
+
+
+def _inside(kit, rel):
+    """Absolute path of a manifest entry, or None when it is absolute or leaves the kit folder."""
+    if not isinstance(rel, str) or not rel or os.path.isabs(rel) or re.match(r"^[A-Za-z]:", rel):
+        return None
+    p = os.path.normpath(os.path.join(kit, rel))
+    try:
+        return p if os.path.commonpath([p, kit]) == kit and p != kit else None
+    except ValueError:
+        return None
+
+
+def _read_manifest(kit):
+    data = freshness.read_cache(os.path.join(kit, MANIFEST))
+    if not (isinstance(data, dict) and isinstance(data.get("files"), list) and isinstance(data.get("result"), dict)):
+        return None
+    return data
+
+
+def _rel(kit, p):
+    """A path under the kit as a POSIX path relative to it; anything else (a message) unchanged."""
+    if isinstance(p, str) and os.path.isabs(p):
+        p2 = os.path.normpath(p)
+        try:
+            if os.path.commonpath([p2, kit]) == kit and p2 != kit:
+                return os.path.relpath(p2, kit).replace(os.sep, "/")
+        except ValueError:  # another drive
+            pass
+    return p
+
+
+def _abs(kit, r):
+    if isinstance(r, str) and not os.path.isabs(r):
+        p = _inside(kit, r)
+        if p and os.path.exists(p):
+            return p
+    return r
+
+
+_RESULT_PATHS = ("pages", "pdf", "fonts_md", "tokens")
+
+
+def _result_to(fn, kit, result):
+    out = dict(result)
+    for key in _RESULT_PATHS:
+        v = out.get(key)
+        out[key] = [fn(kit, x) for x in v] if isinstance(v, list) else fn(kit, v)
+    return out
+
+
+def _clean(kit, manifest):
+    """Delete what the previous build wrote: the manifest's files (none outside the kit), then the emptied pages/,
+    tokens/, logo/ folders. Without a manifest (a v1.1 kit): the pages/, tokens/ and logo/ trees and the root's
+    *-guidelines.pdf and fonts.md. Nothing else is deleted."""
+    trees = ("pages", "tokens", "logo")
+    if manifest is None:
+        for d in trees:
+            shutil.rmtree(os.path.join(kit, d), ignore_errors=True)
+        for name in os.listdir(kit):
+            p = os.path.join(kit, name)
+            if (name.endswith("-guidelines.pdf") or name == "fonts.md") and os.path.isfile(p):
+                os.remove(p)
+        return
+    for rel in manifest["files"]:
+        p = _inside(kit, rel)
+        if p and os.path.isfile(p):
+            os.remove(p)
+    for d in trees:
+        top = os.path.join(kit, d)
+        for root, _dirs, _files in os.walk(top, topdown=False):
+            try:
+                os.rmdir(root)  # only when empty
+            except OSError:
+                pass
+
+
+def _snapshot(kit):
+    out = {}
+    for root, _dirs, files in os.walk(kit):
+        for f in files:
+            st = os.stat(os.path.join(root, f))
+            out[os.path.relpath(os.path.join(root, f), kit).replace(os.sep, "/")] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
 def build(set_dir, full=False, scale=1.0, date_str=None):
-    """Build the kit for one set. Returns {pages, pdf, fonts_md, tokens, logo, findings, passed}."""
+    """Build the kit for one set. Returns {kit, html, pages, pdf, pdf_fonts, fonts_md, tokens, logo, findings, passed,
+    skipped}. When kit/<SET>/.manifest.json records the same inputs hash and every file it lists exists, nothing is
+    written and the recorded result comes back (skipped True)."""
     k = Kit(set_dir)
     work = k.info["work"]
     kit = os.path.join(work, "kit", k.ident["set"]["id"])  # one folder per set: no files leak between kits
+    html_path = os.path.join(work, ".cache", f"kit-{k.ident['set']['id']}.html")
+    try:
+        h = inputs_sha(set_dir, full, scale)
+    except Exception:  # noqa: BLE001 - unknown inputs: the kit is built and never counted as fresh
+        h = None
+    manifest = _read_manifest(kit) if os.path.isdir(kit) else None
+    if (h and manifest and manifest.get("inputs_sha256") == h
+            and all(_inside(kit, r) and os.path.isfile(_inside(kit, r)) for r in manifest["files"])):
+        res = _result_to(_abs, kit, manifest["result"])
+        return {"kit": kit, "html": html_path, **res, "skipped": True}
     if os.path.isdir(kit):
-        shutil.rmtree(kit)  # a rebuild starts clean (logolib variants, tokens, pages are all regenerated)
+        _clean(kit, manifest)
     pages_dir = os.path.join(kit, "pages")
     os.makedirs(pages_dir, exist_ok=True)
-    html_path = os.path.join(work, ".cache", f"kit-{k.ident['set']['id']}.html")
+    before = _snapshot(kit)
     os.makedirs(os.path.dirname(html_path), exist_ok=True)
     html, n = build_html(k, full, os.path.dirname(html_path), date_str)
     with open(html_path, "w", encoding="utf-8") as fh:
@@ -991,8 +1107,14 @@ def build(set_dir, full=False, scale=1.0, date_str=None):
     findings += k.tr.findings("kit")  # after every page, fonts.md and swatches.html asked for their text
     logo = _logo_files(k, kit)
     gates = [f for f in findings if f["severity"] == "gate"]
-    return {"kit": kit, "html": html_path, "pages": res.get("pages") or [], "pdf": res.get("pdf"), "pdf_fonts": res.get("pdf_fonts"),
-            "fonts_md": fmd, "tokens": tokens, "logo": logo, "findings": findings, "passed": not gates}
+    result = {"pages": res.get("pages") or [], "pdf": res.get("pdf"), "fonts_md": fmd, "tokens": tokens,
+              "logo": logo, "findings": findings, "passed": not gates, "pdf_fonts": res.get("pdf_fonts")}
+    after = _snapshot(kit)
+    written = sorted(r for r, st in after.items() if r != MANIFEST and before.get(r) != st)
+    freshness.write_if_changed(os.path.join(kit, MANIFEST), {  # inputs_sha256 None (unknown inputs): never fresh
+        "schema": MANIFEST_SCHEMA, "inputs_sha256": h, "full": bool(full), "files": written,
+        "result": json.loads(json.dumps(_result_to(_rel, kit, result), default=str))})
+    return {"kit": kit, "html": html_path, **result, "skipped": False}
 
 
 def cli_kit(args):
@@ -1004,7 +1126,10 @@ def cli_kit(args):
         print(f"error: {exc}", file=sys.stderr)
         return 1
     gates = [f for f in r["findings"] if f["severity"] == "gate"]
-    print(f"kit: {r['kit']} ({len(r['pages'])} pages)")
+    if r.get("skipped"):
+        print(f"kit: {r['kit']} ({len(r['pages'])} pages, up to date)")
+    else:
+        print(f"kit: {r['kit']} ({len(r['pages'])} pages)")
     print(f"pdf: {r['pdf']}")
     print(f"fonts: {r['fonts_md']}  tokens: {len(r['tokens'])} file(s)  logo: {r['logo']}")
     if gates:
