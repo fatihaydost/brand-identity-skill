@@ -158,11 +158,11 @@ Component state's authority after `init` is each `identity.json` (copied from th
   date never enters a hash: a new day alone redraws nothing. The hashes are kept with their outputs and readable as
   JSON: the card in `.cache/cards/<SET>.json`, the board and review in `.cache/board.json`, the set build in
   `.cache/build/<SET>.json` (sets.json entry, brief, identity.json without `audit`/`derived`, the bytes of
-  palette.json, `type/fonts.json` and its font files, each role's own `type.<role>.file`, the non-PNG files under
-  `logo/`, component sources, `site/logo.svg`, `site/competitors.json`, tool fingerprint), the kit in
-  `kit/<SET>/.manifest.json` (§7.3). An output whose hash is unchanged is skipped; an input that cannot be read
-  counts as stale. Palette change → logo re-coloured, not re-drawn; type change → wordmark and lockups rebuilt,
-  symbol kept.
+  palette.json, `type/fonts.json` and its font files, each role's own `type.<role>.file` with the font and licence
+  files beside it, the non-PNG files under `logo/`, component sources, `site/logo.svg`, `site/competitors.json`,
+  tool fingerprint), the kit in `kit/<SET>/.manifest.json` (§7.3). An output whose hash is unchanged is skipped; an
+  input that cannot be read counts as stale. Palette change → logo re-coloured, not re-drawn; type change → wordmark
+  and lockups rebuilt, symbol kept.
 - A build with nothing changed writes nothing (no file in the work folder changes). This holds for builds without
   `brief.site`: a site build re-runs `site apply`, which rewrites `site/apply.json` and the shot PNGs, so the board
   is redrawn once.

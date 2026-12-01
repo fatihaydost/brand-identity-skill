@@ -497,13 +497,24 @@ def canon_license(text):
     return text
 
 
+FONT_SUFFIXES = (".ttf", ".otf", ".woff", ".woff2")  # a user font's same-folder siblings _target weighs
+LICENSE_FILE = re.compile(r"(ofl|license|licence|copying)", re.I)  # licence texts _sibling_license reads
+
+
+def sibling_files(path):
+    """The files next to a user font that the audit reads: font files and licence texts, sorted."""
+    folder = Path(path).parent
+    return sorted(str(q) for q in folder.iterdir()
+                  if q.is_file() and (q.suffix.lower() in FONT_SUFFIXES or LICENSE_FILE.match(q.name)))
+
+
 def _sibling_license(path, family):
     """Licence id from a licence text next to a user font (OFL.txt, OFL-<Family>.txt, LICENSE...), or None.
 
     A file naming another family is ignored; with several candidates the one naming this family wins."""
     texts = []
     for q in Path(path).parent.iterdir():
-        if q.is_file() and re.match(r"(ofl|license|licence|copying)", q.name, re.I) and q.stat().st_size < 200_000:
+        if q.is_file() and LICENSE_FILE.match(q.name) and q.stat().st_size < 200_000:
             try:
                 texts.append((q.name, q.read_text(encoding="utf-8", errors="replace")))
             except OSError:
@@ -570,7 +581,7 @@ def _target(family_or_path):
     if p.is_file():
         info = typelib.font_info(p)
         fam = info["names"]["family"] or p.stem
-        sibs = [q for q in p.parent.iterdir() if q.suffix.lower() in (".ttf", ".otf", ".woff", ".woff2")]
+        sibs = [q for q in p.parent.iterdir() if q.suffix.lower() in FONT_SUFFIXES]
         same = []
         from fontTools.ttLib import TTFont
         for q in sibs:

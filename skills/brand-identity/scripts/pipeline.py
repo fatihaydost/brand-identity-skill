@@ -493,13 +493,15 @@ def _set_hash(work, set_dir, entry, brief):
         ty = ident.get("type") if isinstance(ident.get("type"), dict) else {}
         user_fonts = [os.path.expanduser(ty[r]["file"]) for r in ROLES  # as typelib.resolve_font opens them
                       if isinstance(ty.get(r), dict) and ty[r].get("file")]
+        fa = _optional("font_audit")
+        siblings = sorted({q for p in user_fonts if fa and os.path.isfile(p) for q in fa.sibling_files(p)})
         files = [os.path.join(set_dir, ident.get("palette") or "palette.json"), fonts_path,
-                 *(fonts[r].get("file") for r in sorted(fonts)), *user_fonts,
+                 *(fonts[r].get("file") for r in sorted(fonts)), *user_fonts, *siblings,
                  *(os.path.join(logo_dir, r) for r in rels if not r.lower().endswith(".png")), *sources,
                  os.path.join(work, "site", "logo.svg"), os.path.join(work, "site", "competitors.json")]
         return freshness.sha_json({"entry": entry, "brief": brief,
                                    "identity": {k: v for k, v in ident.items() if k not in ("audit", "derived")},
-                                   "logo": rels, "files": freshness.sha_files(files),
+                                   "logo": rels, "font_siblings": siblings, "files": freshness.sha_files(files),
                                    "tool": freshness.tool_fingerprint()})
     except Exception:  # noqa: BLE001 - an input we cannot read makes the set stale
         return None
@@ -509,9 +511,10 @@ def set_inputs_sha(work, set_dir, entry, brief):
     """Hash of everything one set's build reads and writes: its sets.json entry and the brief as given, its
     identity.json without the audit and derived (those depend on other sets and the card), the bytes of
     palette.json, type/fonts.json and each font file it lists, each role's own font file (`type.<role>.file`; a
-    variable one is listed in fonts.json only as its cached instance), every non-PNG file under logo/ (all file
-    names under logo/; PNGs by name only: they are generated and not byte-deterministic, and a kept raster logo is
-    byte-hashed through `components.logo.source`), each component's source file, site/logo.svg and
+    variable one is listed in fonts.json only as its cached instance) with the names and bytes of the font and
+    licence files beside it (font_audit reads those for the weight count and the licence), every non-PNG file under
+    logo/ (all file names under logo/; PNGs by name only: they are generated and not byte-deterministic, and a kept
+    raster logo is byte-hashed through `components.logo.source`), each component's source file, site/logo.svg and
     site/competitors.json, and the tool fingerprint. An input that cannot be read gives a value no other call
     returns (the set counts as stale)."""
     return _set_hash(work, set_dir, entry, brief) or "unreadable:" + os.urandom(16).hex()

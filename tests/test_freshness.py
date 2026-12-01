@@ -225,6 +225,25 @@ class SetHashFiles(unittest.TestCase):
             fh.write(b"\0")
         self.assertNotEqual(first, self.sha())
 
+    def test_user_font_siblings_count(self):
+        """font_audit reads same-folder font files (weight count) and licence texts next to a user font."""
+        folder = os.path.join(self.tmp, "brand-fonts")
+        os.makedirs(folder)
+        font = os.path.join(folder, "Brand-VF.ttf")
+        shutil.copyfile(os.path.join(cbk.ROOT, "tests", "fixtures", "fonts", "Outfit[wght].ttf"), font)
+        with open(os.path.join(self.set_dir, "identity.json"), "w", encoding="utf-8") as fh:
+            json.dump({"type": {"display": {"family": "Brand", "file": font}}}, fh)
+        for name, counts in (("notes.txt", False), ("Brand-Bold.otf", True), ("OFL.txt", True)):
+            with self.subTest(name):
+                before = self.sha()
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+                named = self.sha()
+                self.assertEqual(counts, before != named)
+                with open(os.path.join(folder, name), "a", encoding="utf-8") as fh:
+                    fh.write("y")  # the bytes count too, not only the name
+                self.assertEqual(counts, named != self.sha())
+
     def test_unreadable_identity_is_never_equal(self):
         self.assertNotEqual(self.sha(), self.sha())
 
