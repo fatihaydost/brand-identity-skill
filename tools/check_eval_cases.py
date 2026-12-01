@@ -104,8 +104,10 @@ def parse(text):
             if any(n.strip() for n in nested):
                 raise ValueError(f"indented lines after {key}: {rest}")
             data[key] = scalar(rest)
-        else:
+        elif any(n.strip() for n in nested):
             data[key] = parse("\n".join(n.strip() for n in nested))
+        else:
+            data[key] = None
     return data
 
 
@@ -194,7 +196,8 @@ def check_case(case, scaffold):
             problems.append(f"case.yaml schema_version is {meta.get('schema_version')!r}, not '1.1'")
         if meta.get("name") != name:
             problems.append(f"case.yaml name {meta.get('name')!r} differs from the folder")
-        if not str(meta.get("expected_outcome", "")).strip():
+        outcome = meta.get("expected_outcome")
+        if not isinstance(outcome, str) or not outcome.strip():
             problems.append("case.yaml has no expected_outcome")
 
     graders = []

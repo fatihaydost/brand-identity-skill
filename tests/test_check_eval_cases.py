@@ -31,6 +31,14 @@ def drop_schema_version(evals):
     edit(os.path.join(evals, "negative-css-bug", "case.yaml"), 'schema_version: "1.1"\n', "")
 
 
+def empty_expected_outcome(evals):
+    path = os.path.join(evals, "negative-css-bug", "case.yaml")
+    with open(path, encoding="utf-8") as fh:
+        head = fh.read().split("expected_outcome:", 1)[0]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(head + "expected_outcome:\n")
+
+
 def drop_llm_focus(evals):
     edit(os.path.join(evals, "create-site-keep-logo", "graders", "checkpoint-message.md"), "focus: trace\n", "")
 
@@ -62,6 +70,7 @@ class CheckEvalCases(unittest.TestCase):
         for corrupt, needle in (
             (add_name_setting, "unknown settings"),
             (drop_schema_version, "case.yaml"),
+            (empty_expected_outcome, "expected_outcome"),
             (drop_llm_focus, "llm block"),
             (drop_scaffold_script, "scaffold"),
             (bad_case_name, "case name"),
