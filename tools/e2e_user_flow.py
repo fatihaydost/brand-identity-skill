@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Run the skill end to end the way a user does: init, draft, logos, build, kit, site extract.
+"""Run the skill's command flow end to end: init, draft, logos, build, kit, site extract.
 
-  python tools/e2e_user_flow.py [--runner uv|python] [--requirements FILE] [--work DIR]
+  python tools/e2e_user_flow.py [--runner uv|hop|python] [--requirements FILE] [--work DIR]
                                 [--known-issue STEP=REASON]... [--json FILE]
 
-Each step runs `brand.py` in a fresh interpreter (`uv run --no-project --with-requirements FILE python`, or this
-Python with --runner python) and is ok when it exits 0 and wrote its expected files. The draft uses the fixture
-fonts (no downloads); site extract reads tests/site/fixtures/cafe.html from a local HTTP server.
-A failing step named by --known-issue is reported as KNOWN and does not fail the run. Exit 0 when every step is ok
-or known, 1 otherwise.
+Each step runs `brand.py` in a fresh interpreter and is ok when it exits 0 within 600 s (a timed-out step exits
+124) and wrote its expected files. Runners:
+  uv      `uv run --no-project --with-requirements FILE python brand.py`: the environment the scripts build for
+          themselves when their packages are missing, started directly;
+  hop     the python of a clean venv (no packages), so brand.py's own self-install (pydeps.ensure) re-runs it
+          through uv with requirements.txt, the path a user without the packages takes on first use;
+          --requirements is not used;
+  python  this Python.
+The draft uses the fixture fonts (no downloads); site extract reads tests/site/fixtures/cafe.html from a local HTTP
+server. A failing step named by --known-issue is reported as KNOWN (and as a GitHub warning annotation) and does
+not fail the run. Exit 0 when every step is ok or known, 1 otherwise.
 """
 import argparse
 import functools
@@ -31,7 +37,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "skills", "brand-identity", "scripts"))
 
 import bench_build  # noqa: E402
+import pydeps  # noqa: E402
 import render_png  # noqa: E402
+
+STEP_TIMEOUT = 600  # seconds per step
 
 STEPS = ("init", "draft", "logos", "build", "kit", "site-extract")
 NAME = "E2E Flow"
@@ -62,10 +71,52 @@ def verdict(results, known):
     return code, lines
 
 
-def _command(runner, requirements):
+def report(lines):
+    """Print the verdict lines; a fired known issue also becomes a GitHub warning annotation."""
+    for line in lines:
+        print(line)
+        if line.startswith("KNOWN "):
+            print(f"::warning title=Known issue::{line[len('KNOWN '):]}")
+
+
+def _command(runner, requirements, hop_python=None):
     if runner == "uv":
         return ["uv", "run", "--no-project", "--with-requirements", requirements, "python", BRAND]
+    if runner == "hop":
+        return [hop_python, BRAND]
     return [sys.executable, BRAND]
+
+
+def clean_venv(path):
+    """Create a venv without packages at `path`; returns its python."""
+    subprocess.run([sys.executable, "-m", "venv", path], check=True)
+    return os.path.join(path, "Scripts", "python.exe") if os.name == "nt" else os.path.join(path, "bin", "python")
+
+
+def step_env(runner):
+    """Environment for the steps: for hop without the re-run marker, so pydeps.ensure() hops; else inherited."""
+    if runner != "hop":
+        return None
+    return {k: v for k, v in os.environ.items() if k != pydeps.ENV_FLAG}
+
+
+def run_step(cmd, args, cwd=None, env=None, timeout=STEP_TIMEOUT):
+    """Run `cmd args`; its exit code, or 124 when it runs past `timeout` seconds. Output goes to stderr on failure.
+
+    The output is read from a file, not a pipe, so a browser left behind by a killed step cannot block the read.
+    """
+    with tempfile.TemporaryFile() as out:
+        try:
+            code = subprocess.run([*cmd, *args], cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
+                                  timeout=timeout).returncode
+            status = f"exit {code}"
+        except subprocess.TimeoutExpired:
+            code, status = 124, f"timed out after {timeout} s"
+        if code != 0:
+            out.seek(0)
+            text = out.read().decode("utf-8", "replace")
+            sys.stderr.write(f"$ brand.py {' '.join(args)} -> {status}\n{text}\n")
+    return code
 
 
 def browser_version(browser):
@@ -114,7 +165,7 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def flow(cmd, base):
+def flow(cmd, base, env=None):
     """Run the six steps under `base`; returns one result per step."""
     work = os.path.join(base, "brand-identity", SLUG)
     results = []
@@ -130,11 +181,7 @@ def flow(cmd, base):
                         "missing": _missing(work, name)})
 
     def run(*args, cwd=None):
-        r = subprocess.run([*cmd, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace")
-        if r.returncode != 0:
-            sys.stderr.write(f"$ brand.py {' '.join(args)} -> exit {r.returncode}\n{r.stdout}{r.stderr}\n")
-        return r.returncode
+        return run_step(cmd, args, cwd=cwd, env=env)
 
     def draft():
         with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
@@ -166,7 +213,7 @@ def _known(pairs, ap):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--runner", choices=["uv", "python"], default="uv")
+    ap.add_argument("--runner", choices=["uv", "hop", "python"], default="uv")
     ap.add_argument("--requirements", default="requirements.txt", metavar="FILE",
                     help="requirements file for --runner uv (default: requirements.txt)")
     ap.add_argument("--work", metavar="DIR", help="run here and keep the files (default: a temporary folder)")
@@ -178,17 +225,23 @@ def main(argv=None):
     requirements = os.path.abspath(a.requirements)
     base = os.path.abspath(a.work) if a.work else tempfile.mkdtemp(prefix="bi-e2e-")
     os.makedirs(base, exist_ok=True)
+    venv = tempfile.mkdtemp(prefix="bi-e2e-hop-") if a.runner == "hop" else None
     try:
-        results = flow(_command(a.runner, requirements), base)
+        hop_python = clean_venv(venv) if venv else None
+        results = flow(_command(a.runner, requirements, hop_python), base, step_env(a.runner))
     finally:
+        if venv:
+            shutil.rmtree(venv, ignore_errors=True)
         if not a.work:
             shutil.rmtree(base, ignore_errors=True)
     code, lines = verdict(results, known)
-    print("\n".join(lines))
+    report(lines)
     if a.json:
-        summary = {"runner": a.runner, "requirements": requirements if a.runner == "uv" else None,
+        used = {"uv": requirements, "hop": pydeps.requirements()}.get(a.runner)
+        summary = {"runner": a.runner, "requirements": used,
                    "python": platform.python_version(), "platform": platform.platform(),
-                   "browser_version": browser_version(render_png.find_browser()), "results": results, "known": known}
+                   "browser_version": browser_version(render_png.find_browser()), "results": results, "known": known,
+                   "verdict": lines}
         with open(a.json, "w", encoding="utf-8") as fh:
             json.dump(summary, fh, indent=1)
             fh.write("\n")

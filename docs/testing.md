@@ -2,7 +2,7 @@
 
 ## Code
 
-- **640 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
+- **647 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
   the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on the fixture pages in
   `tests/site/fixtures/`, the bundled language data against gflanguages (`tests/test_languages_data.py`, needs
   `requirements-dev.txt`) and the uv re-run of the entry scripts (`tests/test_pydeps.py`).
@@ -32,22 +32,31 @@ Three layers, in `.github/workflows/`:
 
 | Layer | When | Runners | Python | Dependencies | What runs |
 |---|---|---|---|---|---|
-| `fast-gate` (`ci.yml`) | every PR, push to `main`, by hand | Ubuntu | 3.13 | locked | unit tests with the browser hidden (`BRAND_IDENTITY_BROWSER=none`, the browser tests skip), the smoke test with `claude plugin validate --strict`, the eval case check (`tools/check_eval_cases.py --scaffold`) |
-| `platform (<os>, <python>)` (`ci.yml`, after the fast gate) | same | Ubuntu, macOS, Windows | 3.10, 3.13 | locked | all unit tests with the runner's Chrome, the smoke test, the end-to-end user flow (`tools/e2e_user_flow.py`: init, draft, logos, build, kit, site extract through `uv run`, as SKILL.md calls the scripts); the Chrome version is logged and the flow's JSON goes into the job summary |
-| `nightly` (`nightly.yml`) | Mondays 06:00 UTC, by hand | Ubuntu, macOS, Windows | 3.10, 3.14 | newest in the `>=` ranges | all unit tests with the network tests (`BI_NETWORK_TESTS=1`), the smoke test, the end-to-end flow on `requirements.txt` |
+| `fast-gate` (`ci.yml`) | every PR (a first-time contributor's after a maintainer approves the run), push to `main`, by hand | Ubuntu | 3.13 | locked | unit tests with the browser hidden (`BRAND_IDENTITY_BROWSER=none`, the browser tests skip), the smoke test with `claude plugin validate --strict`, the eval case check (`tools/check_eval_cases.py --scaffold`) |
+| `platform (<os>, <python>)` (`ci.yml`, after the fast gate) | same | Ubuntu, macOS, Windows | 3.10, 3.13 | locked | all unit tests with the runner's Chrome, the smoke test, the end-to-end user flow (`tools/e2e_user_flow.py`: init, draft, logos, build, kit, site extract, each `brand.py` command through `uv run --no-project --with-requirements requirements-ci.lock`, the environment the scripts build for themselves when their packages are missing); the Chrome version is logged and the flow's JSON goes into the job summary |
+| `nightly` (`nightly.yml`) | Mondays 06:00 UTC, by hand | Ubuntu, macOS, Windows | 3.10, 3.14 | newest in the `>=` ranges | all unit tests with the network tests (`BI_NETWORK_TESTS=1`), the smoke test, the end-to-end flow started from a clean venv (`--runner hop`), so `brand.py` installs its own packages through uv from `requirements.txt` the way it does for a user on first use |
 
-On Windows the flow's `site extract` step is known issue #8 (Chrome sandbox crash): if it fails it is reported as
-KNOWN and does not fail the job. A failed platform or nightly job keeps the flow's work folder and JSON as an
-artifact for 7 days. When the nightly fails, its `report` job opens one issue labelled `ci-nightly`, or comments on
-the open one; the next green nightly closes it. An upstream release that breaks the skill turns the nightly red, not
-the PRs.
+The self-install hop (`pydeps.ensure()` re-running a script through uv when its packages are missing) runs for real
+only in the nightly flow; on PRs it is covered by `tests/test_pydeps.py` with a stand-in uv (not on Windows).
+
+Each flow step has a 600 s limit; a step that runs past it fails with exit 124. On Windows the flow's `site extract`
+step is known issue #8 (Chrome sandbox crash): if it fails it is reported as KNOWN (a warning annotation and a
+`verdict` line in the JSON) and does not fail the job. The flow runs even when an earlier unit-test step failed.
+When the flow fails, a known issue fires or the job fails or is cancelled (a timeout), the job keeps the flow's work
+folder and JSON, as far as they exist, as an artifact for 7 days; a job that fails in setup or install, before the
+flow starts, keeps only its log.
+When the nightly ends in anything but success (a failure, a timeout, a cancelled run), its `report` job opens one
+issue labelled `ci-nightly`, or comments on the open one; the next green nightly closes it. The `report` job acts only
+on `main` of this repository. An upstream release that breaks the skill turns the nightly red, not the PRs. GitHub
+pauses scheduled workflows in a public repository after 60 days without activity, so the watch can stop without a red
+mark.
 
 What CI does not check:
 
 - **Agent behaviour** (how an agent follows SKILL.md): the skill-creator evals in `skills/brand-identity/evals/`,
   run in Claude Code. CI only checks that the cases are well formed.
 - **Users' machines** (other browsers, distributions, proxies): reported through issues or volunteer runs.
-- **The site tool golden**: it runs only on the machine that captured it, see below.
+- **The site tool golden**: it runs only on the machine that captured it, see above.
 
 **Refreshing the lock:** run the `uv pip compile` command above, run the tests, and commit the new
 `requirements-ci.lock` on its own. Do it on purpose, for example when the nightly shows a newer release working.

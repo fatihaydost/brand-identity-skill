@@ -60,10 +60,10 @@ Board + table (+ site preview). **Stop and wait for the user's pick.** Then the 
 ```
 .claude-plugin/{plugin.json, marketplace.json}  .codex-plugin/plugin.json  .agents/plugins/marketplace.json  .antigravity-plugin/plugin.json  .cursor-plugin/plugin.json  gemini-extension.json   # name "brand-identity", one version (smoke test)
 .claude/ (.gitkeep, eval guard)   .github/workflows/{ci.yml, nightly.yml}
-README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt
+README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt  requirements-ci.lock
 docs/{architecture.md, testing.md}
 tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalog.py, export_languages.py, measure_run.py,
-               ai_defaults_experiment.py}
+               ai_defaults_experiment.py, check_eval_cases.py, e2e_user_flow.py, bench_build.py, capture_site_golden.py}
 tests/   tests/fixtures/fonts/{Arvo-Regular.ttf (static, lacks Turkish), Outfit[wght].ttf (variable), OFL-*.txt}
 skills/brand-identity/
   SKILL.md (≤ 8 KB)   references/*.md (§8)   scripts/ (§4)   agents/openai.yaml

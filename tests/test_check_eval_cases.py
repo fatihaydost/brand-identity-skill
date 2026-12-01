@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EVALS = os.path.join(ROOT, "skills", "brand-identity", "evals")
@@ -47,6 +48,11 @@ def drop_scaffold_script(evals):
     os.remove(os.path.join(evals, "create-site-keep-logo", "place-files.sh"))
 
 
+def broken_regex(evals):
+    edit(os.path.join(evals, "create-site-keep-logo", "graders", "sets-json-schema.md"),
+         "pattern: '\"schema\"", "pattern: '(\"schema\"")
+
+
 def bad_case_name(evals):
     os.rename(os.path.join(evals, "negative-css-bug"), os.path.join(evals, "Bad_Name"))
 
@@ -66,6 +72,15 @@ class CheckEvalCases(unittest.TestCase):
     def test_shipped_scaffolds_place_their_files(self):
         self.assertEqual(cec.check(EVALS, scaffold=True), [])
 
+    @unittest.skipIf(os.name == "nt", "the scaffold scripts are bash")
+    def test_scaffold_timeout_is_a_problem(self):
+        with mock.patch.object(cec, "SCAFFOLD_TIMEOUT", 1):
+            evals = self.copy_cases()
+            with open(os.path.join(evals, "create-site-keep-logo", "place-files.sh"), "a", encoding="utf-8") as fh:
+                fh.write("\nsleep 30\n")
+            problems = cec.check(evals, scaffold=True)
+        self.assertEqual(problems, ["create-site-keep-logo: scaffold place-files.sh timed out after 1 s"])
+
     def test_reports_each_rule(self):
         for corrupt, needle in (
             (add_name_setting, "unknown settings"),
@@ -74,6 +89,7 @@ class CheckEvalCases(unittest.TestCase):
             (drop_llm_focus, "llm block"),
             (drop_scaffold_script, "scaffold"),
             (bad_case_name, "case name"),
+            (broken_regex, "does not compile"),
         ):
             with self.subTest(corrupt.__name__):
                 evals = self.copy_cases()

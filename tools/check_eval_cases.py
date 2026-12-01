@@ -8,9 +8,10 @@ README.md) are not. Per case:
   name        ^[a-z][a-z0-9-]*$ and not a reserved word (results, mocks, node_modules, files, true, false, null)
   prompt.md   starts with a --- settings block, keys within tags/max_turns/timeout_seconds/allowed_tools, body not empty
   case.yaml   schema_version "1.1", name = folder name, expected_outcome filled
-  graders/    at least one *.md, each with a --- block; type: llm needs focus: trace and weight: 1
+  graders/    at least one *.md, each with a --- block; type: llm needs focus: trace and weight: 1; a type: regex
+              pattern must compile with Python's re
   scaffold    files/ needs context.scaffold_script: place-files.sh; a named scaffold_script must exist
---scaffold also runs each scaffold_script with bash in a temporary folder: the files on the prompt's
+--scaffold also runs each scaffold_script with bash in a temporary folder (60 s limit): the files on the prompt's
 `Input files:` line must be placed there, and every `type: regex` grader with `target.source: file` whose path
 does not start with brand-identity/ must match the placed file.
 The settings blocks and case.yaml are read with a small parser for the YAML subset these files use (plain
@@ -34,6 +35,7 @@ SETTINGS = {"tags", "max_turns", "timeout_seconds", "allowed_tools"}
 KEY = re.compile(r"^([A-Za-z_][\w-]*):(?:\s+(.*))?$")
 BLOCK = re.compile(r"^---\n(.*?)^---[ \t]*$\n?(.*)", re.S | re.M)
 REGEX_FLAGS = {"i": re.I, "m": re.M, "s": re.S, "x": re.X}
+SCAFFOLD_TIMEOUT = 60  # seconds
 
 
 def split_items(text):
@@ -124,11 +126,23 @@ def read(path):
         return fh.read()
 
 
+def regex(settings):
+    """The compiled pattern of a `type: regex` grader (re.error when Python cannot compile it)."""
+    flags = 0
+    for letter in str(settings.get("flags", "")):
+        flags |= REGEX_FLAGS.get(letter, 0)
+    return re.compile(str(settings.get("pattern", "")), flags)
+
+
 def check_scaffold(case, script, body, graders):
     """Run the scaffold in a temporary folder; return problems with the files it places."""
     problems = []
     with tempfile.TemporaryDirectory() as work:
-        run = subprocess.run(["bash", os.path.join(case, script)], cwd=work, capture_output=True, text=True)
+        try:
+            run = subprocess.run(["bash", os.path.join(case, script)], cwd=work, capture_output=True, text=True,
+                                 timeout=SCAFFOLD_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return [f"scaffold {script} timed out after {SCAFFOLD_TIMEOUT} s"]
         if run.returncode:
             return [f"scaffold {script} failed ({run.returncode}): {run.stderr.strip()}"]
         listed = re.search(r"^Input files: (.+)$", body, re.M)
@@ -146,10 +160,7 @@ def check_scaffold(case, script, body, graders):
             if not os.path.isfile(placed):
                 problems.append(f"graders/{grader}: regex target {path} not placed by {script}")
                 continue
-            flags = 0
-            for letter in str(settings.get("flags", "")):
-                flags |= REGEX_FLAGS.get(letter, 0)
-            found = re.search(str(settings.get("pattern", "")), read(placed), flags) is not None
+            found = regex(settings).search(read(placed)) is not None
             if found != (settings.get("match", "contains") != "not_contains"):
                 problems.append(f"graders/{grader}: regex does not hold on the placed {path}")
     return problems
@@ -215,6 +226,12 @@ def check_case(case, scaffold):
             problems.append(f"graders/{grader}: no --- block")
             continue
         settings = parsed[0]
+        if settings.get("type") == "regex":
+            try:
+                regex(settings)
+            except re.error as exc:
+                problems.append(f"graders/{grader}: regex pattern does not compile: {exc}")
+                continue
         graders.append((grader, settings))
         if settings.get("type") == "llm" and (settings.get("focus") != "trace" or settings.get("weight") != 1):
             problems.append(f"graders/{grader}: llm block needs focus: trace and weight: 1")

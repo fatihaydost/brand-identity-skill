@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -27,19 +27,21 @@ jobs:
         with:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # setup-uv v10.4.1
+        with:
+          version: "0.13.10"
       - name: Install the locked dependencies
-        run: uv pip install --system -r requirements-ci.lock
+        run: uv pip install --system --require-hashes -r requirements-ci.lock
       - name: Unit tests without a browser
         env:
           BRAND_IDENTITY_BROWSER: none
-          UV_PYTHON: ${{ steps.py.outputs.python-path }}
         run: python -m unittest discover -s tests
       - name: Install the Claude Code CLI (the smoke test runs claude plugin validate when it is on PATH)
-        run: npm install -g @anthropic-ai/claude-code@2.1.333
+        run: |
+          npm install -g @anthropic-ai/claude-code@2.1.333
+          claude --version
       - name: Smoke test without a browser
         env:
           BRAND_IDENTITY_BROWSER: none
-          UV_PYTHON: ${{ steps.py.outputs.python-path }}
         run: python tools/smoke_test.py
       - name: Eval case check
         run: python tools/check_eval_cases.py --scaffold
@@ -68,19 +70,18 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # setup-uv v10.4.1
+        with:
+          version: "0.13.10"
       - name: Install the locked dependencies
-        run: uv pip install --system -r requirements-ci.lock
+        run: uv pip install --system --require-hashes -r requirements-ci.lock
       - name: Unit tests (with the browser)
-        env:
-          UV_PYTHON: ${{ steps.py.outputs.python-path }}
         run: python -m unittest discover -s tests
       - name: Smoke test
-        env:
-          UV_PYTHON: ${{ steps.py.outputs.python-path }}
         run: python tools/smoke_test.py
       - name: Browser version
         run: python -c "import sys; sys.path[:0] = ['tools']; import e2e_user_flow as e; b = e.render_png.find_browser(); print(b); print(e.browser_version(b))"
       - name: End-to-end user flow (locked)
+        if: ${{ !cancelled() }}
         env:
           UV_PYTHON: ${{ steps.py.outputs.python-path }}
         run: |
@@ -90,13 +91,15 @@ jobs:
           fi
           python tools/e2e_user_flow.py "${args[@]}"
       - name: End-to-end summary
+        id: summary
         if: always()
         run: |
           if [ -f e2e.json ]; then
             { echo '### End-to-end user flow'; echo '```json'; cat e2e.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            if grep -q '"KNOWN ' e2e.json; then echo "known=true" >> "$GITHUB_OUTPUT"; fi
           fi
       - name: Keep the end-to-end files
-        if: failure()
+        if: failure() || cancelled() || steps.summary.outputs.known == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # upload-artifact v7.0.2
         with:
           name: e2e-${{ matrix.os }}-${{ matrix.python }}

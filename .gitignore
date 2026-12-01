@@ -7,6 +7,9 @@ out/
 dist/
 *-workspace/
 skills/brand-identity/evals/results/
+# tools/e2e_user_flow.py --work e2e-work --json e2e.json (the CI call)
+e2e-work/
+e2e.json
 
 # internal research, reviews and specs (kept out of the public repo)
 internal/

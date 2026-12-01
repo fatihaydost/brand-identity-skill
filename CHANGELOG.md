@@ -5,8 +5,11 @@
 - **CI:** every PR runs a fast gate (Ubuntu, Python 3.13: unit tests without a browser, the smoke test with
   `claude plugin validate --strict`, the eval case check), then a platform proof on Ubuntu, macOS and Windows with
   Python 3.10 and 3.13: all unit tests with Chrome and an end-to-end user flow (init, draft, logos, build, kit, site
-  extract) on the locked dependencies of `requirements-ci.lock`. A weekly nightly runs the same on the newest
-  dependencies in the `>=` ranges and Python 3.14, and keeps one `ci-nightly` issue open while it fails.
+  extract) on the locked dependencies of `requirements-ci.lock`. A first-time contributor's PR runs once a
+  maintainer approves it. A weekly watch on the same three systems with Python 3.10 and 3.14 runs the unit tests (with
+  the network tests), the smoke test and the end-to-end flow on the newest dependencies in the `>=` ranges, starting
+  from a clean venv so the scripts install their own packages through uv; it keeps one `ci-nightly` issue open while
+  it is not green.
 - **uv install hint:** when uv is missing, the scripts print the address of uv's installation page instead of a
   command that pipes a download into a shell.
 - **Logo download:** the TLS certificate is verified. On a certificate error the logo is skipped with a warning and

@@ -155,9 +155,9 @@ skia-pathops) into a cached environment on first use; nothing to `pip install`. 
 `python3 skills/brand-identity/scripts/brand.py check` to see what is missing.
 
 **Where it has been tested.** End to end in Claude Code on Linux, including a clean container. Tested on GitHub's
-Ubuntu, macOS and Windows runners with Python 3.10 and 3.13 (scripts and an end-to-end user flow); agent behaviour is
-checked with evals in Claude Code. The other agents load the same skill folder but have not been tested end to end
-yet.
+Ubuntu, macOS and Windows runners with Python 3.10 and 3.13 (scripts and an end-to-end user flow; on Windows the
+flow's site extract is reported, not required, see issue #8); agent behaviour is checked with evals in Claude Code.
+The other agents load the same skill folder but have not been tested end to end yet.
 
 **Not supported: hosted chat sandboxes** such as claude.ai and ChatGPT. They give the skill no local browser and no
 open network, and it needs both to download fonts and render the sets.

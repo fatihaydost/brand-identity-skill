@@ -51,6 +51,54 @@ class Verdict(unittest.TestCase):
         code, _lines = e2e.verdict(results, {})
         self.assertEqual(code, 1)
 
+    def test_timed_out_step_fails_or_is_known(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = e2e.run_step([sys.executable, "-c", "import time; time.sleep(30)"], ["logos", "x"], timeout=1)
+        self.assertEqual(code, 124)
+        self.assertIn("brand.py logos x -> timed out after 1 s", err.getvalue())
+        results = [result(s, exit=code if s == "site-extract" else 0) for s in e2e.STEPS]
+        self.assertEqual(e2e.verdict(results, {}), (1, [f"ok {s} (1.5 s)" for s in e2e.STEPS[:-1]] + ["FAIL site-extract"]))
+        self.assertEqual(e2e.verdict(results, {"site-extract": "#8"})[0], 0)
+
+
+class Report(unittest.TestCase):
+    def test_fired_known_issue_is_annotated(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            e2e.report(["ok init (1.5 s)", "KNOWN site-extract: #8 crash"])
+        self.assertIn("::warning title=Known issue::site-extract: #8 crash", out.getvalue())
+
+    def test_no_annotation_without_a_fired_known_issue(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            e2e.report(["ok init (1.5 s)", "FAIL build"])
+        self.assertNotIn("::warning", out.getvalue())
+        self.assertEqual(out.getvalue(), "ok init (1.5 s)\nFAIL build\n")
+
+
+class Runner(unittest.TestCase):
+    def test_uv_and_python_commands(self):
+        self.assertEqual(e2e._command("uv", "/r/req.lock"),
+                         ["uv", "run", "--no-project", "--with-requirements", "/r/req.lock", "python", e2e.BRAND])
+        self.assertEqual(e2e._command("python", "/r/req.lock"), [sys.executable, e2e.BRAND])
+
+    def test_hop_runs_brand_py_with_a_clean_venv(self):
+        done = subprocess.CompletedProcess([], 0)
+        with mock.patch.object(e2e.subprocess, "run", return_value=done) as run:
+            py = e2e.clean_venv("/tmp/hop")
+        self.assertEqual(run.call_args.args[0], [sys.executable, "-m", "venv", "/tmp/hop"])
+        self.assertTrue(run.call_args.kwargs.get("check"))
+        expected = (os.path.join("/tmp/hop", "Scripts", "python.exe") if os.name == "nt"
+                    else os.path.join("/tmp/hop", "bin", "python"))
+        self.assertEqual(py, expected)
+        self.assertEqual(e2e._command("hop", "/r/req.lock", hop_python=py), [py, e2e.BRAND])
+
+    def test_hop_env_drops_the_rerun_marker(self):
+        with mock.patch.dict(e2e.os.environ, {"BRAND_IDENTITY_ENV": "uv"}):
+            self.assertNotIn("BRAND_IDENTITY_ENV", e2e.step_env("hop"))
+            self.assertIsNone(e2e.step_env("uv"))
+
 
 class BrowserVersion(unittest.TestCase):
     def test_windows_reads_the_file_version(self):
