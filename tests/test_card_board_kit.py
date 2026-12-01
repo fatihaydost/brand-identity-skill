@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, "skills", "brand-identity")
@@ -28,6 +29,7 @@ import render_png as rp  # noqa: E402
 BROWSER = rp.find_browser()
 HAS_FT = importlib.util.find_spec("fontTools") is not None
 _real_find_spec = importlib.util.find_spec
+_real_typelib = pl._typelib
 
 
 def _offline():
@@ -41,6 +43,7 @@ def _offline():
 
 def _restore():
     kb.importlib.util.find_spec = _real_find_spec
+    pl._typelib = _real_typelib
 
 
 def _copy_demo(tmp):
@@ -554,8 +557,9 @@ class TestKit(unittest.TestCase):
         self.assertTrue(os.path.isfile(marker))  # A's kit untouched by B's build
         self.assertFalse(os.path.exists(os.path.join(rb["kit"], "tokens", "only-in-a.txt")))
         self.assertEqual([f["message"] for f in rb["findings"] if f["severity"] == "gate"], [])
-        ra = kb.build(os.path.join(self.work, "sets", "A"))
-        self.assertFalse(os.path.exists(marker))  # a rebuild of A starts clean
+        ra = kb.build(os.path.join(self.work, "sets", "A"), full=True)  # new inputs: a real rebuild, not a skip
+        self.assertFalse(ra["skipped"])
+        self.assertTrue(os.path.isfile(marker))  # a rebuild of A does not delete a file the kit did not write
         self.assertTrue(ra["passed"])
 
     def test_none_component_pages_omitted(self):
@@ -573,6 +577,151 @@ class TestKit(unittest.TestCase):
         full = [fn(k)["name"] for _g, fn in kb.plan(k, full=True)]
         self.assertIn("grid", full)
         self.assertNotIn("dark-mode", full)
+
+
+def _stat_tree(root):
+    out = {}
+    for r, _d, fs in os.walk(root):
+        for f in fs:
+            st = os.lstat(os.path.join(r, f))
+            out[os.path.relpath(os.path.join(r, f), root).replace(os.sep, "/")] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
+def _files_under(root):
+    return {os.path.relpath(os.path.join(r, f), root).replace(os.sep, "/") for r, _d, fs in os.walk(root) for f in fs}
+
+
+@unittest.skipUnless(BROWSER and HAS_FT, "needs a Chromium-based browser and fontTools")
+class TestKitManifest(unittest.TestCase):
+    """kit/<SET>/.manifest.json: the kit deletes only what it wrote and skips a build whose inputs did not change."""
+
+    def setUp(self):
+        _offline()
+        self.addCleanup(_restore)
+        self.tmp = tempfile.mkdtemp(prefix="bi-kitman-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = _copy_demo(self.tmp)
+
+    def _set(self, sid):
+        return os.path.join(self.work, "sets", sid)
+
+    def _manifest(self, sid):
+        with open(os.path.join(self.work, "kit", sid, kb.MANIFEST), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_manifest_lists_what_the_kit_wrote(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        m = self._manifest("A")
+        self.assertEqual(m["schema"], "brand-identity/kit-manifest@1")
+        self.assertEqual(m["files"], sorted(m["files"]))
+        self.assertEqual(set(m["files"]), _files_under(kit) - {kb.MANIFEST})
+        self.assertIn("pages/01-cover.png", m["files"])
+        self.assertFalse(m["full"])
+        self.assertEqual(m["inputs_sha256"], kb.inputs_sha(self._set("A"), False, 1.0))
+
+    def test_rebuild_removes_only_listed_files(self):
+        kit = os.path.join(self.work, "kit", "A")
+        os.makedirs(os.path.join(kit, "source"))
+        for rel in ("source/keep.txt", "notes.md"):
+            with open(os.path.join(kit, rel), "w", encoding="utf-8") as fh:
+                fh.write("mine")
+        full = kb.build(self._set("A"), full=True)
+        self.assertEqual(len(full["pages"]), 13)
+        mine = ("pages/mine.png", "tokens/mine.txt", "logo/mine.svg")  # foreign files inside the kit's own trees
+        for rel in mine:
+            os.makedirs(os.path.dirname(os.path.join(kit, rel)), exist_ok=True)
+            with open(os.path.join(kit, rel), "w", encoding="utf-8") as fh:
+                fh.write("mine")
+        os.makedirs(os.path.join(kit, "pages", "empty-of-mine"))
+        r = kb.build(self._set("A"))
+        self.assertFalse(r["skipped"])
+        self.assertEqual(len([f for f in os.listdir(os.path.join(kit, "pages"))
+                              if f.endswith(".png") and f != "mine.png"]), 8)
+        for rel in mine:
+            self.assertTrue(os.path.isfile(os.path.join(kit, rel)), rel)
+            self.assertNotIn(rel, self._manifest("A")["files"])
+        self.assertTrue(os.path.isdir(os.path.join(kit, "pages", "empty-of-mine")))
+        self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(kit, "notes.md")))
+        self.assertNotIn("notes.md", self._manifest("A")["files"])
+
+    def test_foreign_file_changed_during_build_is_not_listed(self):
+        kit = os.path.join(self.work, "kit", "A")
+        foreign = ("source/sync.txt", "notes.md")  # what a sync client or an editor rewrites mid-build
+        fonts_md = kb.fonts_md
+
+        def touching_fonts_md(k):
+            for rel in foreign:
+                os.makedirs(os.path.dirname(os.path.join(kit, rel)), exist_ok=True)
+                with open(os.path.join(kit, rel), "a", encoding="utf-8") as fh:
+                    fh.write("mine")
+            return fonts_md(k)
+        with mock.patch.object(kb, "fonts_md", touching_fonts_md):
+            kb.build(self._set("A"))
+        files = self._manifest("A")["files"]
+        self.assertIn("fonts.md", files)
+        for rel in foreign:
+            self.assertNotIn(rel, files)
+        kb.build(self._set("A"), full=True)
+        for rel in foreign:
+            self.assertTrue(os.path.isfile(os.path.join(kit, rel)), rel)
+
+    def test_unchanged_kit_is_skipped(self):
+        first = kb.build(self._set("A"))
+        self.assertFalse(first["skipped"])
+        kit = os.path.join(self.work, "kit", "A")
+        before = _stat_tree(kit)
+        self.assertIn(kb.MANIFEST, before)
+        second = kb.build(self._set("A"))
+        self.assertTrue(second["skipped"])
+        self.assertEqual(second["passed"], first["passed"])
+        self.assertEqual(second["pages"], first["pages"])
+        self.assertEqual(second["pdf"], first["pdf"])
+        self.assertEqual(_stat_tree(kit), before)  # nothing written: manifest, PDF, pages, tokens all as they were
+
+    def test_recorded_failure_is_not_fresh(self):
+        kb.build(self._set("A"))
+        path = os.path.join(self.work, "kit", "A", kb.MANIFEST)
+        for key, value in (("tokens", ["export_tokens failed: boom"]),
+                           ("logo", "skipped: logolib.variants failed: boom")):
+            m = self._manifest("A")
+            m["result"][key] = value
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(m, fh)
+            self.assertFalse(kb.build(self._set("A"))["skipped"], key)
+
+    def test_symlinked_tree_is_not_deleted_through(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        outside = os.path.join(self.tmp, "my-tokens")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "stale.css"), "w", encoding="utf-8") as fh:
+            fh.write("mine")
+        shutil.rmtree(os.path.join(kit, "tokens"))
+        try:
+            os.symlink(outside, os.path.join(kit, "tokens"), target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"no symlinks here: {exc}")
+        m = self._manifest("A")
+        m["files"] = sorted(m["files"] + ["tokens/stale.css"])
+        with open(os.path.join(kit, kb.MANIFEST), "w", encoding="utf-8") as fh:
+            json.dump(m, fh)
+        kb.build(self._set("A"))
+        self.assertTrue(os.path.isfile(os.path.join(outside, "stale.css")))
+
+    def test_legacy_kit_folder_without_manifest(self):
+        kit = os.path.join(self.work, "kit", "B")
+        os.makedirs(os.path.join(kit, "pages"))
+        os.makedirs(os.path.join(kit, "source"))
+        for rel in ("pages/99-old.png", "source/keep.txt"):
+            with open(os.path.join(kit, rel), "w", encoding="utf-8") as fh:
+                fh.write("old")
+        kb.build(self._set("B"))
+        self.assertFalse(os.path.exists(os.path.join(kit, "pages", "99-old.png")))
+        self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
+        self.assertNotIn("source/keep.txt", self._manifest("B")["files"])
 
 
 if __name__ == "__main__":

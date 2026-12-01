@@ -54,6 +54,22 @@
   previous brief, updates every existing set's component modes and sources to match (printing one line per change and
   leaving untouched components and checksums intact), and applies the merged modes to newly added sets so `build` no
   longer fails on stale set modes.
+- **Faster rebuilds:** freshness is decided by a hash of each output's real inputs, never by file times, and the
+  date is not part of it. A set whose inputs did not change is not built again, each card is drawn at most once per
+  build, and the board and review once. A build with nothing changed writes nothing (builds without a site; a site
+  build re-applies the site and redraws the board once). `build --force` (or deleting `<work>/.cache`) rebuilds
+  everything. On the three-set benchmark a cold build went from 21.9 s to 15.5 s and a no-op build from 20.6 s to
+  0.2 s (`tools/bench_build.py`, `docs/testing.md`).
+- **`build --json`:** new `rendered` and `skipped` lists, a `board` entry and a per-set `built` flag; it now exits
+  1 on any gate, as the text summary already did (it exited 0).
+- **Failure isolation:** one component's crash is that set's `<comp>.error` gate, a set whose build raises gets
+  `build.error`, a card that cannot be drawn `card.render-error`; the other sets still build. Board failures are
+  reported in `build --json`.
+- **`mix`:** the cohesion warning is written into the mixed set's `identity.json`.
+- **Board:** each set's applied site is read from `site/apply.json`.
+- **Kit:** `kit/<SET>/.manifest.json` lists the files the kit wrote; a rebuild deletes only those (inside the kit
+  folder, by real path) and keeps anything else you put there. A kit whose inputs did not change is not built again;
+  delete `.manifest.json` to force it.
 - **Language data:** refreshed from gflanguages 0.7.12 (was 0.7.11): two new records, `gvr_Gukh` and `unr_Onao`;
   `gvr` now resolves to `gvr_Gukh`. The font catalog's language index is unchanged (both are under its 1M-speaker
   threshold and carry no exemplars).

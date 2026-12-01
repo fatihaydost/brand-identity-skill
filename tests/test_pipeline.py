@@ -13,10 +13,10 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
-EXAMPLE = os.path.join(ROOT, "skills", "brand-identity", "templates", "sets.example.json")
-FONTS = os.path.join(ROOT, "tests", "fixtures", "fonts")
 sys.path.insert(0, SCRIPTS)
+sys.path.append(os.path.join(ROOT, "tools"))
 
+import bench_build  # noqa: E402
 import render_png  # noqa: E402
 import pipeline  # noqa: E402
 
@@ -28,20 +28,7 @@ HAS_BROWSER = bool(render_png.find_browser())
 
 def offline_sets(n=2):
     """sets.example.json with every face pointed at a fixture file (no downloads)."""
-    with open(EXAMPLE, encoding="utf-8") as fh:
-        draft = json.load(fh)
-    draft["sets"] = draft["sets"][:n]
-    files = {"Outfit": os.path.join(FONTS, "Outfit[wght].ttf"), "Arvo": os.path.join(FONTS, "Arvo-Regular.ttf")}
-    for s in draft["sets"]:
-        for role in ("display", "text"):
-            face = s["identity"]["type"][role]
-            face["file"] = files.get(face["family"], files["Outfit"])
-            face["source"] = "user"
-            face["license"] = "OFL-1.1"
-            if face["family"] == "Arvo":
-                face["location"] = {}
-                face["weights"] = [400]
-    return draft
+    return bench_build.offline_draft(n)
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
@@ -74,6 +61,52 @@ class Build(unittest.TestCase):
         # brief fields reach the identity
         self.assertEqual(states["A"]["ident"]["brand"]["name"], "Ferrow")
 
+    def test_failed_component_still_gets_a_failed_card(self):
+        import logo_audit
+        from unittest import mock
+        real = logo_audit.build_set
+
+        def fake_build_set(rec, *a, **kw):
+            if rec["id"] == "B":
+                raise RuntimeError("boom")
+            return real(rec, *a, **kw)
+
+        with mock.patch("logo_audit.build_set", side_effect=fake_build_set):
+            states, _, _ = pipeline.run_build(self.work, site=False)
+        self.assertIn("logo.error", {f["id"] for f in states["B"]["final"]})
+        with open(os.path.join(self.work, "sets", "B", "card.html"), encoding="utf-8") as fh:
+            self.assertIn("is-failed", fh.read())
+        self.assertFalse([f for f in states["A"]["final"] if f["severity"] == "gate"])
+
+    def test_set_failing_before_its_files_still_finishes(self):
+        """B raises before palette.json or type/fonts.json exist; C's axes are not numbers."""
+        from unittest import mock
+        draft = offline_sets(3)
+        draft["sets"][2]["identity"]["axes"] = {"warm_cool": "x", "quiet_loud": 1}
+        with open(os.path.join(self.work, "sets.json"), "w", encoding="utf-8") as fh:
+            json.dump(draft, fh)
+        real = pipeline._keep_checks
+
+        def fake_keep_checks(ident, work):
+            if ident["set"]["id"] == "B":
+                raise RuntimeError("early")
+            return real(ident, work)
+
+        with mock.patch("pipeline._keep_checks", side_effect=fake_keep_checks):
+            states, _, _ = pipeline.run_build(self.work, site=False)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "sets", "B", "palette.json")))
+        self.assertIn("build.error", {f["id"] for f in states["B"]["final"]})
+        self.assertTrue([f for f in states["C"]["final"] if f["severity"] == "gate"])
+        self.assertFalse([f for f in states["A"]["final"] if f["severity"] == "gate"])
+
+    def test_board_skips_a_malformed_set(self):
+        pipeline.run_build(self.work, site=False)
+        with open(os.path.join(self.work, "sets", "B", "palette.json"), "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        import identity_board
+        board = identity_board.render(self.work)
+        self.assertIn("board.set-unreadable", {f["id"] for f in board["board_findings"]})
+
     def test_text_in_symbol_is_a_gate(self):
         draft = offline_sets(1)
         draft["sets"][0]["symbol_svg"] = '<svg viewBox="0 0 100 100"><text x="10" y="50">F</text></svg>'
@@ -91,8 +124,7 @@ class Build(unittest.TestCase):
         self.assertIn(code, (0, 1))
         with open(os.path.join(self.work, "sets", "D", "identity.json"), encoding="utf-8") as fh:
             ident = json.load(fh)
-        self.assertTrue(any(f["id"] == "cohesion.mixed" for f in ident["audit"]["findings"]) or
-                        "mix" in ident["set"]["name"])
+        self.assertIn("cohesion.mixed", {f["id"] for f in ident["audit"]["findings"]})
 
 
 class TypeWithoutWeightAxis(unittest.TestCase):

@@ -1,0 +1,773 @@
+{
+  "_meta": {
+    "code": "af7ba40",
+    "platform": "linux",
+    "browser": "/usr/bin/google-chrome-stable",
+    "browser_version": "Google Chrome 158.0.8127.88"
+  },
+  "result": {
+    "stdout": [
+      null,
+      {
+        "command": "apply",
+        "out": "<OUT>",
+        "mode": "light",
+        "sets": [
+          {
+            "set": "A",
+            "name": "Night Ledger",
+            "slug": "a-night-ledger",
+            "dir": "<OUT>/a-night-ledger",
+            "shots": {
+              "desktop": "a-night-ledger/desktop.png",
+              "mobile": "a-night-ledger/mobile.png",
+              "full": "a-night-ledger/full.png",
+              "header": "a-night-ledger/header.png"
+            },
+            "layoutStress": {
+              "desktop": 3,
+              "mobile": 3
+            },
+            "fontsLoaded": true,
+            "logo": {
+              "desktop": "primary.svg",
+              "mobile": "primary.svg"
+            },
+            "contrastGuard": {
+              "desktop": 0,
+              "mobile": 0
+            }
+          }
+        ]
+      }
+    ],
+    "files": {
+      "extract.json": {
+        "schema": "brand-identity/extract@1",
+        "url": "<FIXTURES>/identity-site.html",
+        "requestedUrl": "<FIXTURES>/identity-site.html",
+        "rolesAreProposal": true,
+        "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by editing \"roles\"), then set \"rolesConfirmed\": true.",
+        "strategy": "computed",
+        "roles": {
+          "background": "#fbfaf6",
+          "surface": "#ffffff",
+          "border": "#dcd9d0",
+          "text": "#1d2320",
+          "textMuted": "#5d6660",
+          "primary": "#2f6b4f",
+          "onPrimary": "#ffffff",
+          "link": "#0000ee"
+        },
+        "roleDetails": {
+          "background": {
+            "hex": "#fbfaf6",
+            "confidence": 0.97,
+            "level": "high",
+            "method": "named token --paper",
+            "elements": 1,
+            "share": 0.92,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": [
+              {
+                "hex": "#ffffff",
+                "share": 0.07,
+                "elements": 2
+              },
+              {
+                "hex": "#2f6b4f",
+                "share": 0,
+                "elements": 2
+              }
+            ]
+          },
+          "surface": {
+            "hex": "#ffffff",
+            "confidence": 0.77,
+            "level": "high",
+            "method": "second neutral background close to the page background",
+            "elements": 2,
+            "share": 0.07,
+            "alternatives": []
+          },
+          "border": {
+            "hex": "#dcd9d0",
+            "confidence": 0.91,
+            "level": "high",
+            "method": "named token --line",
+            "elements": 6,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "text": {
+            "hex": "#1d2320",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --ink",
+            "elements": 5,
+            "share": 0.95,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": [
+              {
+                "hex": "#2f6b4f",
+                "share": 0.05,
+                "elements": 1
+              }
+            ]
+          },
+          "textMuted": {
+            "hex": "#5d6660",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --muted",
+            "elements": 0,
+            "share": null,
+            "corroboration": [],
+            "alternatives": []
+          },
+          "primary": {
+            "hex": "#2f6b4f",
+            "confidence": 0.93,
+            "level": "high",
+            "method": "named token --brand",
+            "elements": 1,
+            "share": 1,
+            "corroboration": [
+              "meta theme-color #2f6b4f",
+              "token --brand",
+              "measurement agrees",
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "onPrimary": {
+            "hex": "#ffffff",
+            "confidence": 0.82,
+            "level": "high",
+            "method": "text painted on #2f6b4f",
+            "elements": 2,
+            "share": 1,
+            "alternatives": []
+          },
+          "link": {
+            "hex": "#0000ee",
+            "confidence": 0.71,
+            "level": "medium",
+            "method": "links inside body copy",
+            "elements": 1,
+            "share": 1,
+            "alternatives": []
+          }
+        },
+        "extraRoles": {},
+        "missingRoles": [
+          "surfaceAlt",
+          "accent",
+          "onAccent",
+          "focus",
+          "success",
+          "warning",
+          "danger",
+          "info"
+        ],
+        "confirm": [],
+        "notes": [
+          "site has no dark scheme; dark previews recolour the light page with the palette's dark roles"
+        ],
+        "contrast": {
+          "text/background": 15.31,
+          "textMuted/background": 5.69,
+          "link/background": 9,
+          "onPrimary/primary": 6.29,
+          "primary/background": 6.03
+        },
+        "palette": [
+          {
+            "hex": "#fbfaf6",
+            "oklch": "oklch(98.5% 0.005 95)",
+            "score": 96.67,
+            "areaShare": 0.9226,
+            "uses": {
+              "bg": 1252800,
+              "text": 0,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "background"
+            ]
+          },
+          {
+            "hex": "#1d2320",
+            "oklch": "oklch(24.9% 0.010 164)",
+            "score": 28.6,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 572,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 14,
+            "roles": [
+              "text"
+            ]
+          },
+          {
+            "hex": "#ffffff",
+            "oklch": "oklch(100.0% 0.000 90)",
+            "score": 8.08,
+            "areaShare": 0.0726,
+            "uses": {
+              "bg": 98520,
+              "text": 10,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 2,
+            "roles": [
+              "surface",
+              "onPrimary"
+            ]
+          },
+          {
+            "hex": "#dcd9d0",
+            "oklch": "oklch(88.5% 0.013 92)",
+            "score": 6.44,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 0,
+              "border": 3219,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 0,
+            "roles": [
+              "border"
+            ]
+          },
+          {
+            "hex": "#5d6660",
+            "oklch": "oklch(50.1% 0.015 157)",
+            "score": 2.66,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 53,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 5,
+            "roles": [
+              "textMuted"
+            ]
+          },
+          {
+            "hex": "#2f6b4f",
+            "oklch": "oklch(47.9% 0.078 161)",
+            "score": 1.68,
+            "areaShare": 0.0049,
+            "uses": {
+              "bg": 6600,
+              "text": 23,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 2,
+            "roles": [
+              "primary"
+            ]
+          },
+          {
+            "hex": "#000000",
+            "oklch": "oklch(0.0% 0.000 0)",
+            "score": 1.36,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 0,
+              "border": 0,
+              "svg": 2729,
+              "gradient": 0
+            },
+            "elements": 0,
+            "roles": []
+          },
+          {
+            "hex": "#0000ee",
+            "oklch": "oklch(42.9% 0.297 264)",
+            "score": 0.85,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 17,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "link"
+            ]
+          }
+        ],
+        "tokens": {
+          "count": 5,
+          "used": 5,
+          "items": {
+            "--paper": {
+              "value": "#fbfaf6",
+              "hex": "#fbfaf6",
+              "alpha": 1,
+              "usedAs": {
+                "background": 1
+              },
+              "roles": [
+                "background",
+                "surface",
+                "onPrimary"
+              ]
+            },
+            "--line": {
+              "value": "#dcd9d0",
+              "hex": "#dcd9d0",
+              "alpha": 1,
+              "usedAs": {
+                "border": 3
+              },
+              "roles": [
+                "border"
+              ]
+            },
+            "--brand": {
+              "value": "#2f6b4f",
+              "hex": "#2f6b4f",
+              "alpha": 1,
+              "usedAs": {
+                "background": 1,
+                "text": 1
+              },
+              "roles": [
+                "primary"
+              ]
+            },
+            "--muted": {
+              "value": "#5d6660",
+              "hex": "#5d6660",
+              "alpha": 1,
+              "usedAs": {
+                "text": 2
+              },
+              "roles": [
+                "textMuted"
+              ]
+            },
+            "--ink": {
+              "value": "#1d2320",
+              "hex": "#1d2320",
+              "alpha": 1,
+              "usedAs": {
+                "text": 2
+              },
+              "roles": [
+                "text"
+              ]
+            }
+          }
+        },
+        "rolesDark": null,
+        "roleDetailsDark": null,
+        "fonts": {
+          "body": "\"Site Sans\", Arial, sans-serif",
+          "paragraph": "\"Site Sans\", Arial, sans-serif",
+          "heading": "\"Site Slab\", Georgia, serif",
+          "button": "\"Site Sans\", Arial, sans-serif",
+          "code": "ui-monospace, monospace",
+          "loaded": [
+            "Site Slab 400 700 normal",
+            "Site Sans 100 900 normal"
+          ],
+          "roles": {
+            "display": {
+              "family": "Site Slab",
+              "stack": "\"Site Slab\", Georgia, serif",
+              "weight": 700,
+              "selectors": [
+                "h2",
+                "h1"
+              ]
+            },
+            "text": {
+              "family": "Site Sans",
+              "stack": "\"Site Sans\", Arial, sans-serif",
+              "weight": 400,
+              "selectors": [
+                "a",
+                "p",
+                "td",
+                "td.n",
+                "a.btn",
+                "span.tag",
+                "p.fit",
+                "span.chip"
+              ]
+            }
+          }
+        },
+        "logo": {
+          "kind": "img",
+          "tag": "img",
+          "src": "<FIXTURES>/old-logo.svg",
+          "alt": "Kettle Works",
+          "score": 13,
+          "box": {
+            "x": 40,
+            "y": 18,
+            "w": 144,
+            "h": 36
+          },
+          "file": "logo.png",
+          "source": "logo.svg"
+        },
+        "favicon": null,
+        "signals": {
+          "title": "Kettle Works | Small batch tea",
+          "description": null,
+          "siteName": null,
+          "lang": "en",
+          "themeColor": "#2f6b4f",
+          "colorScheme": null,
+          "generator": null,
+          "h1": [
+            "Tea that tastes of the hillside"
+          ],
+          "headings": [
+            "Our gardens",
+            "Visit the workshop"
+          ],
+          "nav": [
+            "Teas",
+            "About us",
+            "Journal",
+            "Visit",
+            "Shop teas"
+          ],
+          "darkModeSupport": false
+        },
+        "shots": {
+          "desktop": "current/desktop.png",
+          "mobile": "current/mobile.png",
+          "full": "current/full.png",
+          "header": "current/header.png"
+        },
+        "imagePalette": [
+          {
+            "hex": "#fbfaf6",
+            "share": 0.842
+          },
+          {
+            "hex": "#ffffff",
+            "share": 0.069
+          },
+          {
+            "hex": "#f1f0ec",
+            "share": 0.03
+          },
+          {
+            "hex": "#a5a9a8",
+            "share": 0.026
+          },
+          {
+            "hex": "#d3d4d0",
+            "share": 0.021
+          },
+          {
+            "hex": "#53685c",
+            "share": 0.011
+          }
+        ],
+        "status": "ok"
+      },
+      "logo.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 160 40\"><rect x=\"0\" y=\"4\" width=\"32\" height=\"32\" rx=\"8\" fill=\"#2f6b4f\"/><text x=\"40\" y=\"28\" font-family=\"Arial\" font-size=\"20\" font-weight=\"700\" fill=\"#1d2320\">Kettle</text></svg>\n",
+      "a-night-ledger/apply.json": {
+        "schema": "brand-identity/site-apply@1",
+        "url": "<FIXTURES>/identity-site.html",
+        "set": "A",
+        "name": "Night Ledger",
+        "slug": "a-night-ledger",
+        "identity": "<OUT>/sets/A/identity.json",
+        "mode": "light",
+        "pageScheme": "light",
+        "oldRoles": {
+          "background": "#fbfaf6",
+          "surface": "#ffffff",
+          "border": "#dcd9d0",
+          "text": "#1d2320",
+          "textMuted": "#5d6660",
+          "primary": "#2f6b4f",
+          "onPrimary": "#ffffff",
+          "link": "#0000ee"
+        },
+        "roles": {
+          "background": "#ffffff",
+          "surface": "#f8fbfc",
+          "surfaceAlt": "#f1f3f5",
+          "border": "#e3e7e9",
+          "text": "#111e24",
+          "textMuted": "#4a585e",
+          "primary": "#1f5f7a",
+          "onPrimary": "#ffffff",
+          "accent": "#ea8a28",
+          "onAccent": "#071116",
+          "link": "#2a7291",
+          "focus": "#1f5f7a",
+          "success": "#08795e",
+          "warning": "#8f5a06",
+          "danger": "#b4312b",
+          "info": "#2668b0"
+        },
+        "oldFonts": {
+          "display": "\"Site Slab\", Georgia, serif",
+          "text": "\"Site Sans\", Arial, sans-serif",
+          "mono": "ui-monospace, monospace"
+        },
+        "fonts": {
+          "display": {
+            "family": "Outfit",
+            "location": {
+              "wght": 650
+            },
+            "variationSettings": "\"wght\" 650",
+            "static": false,
+            "files": [
+              "<ROOT>/tests/fixtures/fonts/Outfit[wght].ttf"
+            ]
+          },
+          "text": {
+            "family": "Arvo",
+            "location": {},
+            "variationSettings": null,
+            "static": true,
+            "files": [
+              "<ROOT>/tests/fixtures/fonts/Arvo-Regular.ttf"
+            ]
+          },
+          "mono": {
+            "family": "Arvo",
+            "location": {},
+            "variationSettings": null,
+            "static": true,
+            "files": [
+              "<ROOT>/tests/fixtures/fonts/Arvo-Regular.ttf"
+            ]
+          }
+        },
+        "fontsLoaded": true,
+        "logoVariants": [
+          "primary.svg"
+        ],
+        "notes": [],
+        "layoutStress": {
+          "desktop": 3,
+          "mobile": 3
+        },
+        "viewports": {
+          "desktop": {
+            "contrastGuard": {
+              "checked": 22,
+              "fixed": 0,
+              "skippedUnmeasurable": 0,
+              "skippedBaseline": 0,
+              "samples": []
+            },
+            "fonts": {
+              "roles": {
+                "display": {
+                  "family": "Outfit",
+                  "name": "__bi_display_a",
+                  "files": 1,
+                  "loaded": 1,
+                  "sizeAdjust": 1.0408163265306123,
+                  "xHeight": {
+                    "old": 0.51,
+                    "new": 0.49
+                  },
+                  "check": true,
+                  "computed": "__bi_display_a",
+                  "ok": true,
+                  "applied": true
+                },
+                "text": {
+                  "family": "Arvo",
+                  "name": "__bi_text_a",
+                  "files": 1,
+                  "loaded": 1,
+                  "sizeAdjust": 0.9411764705882353,
+                  "xHeight": {
+                    "old": 0.48,
+                    "new": 0.51
+                  },
+                  "check": true,
+                  "computed": "__bi_text_a",
+                  "ok": true,
+                  "applied": true
+                },
+                "mono": {
+                  "family": "Arvo",
+                  "name": "__bi_mono_a",
+                  "files": 1,
+                  "loaded": 1,
+                  "sizeAdjust": 1.0588235294117647,
+                  "xHeight": {
+                    "old": 0.54,
+                    "new": 0.51
+                  },
+                  "check": true,
+                  "computed": "__bi_mono_a",
+                  "ok": true,
+                  "applied": true
+                }
+              },
+              "displayMarked": 3,
+              "monoMarked": 3
+            },
+            "logo": {
+              "replaced": true,
+              "kind": "img",
+              "scope": "logo",
+              "copies": 2,
+              "variant": "primary.svg",
+              "ground": "light",
+              "oldBox": {
+                "w": 144,
+                "h": 36
+              },
+              "newBox": {
+                "w": 158.4,
+                "h": 27.8
+              },
+              "fill": 0.85
+            },
+            "layoutStress": {
+              "count": 3,
+              "overflow": 2,
+              "gainedLines": 1,
+              "samples": [
+                "p \"Woven Mountain Mix\" 1->2 lines",
+                "span \"Warm Monsoon Malt\" overflows",
+                "svg text \"Thickness 0.2599\" clipped"
+              ]
+            }
+          },
+          "mobile": {
+            "contrastGuard": {
+              "checked": 22,
+              "fixed": 0,
+              "skippedUnmeasurable": 0,
+              "skippedBaseline": 0,
+              "samples": []
+            },
+            "fonts": {
+              "roles": {
+                "display": {
+                  "family": "Outfit",
+                  "name": "__bi_display_a",
+                  "files": 1,
+                  "loaded": 1,
+                  "sizeAdjust": 1.0408163265306123,
+                  "xHeight": {
+                    "old": 0.51,
+                    "new": 0.49
+                  },
+                  "check": true,
+                  "computed": "__bi_display_a",
+                  "ok": true,
+                  "applied": true
+                },
+                "text": {
+                  "family": "Arvo",
+                  "name": "__bi_text_a",
+                  "files": 1,
+                  "loaded": 1,
+                  "sizeAdjust": 0.9411764705882353,
+                  "xHeight": {
+                    "old": 0.48,
+                    "new": 0.51
+                  },
+                  "check": true,
+                  "computed": "__bi_text_a",
+                  "ok": true,
+                  "applied": true
+                },
+                "mono": {
+                  "family": "Arvo",
+                  "name": "__bi_mono_a",
+                  "files": 1,
+                  "loaded": 1,
+                  "sizeAdjust": 1.0588235294117647,
+                  "xHeight": {
+                    "old": 0.54,
+                    "new": 0.51
+                  },
+                  "check": true,
+                  "computed": "__bi_mono_a",
+                  "ok": true,
+                  "applied": true
+                }
+              },
+              "displayMarked": 3,
+              "monoMarked": 3
+            },
+            "logo": {
+              "replaced": true,
+              "kind": "img",
+              "scope": "logo",
+              "copies": 2,
+              "variant": "primary.svg",
+              "ground": "light",
+              "oldBox": {
+                "w": 144,
+                "h": 36
+              },
+              "newBox": {
+                "w": 158.4,
+                "h": 27.8
+              },
+              "fill": 0.85
+            },
+            "layoutStress": {
+              "count": 3,
+              "overflow": 2,
+              "gainedLines": 1,
+              "samples": [
+                "p \"Woven Mountain Mix\" 1->2 lines",
+                "span \"Warm Monsoon Malt\" overflows",
+                "svg text \"Thickness 0.2599\" clipped"
+              ]
+            }
+          }
+        },
+        "shots": {
+          "desktop": "a-night-ledger/desktop.png",
+          "mobile": "a-night-ledger/mobile.png",
+          "full": "a-night-ledger/full.png",
+          "header": "a-night-ledger/header.png"
+        }
+      }
+    }
+  }
+}

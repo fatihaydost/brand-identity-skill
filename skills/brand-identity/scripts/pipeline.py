@@ -193,8 +193,9 @@ def build_type(set_dir, ident):
             loc = tloc
         wm_role = ((ident.get("logo") or {}).get("wordmark") or {}).get("role", "display")
         uses = ("web", "logo") if wm_role in roles_of or "display" in roles_of else ("web",)
-        try:
-            for f in font_audit.audit(str(path) if face.get("file") else face["family"], langs,
+        try:  # a user file is audited like a Google family: text measurements at `_text_location`, the WOFF2
+            # estimate and the licence from the user's own file (never from a static instance in the font cache)
+            for f in font_audit.audit(face["file"] if face.get("file") else face["family"], langs,
                                       numbers=bool(brand.get("numbers")) and audit_role == "text", uses=uses,
                                       role=audit_role, license=face.get("license"), location=loc):
                 f = dict(f)
@@ -309,13 +310,15 @@ def competitor_findings(work, ident, pal):
 
 def cohesion_findings(states):
     """Cross-set warnings (heuristic, uncalibrated): sets should differ on >= 2 axes by >= 2 steps; at least one
-    set should be free of AI-defaults matches."""
+    set should be free of AI-defaults matches. Axis values that are not integers (the set's contract gate says so)
+    are left out."""
     out, close = [], []
     ids = sorted(states)
+    num = lambda v: isinstance(v, int) and not isinstance(v, bool)  # noqa: E731
     for i, a in enumerate(ids):
         for b in ids[i + 1:]:
-            xa, xb = states[a]["axes"], states[b]["axes"]
-            far = [k for k in set(xa) & set(xb) if abs(xa[k] - xb[k]) >= 2]
+            xa, xb = (x if isinstance(x, dict) else {} for x in (states[a]["axes"], states[b]["axes"]))
+            far = [k for k in set(xa) & set(xb) if num(xa[k]) and num(xb[k]) and abs(xa[k] - xb[k]) >= 2]
             if len(far) < 2:
                 close.append(f"{a}–{b}")
     if close:
@@ -348,32 +351,25 @@ def _keep_checks(ident, work):
     return out
 
 
-def _inputs_sha(ident, set_dir, requires):
-    h = hashlib.sha256()
-    for key in sorted(requires):
-        h.update(json.dumps(ident.get(key), sort_keys=True, separators=(",", ":")).encode())
-    files = []
-    if "logo" in requires:
-        for name in ("symbol.svg", "symbol-small.svg"):
-            files.append(os.path.join(set_dir, "logo", name))
-    if "palette" in requires:
-        files.append(os.path.join(set_dir, ident.get("palette") or "palette.json"))
-    if "type" in requires:
-        for f in (_json(os.path.join(set_dir, "type", "fonts.json"), {}) or {}).values():
-            files.append(f.get("file"))
-    for p in files:
-        if p and os.path.isfile(p):
-            h.update(_sha_file(p).encode())
-    return h.hexdigest()
+def _audit(ident, findings, hits):
+    counts = {s: sum(1 for f in findings if f["severity"] == s) for s in identitylib.SEVERITIES}
+    ident["audit"] = {"schema": identitylib.AUDIT_SCHEMA, "passed": counts["gate"] == 0, "counts": counts,
+                      "findings": findings, "defaults": {"matched": hits or []}}
 
 
-def _save(path, ident):
+def _save(state, findings):
+    """Audit the identity with `findings` and validate it (a contract error joins the audit as a gate), then write
+    identity.json only when its content differs from the file on disk. Returns the findings."""
+    ident = state["ident"]
+    _audit(ident, findings, state.get("hits"))
     try:
-        identitylib.save_identity(path, ident)
-        return None
-    except identitylib.IdentityError as e:
-        _write_json(path, ident)  # keep the draft visible on the FAILED card; the gate says why
-        return finding("identity.contract", "cohesion", "gate", str(e))
+        identitylib.validate_identity(ident)
+    except identitylib.IdentityError as e:  # keep the draft visible on the FAILED card; the gate says why
+        findings = findings + [finding("identity.contract", "cohesion", "gate", str(e))]
+        _audit(ident, findings, state.get("hits"))
+    if _json(state["path"]) != json.loads(json.dumps(ident)):
+        _write_json(state["path"], ident)
+    return findings
 
 
 def _brand_from_brief(ident, brief):
@@ -389,6 +385,12 @@ def _brand_from_brief(ident, brief):
             b[dst] = brief[src]
 
 
+def error_finding(id, component, exc):
+    """A gate for an exception that one set, component or render raised; the rest of the build goes on."""
+    return finding(id, component, "gate", f"{type(exc).__name__}: {exc}",
+                   suggested_fix="see the message; other sets were built")
+
+
 def build_set(work, rec, entry, brief=None):
     import logo_audit
     set_dir, ident = rec["set_dir"], rec["identity"]
@@ -401,13 +403,22 @@ def build_set(work, rec, entry, brief=None):
     findings = [finding("identity.sync", "cohesion", "gate", e) for e in rec.get("errors") or []
                 if not e.startswith("palette")]
     findings += _keep_checks(ident, work)
-    pal, pf = build_palette(set_dir, ident, (entry or {}).get("palette"), work)
+    try:
+        pal, pf = build_palette(set_dir, ident, (entry or {}).get("palette"), work)
+    except Exception as exc:  # noqa: BLE001 - one component's crash is that component's gate
+        pal, pf = None, [error_finding("palette.error", "palette", exc)]
     findings += pf
-    findings += build_type(set_dir, ident)
+    try:
+        findings += build_type(set_dir, ident)
+    except Exception as exc:  # noqa: BLE001
+        findings.append(error_finding("type.error", "type", exc))
     if pal is not None:
         rec["palette"] = pal
-    _manifest, lf = logo_audit.build_set(rec)
-    findings += [f for f in lf if f["id"] != "logo.sync"]  # sync errors are already gates above
+    try:
+        _manifest, lf = logo_audit.build_set(rec)
+        findings += [f for f in lf if f["id"] != "logo.sync"]  # sync errors are already gates above
+    except Exception as exc:  # noqa: BLE001
+        findings.append(error_finding("logo.error", "logo", exc))
     hits = defaults_matches(ident, pal)
     findings += defaults_findings(ident, hits)
     findings += competitor_findings(work, ident, pal)
@@ -415,25 +426,144 @@ def build_set(work, rec, entry, brief=None):
             "axes": ident.get("axes") or {}}
 
 
-def _finish(state, cross, card):
-    ident, findings = state["ident"], state["findings"] + cross + (card or [])
-    counts = {s: sum(1 for f in findings if f["severity"] == s) for s in identitylib.SEVERITIES}
-    ident["audit"] = {"schema": identitylib.AUDIT_SCHEMA, "passed": counts["gate"] == 0, "counts": counts,
-                      "findings": findings, "defaults": {"matched": state.get("hits") or []}}
-    req = [c for c in identitylib.COMPONENTS if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
-    ident["derived"] = [{"file": "card.png", "requires": req, "inputs_sha256": _inputs_sha(ident, state["dir"], req)}]
-    err = _save(state["path"], ident)
-    if err:
-        findings.append(err)
-        ident["audit"]["findings"] = findings
-        ident["audit"]["passed"] = False
-        _write_json(state["path"], ident)
-    return findings
-
-
-def run_build(work, sets=None, site=True):
-    import identity_board
+def _card_sha(set_dir, ident):
+    """identity_card.inputs_sha with the identity in memory, or None when it cannot be computed."""
     import identity_card
+    try:
+        return identity_card.inputs_sha(set_dir, ident)
+    except Exception:  # noqa: BLE001 - the card render then says what is wrong
+        return None
+
+
+def _card(state, cross, skipped, force=False):
+    """Audit the set in memory and draw its card unless card.png is fresh (drawn from inputs with the same hash, as
+    the card cache records; `force` draws it anyway). Writes identity.json (only when changed) and returns (final
+    findings, card findings, inputs hash of the card on disk, None when unknown or the render failed)."""
+    import identity_card
+    ident, sid = state["ident"], state["id"]
+    base = state["findings"] + cross
+    _audit(ident, base, state.get("hits"))
+    card = None if force else identity_card.fresh_findings(state["dir"], _card_sha(state["dir"], ident))
+    if card is not None:
+        skipped.append(f"sets/{sid}/card.png")
+    else:
+        _save(state, base)  # the card reads identity.json from disk
+        try:
+            card = identity_card.render(state["dir"])["findings"]
+        except Exception as exc:  # noqa: BLE001
+            card = [error_finding("card.render-error", "card", exc)]
+    h = identity_card.card_sha(state["dir"])  # the card actually on disk; None after a failed render
+    req = [c for c in identitylib.COMPONENTS if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
+    ident["derived"] = [{"file": "card.png", "requires": req, "inputs_sha256": h}]
+    final = _save(state, base + [f for f in card if f["severity"] != "info"])
+    return final, card, h
+
+
+def _failed_state(rec, exc):
+    """State of a set whose build raised: one build.error gate on the first component the card shows."""
+    ident = rec["identity"]
+    comps = ident.get("components") or {}
+    comp = next((c for c in ("logo", "type", "palette") if (comps.get(c) or {}).get("mode") in ("new", "refresh")),
+                "cohesion")
+    return {"id": rec["id"], "dir": rec["set_dir"], "path": os.path.join(rec["set_dir"], "identity.json"),
+            "ident": ident, "findings": [error_finding("build.error", comp, exc)], "hits": [],
+            "axes": ident.get("axes") or {}}
+
+
+def _board(work, cards=None, rerender=False, redraw_board=False):
+    """identity_board.render, or {"error": message} when it raises (the summary says so; the exit is 1)."""
+    import identity_board
+    try:
+        return identity_board.render(work, cards=cards, rerender=rerender, redraw_board=redraw_board)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _set_hash(work, set_dir, entry, brief):
+    """set_inputs_sha, or None when an input cannot be read."""
+    import freshness
+    try:
+        ident = _json(os.path.join(set_dir, "identity.json"))
+        if not isinstance(ident, dict):
+            return None
+        fonts_path = os.path.join(set_dir, "type", "fonts.json")
+        fonts = _json(fonts_path) if os.path.exists(fonts_path) else {}
+        if not isinstance(fonts, dict) or not all(isinstance(f, dict) for f in fonts.values()):
+            return None
+        logo_dir = os.path.join(set_dir, "logo")
+        rels = sorted(os.path.relpath(os.path.join(d, n), logo_dir).replace(os.sep, "/")
+                      for d, _dirs, names in os.walk(logo_dir) for n in names)
+        comps = ident.get("components") if isinstance(ident.get("components"), dict) else {}
+        sources = []
+        for c in identitylib.COMPONENTS:
+            src = (comps.get(c) or {}).get("source") if isinstance(comps.get(c), dict) else None
+            sources.append(src if not src or os.path.isabs(src) else os.path.join(work, src))
+        ty = ident.get("type") if isinstance(ident.get("type"), dict) else {}
+        user_fonts = [os.path.expanduser(ty[r]["file"]) for r in ROLES  # as typelib.resolve_font opens them
+                      if isinstance(ty.get(r), dict) and ty[r].get("file")]
+        fa = _optional("font_audit")
+        siblings = sorted({q for p in user_fonts if fa and os.path.isfile(p) for q in fa.sibling_files(p)})
+        files = [os.path.join(set_dir, ident.get("palette") or "palette.json"), fonts_path,
+                 *(fonts[r].get("file") for r in sorted(fonts)), *user_fonts, *siblings,
+                 *(os.path.join(logo_dir, r) for r in rels if not r.lower().endswith(".png")), *sources,
+                 os.path.join(work, "site", "logo.svg"), os.path.join(work, "site", "competitors.json")]
+        return freshness.sha_json({"entry": entry, "brief": brief,
+                                   "identity": {k: v for k, v in ident.items() if k not in ("audit", "derived")},
+                                   "logo": rels, "font_siblings": siblings, "files": freshness.sha_files(files),
+                                   "tool": freshness.tool_fingerprint()})
+    except Exception:  # noqa: BLE001 - an input we cannot read makes the set stale
+        return None
+
+
+def set_inputs_sha(work, set_dir, entry, brief):
+    """Hash of everything one set's build reads and writes: its sets.json entry and the brief as given, its
+    identity.json without the audit and derived (those depend on other sets and the card), the bytes of
+    palette.json, type/fonts.json and each font file it lists, each role's own font file (`type.<role>.file`; a
+    variable one is listed in fonts.json only as its cached instance) with the names and bytes of the font and
+    licence files beside it (font_audit reads those for the weight count and the licence), every non-PNG file under
+    logo/ (all file names under logo/; PNGs by name only: they are generated and not byte-deterministic, and a kept
+    raster logo is byte-hashed through `components.logo.source`), each component's source file, site/logo.svg and
+    site/competitors.json, and the tool fingerprint. An input that cannot be read gives a value no other call
+    returns (the set counts as stale)."""
+    return _set_hash(work, set_dir, entry, brief) or "unreadable:" + os.urandom(16).hex()
+
+
+def _build_cache_path(work, sid):
+    return os.path.join(work, ".cache", "build", f"{sid}.json")
+
+
+def _cached_build(work, sid, h):
+    """<work>/.cache/build/<SET>.json when it records inputs hashing to `h` and is well formed, else None."""
+    import freshness
+    data = freshness.read_cache(_build_cache_path(work, sid))
+    if not (h and isinstance(data, dict) and data.get("inputs_sha256") == h and isinstance(data.get("findings"), list)
+            and isinstance(data.get("hits"), list)):
+        return None
+    if not all(isinstance(f, dict) and f.get("severity") in identitylib.SEVERITIES and "id" in f and "message" in f
+               for f in data["findings"]):
+        return None
+    return data
+
+
+def _record_build(work, st, entry, brief):
+    """After a finished set build without a gate, record its findings with the hash of its inputs as they are now
+    (after the last identity.json write), so the next build sees the same state and skips it."""
+    import freshness
+    if any(f["severity"] == "gate" for f in st["build_findings"]):
+        return
+    h = _set_hash(work, st["dir"], entry, brief)
+    if h:
+        try:
+            freshness.write_if_changed(_build_cache_path(work, st["id"]), {
+                "inputs_sha256": h, "findings": st["build_findings"], "hits": st["hits"]})
+        except OSError:
+            pass
+
+
+def run_build(work, sets=None, site=True, extra=None, force=False):
+    """extra: {set id: [finding]} added to that set's findings before the audit (disk and card).
+    A set whose inputs hash (set_inputs_sha) matches its build record is not built again; force builds every set and
+    draws every card, the board and the review."""
     import logolib
     draft = _json(os.path.join(work, "sets.json"), {}) or {}
     entries = {}
@@ -444,23 +574,45 @@ def run_build(work, sets=None, site=True):
     records = logolib.sync_symbols(work, sets)
     states = {}
     for rec in records:
-        st = build_set(work, rec, entries.get(rec["id"]), brief)
+        sid, entry = rec["id"], entries.get(rec["id"])
+        cached = None if force else _cached_build(work, sid, _set_hash(work, rec["set_dir"], entry, brief))
+        if cached is not None:
+            ident = rec["identity"]
+            st = {"id": sid, "dir": rec["set_dir"], "path": os.path.join(rec["set_dir"], "identity.json"),
+                  "ident": ident, "findings": list(cached["findings"]), "hits": list(cached["hits"]),
+                  "axes": ident.get("axes") or {}, "built": False}
+        else:
+            try:  # what is built below no longer matches the record until the build finishes
+                os.remove(_build_cache_path(work, sid))
+            except OSError:
+                pass
+            try:
+                st = build_set(work, rec, entry, brief)
+                st["build_findings"] = list(st["findings"])
+            except Exception as exc:  # noqa: BLE001 - one set's crash must not take down the others
+                st = _failed_state(rec, exc)
+            st["built"] = True
+        st["findings"] += (extra or {}).get(sid) or []
         states[rec["id"]] = st
-        _finish(st, [], None)  # identity.json on disk before the card reads it
+    for st in states.values():  # every set's identity.json exists before any card counts the sets
+        if not os.path.isfile(st["path"]):
+            _save(st, list(st["findings"]))
     all_states = dict(states)
     for d in identitylib.set_dirs(work):  # sets not rebuilt this time still count for cohesion
         sid = os.path.basename(d)
         if sid not in all_states:
             ident = _json(os.path.join(d, "identity.json"), {})
-            all_states[sid] = {"axes": ident.get("axes") or {},
+            ident = ident if isinstance(ident, dict) else {}
+            axes = ident.get("axes")
+            all_states[sid] = {"axes": axes if isinstance(axes, dict) else {},
                                "hits": defaults_matches(ident, _json(os.path.join(d, "palette.json")))}
     cross = cohesion_findings(all_states)
-    for sid, st in states.items():
-        _finish(st, cross, None)
-        card = identity_card.render(st["dir"])
-        st["card"] = card
-        st["final"] = _finish(st, cross, [f for f in card["findings"] if f["severity"] != "info"])
-    board = identity_board.render(work)
+    skipped, cards = [], {}
+    for st in states.values():
+        st["final"], st["card"], h = _card(st, cross, skipped, force)
+        cards[os.path.abspath(st["dir"])] = {"findings": st["card"], "inputs_sha256": h}
+        if "build_findings" in st:
+            _record_build(work, st, entries.get(st["id"]), brief)
     site_line = None
     if site and brief.get("site") and _optional("site_preview"):
         import site_preview
@@ -468,14 +620,17 @@ def run_build(work, sets=None, site=True):
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 code = site_preview.cli_site(argparse.Namespace(action="apply", targets=[brief["site"], work],
-                                                                sets=",".join(sets) if sets else None, full=False))
+                                                                sets=",".join(sets) if sets else None, full=False,
+                                                                board=False))
         except SystemExit as e:  # a missing driver or an unreachable site must not swallow the build summary
             code = e.code if isinstance(e.code, int) else 1
         except Exception as e:  # noqa: BLE001
             code, buf = 1, io.StringIO(str(e))
         last = (buf.getvalue().strip().splitlines() or [""])[-1][:120]
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
-        board = identity_board.render(work)
+    # once, after the site shots it shows; a --sets force redraws the board but not the other sets' cards
+    board = _board(work, cards, rerender=force and not sets, redraw_board=force)
+    board["skipped"] = skipped + (board.get("skipped") or [])
     return states, board, site_line
 
 
@@ -498,14 +653,22 @@ def _summary(states, board, site_line, full=False):
                  if f.get("id") == "i18n.missing"), None)
     if i18n:  # once for the run: the labels of every output are affected, not one set
         lines.append(f"warn i18n.missing: {i18n['message']}"[:170] + f" → {i18n.get('suggested_fix') or ''}"[:200])
-    lines.append(f"review: {board['review']}")
-    lines.append(f"board: {board['board']} · table: {board['table']}")
+    tail = []  # board, review and site lines survive the cap
+    if board.get("error"):
+        failed = True
+        tail.append(f"board: failed: {board['error']}"[:300])
+    else:
+        tail.append(f"review: {board['review']}")
+        tail.append(f"board: {board['board']} · table: {board['table']}")
+        tail += [f"{f['severity']} {f['id']}: {f['message']}"[:300] for f in board.get("board_findings") or []
+                 if f["id"] == "board.set-unreadable"]
     if site_line:
-        lines.append(site_line)
-    text = "\n".join(lines)
+        tail.append(site_line)
+    text = "\n".join(lines + tail)
     if not full and len(text.encode()) > STDOUT_CAP:
-        text = text.encode()[:STDOUT_CAP - 60].decode("utf-8", "ignore").rsplit("\n", 1)[0]
-        text += "\n... details: sets/X/identity.json audit (--full)"
+        room = max(STDOUT_CAP - len("\n".join(tail).encode()) - 60, 300)
+        text = "\n".join(lines).encode()[:room].decode("utf-8", "ignore").rsplit("\n", 1)[0]
+        text += "\n... details: sets/X/identity.json audit (--full)\n" + "\n".join(tail)
     return text, failed
 
 
@@ -516,11 +679,18 @@ def cli_build(args):
     if not os.path.isfile(os.path.join(work, "sets.json")):
         print(f"error: {work}/sets.json not found (run brand.py init)", file=sys.stderr)
         return 2
-    states, board, site_line = run_build(work, sets)
+    import identity_card
+    n0 = len(identity_card.RENDERS)
+    states, board, site_line = run_build(work, sets, force=getattr(args, "force", False))
     if getattr(args, "json", False):
-        print(json.dumps({sid: {"findings": st.get("final"), "defaults": st["hits"]} for sid, st in states.items()},
-                         indent=1, default=str))
-        return 0
+        out = {sid: {"findings": st.get("final"), "defaults": st["hits"], "built": st["built"]}
+               for sid, st in states.items()}
+        out["rendered"] = [os.path.relpath(p, work).replace(os.sep, "/") for p in identity_card.RENDERS[n0:]]
+        out["skipped"] = board.get("skipped") or []
+        out["board"] = {"error": board["error"]} if board.get("error") else {
+            "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"]}
+        print(json.dumps(out, indent=1, default=str))
+        return 1 if _summary(states, board, site_line)[1] else 0
     text, failed = _summary(states, board, site_line, getattr(args, "full", False))
     print(text)
     return 1 if failed else 0
@@ -570,9 +740,9 @@ def cli_mix(args):
                         differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
     draft["sets"].append(base)
     _write_json(path, draft)
-    states, board, site_line = run_build(work, [new_id], site=False)
-    states[new_id]["final"].append(finding("cohesion.mixed", "cohesion", "warn",
-                                           f"set {new_id} mixes parts ({names}); the mechanism may no longer hold"))
+    mixed = finding("cohesion.mixed", "cohesion", "warn",
+                    f"set {new_id} mixes parts ({names}); the mechanism may no longer hold")
+    states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
     text, failed = _summary(states, board, site_line)
     print(text)
     return 1 if failed else 0

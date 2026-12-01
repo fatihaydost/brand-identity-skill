@@ -1,0 +1,535 @@
+"""`brand.py build --json` render lists over a cold, a no-op and a one-set (`--sets B`) build; per-set failure
+isolation (one broken set, a broken browser).
+
+Needs a Chromium-based browser for the card render; skipped when none is installed.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections import Counter
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
+sys.path.insert(0, SCRIPTS)
+sys.path.append(os.path.join(ROOT, "tools"))
+
+import bench_build  # noqa: E402
+import identity_board  # noqa: E402
+import identity_card  # noqa: E402
+import render_png  # noqa: E402
+
+HAS_BROWSER = bool(render_png.find_browser())
+BRAND = os.path.join(SCRIPTS, "brand.py")
+
+
+def run_brand(*args, env=None, cwd=None):
+    return subprocess.run([sys.executable, BRAND, *args], cwd=cwd, env=env, capture_output=True, text=True)
+
+
+def snapshot(root):
+    """Relative path -> (st_mtime_ns, st_size) for every file under root."""
+    return bench_build.snapshot(root, [""])
+
+
+def make_work(tmp, n):
+    """`brand.py init` in tmp with an isolated font cache and n offline sets; returns (work, env, draft)."""
+    cache = os.path.join(tmp, "xdg-cache")
+    os.makedirs(cache)
+    env = {**os.environ, "XDG_CACHE_HOME": cache}
+    r = run_brand("init", "Ferrow", "--sets", str(n), "--langs", "en", "--numbers", env=env, cwd=tmp)
+    if r.returncode != 0:
+        raise RuntimeError(f"init failed: {r.stderr}")
+    work = os.path.join(tmp, "brand-identity", "ferrow")
+    draft = bench_build.offline_draft(n)
+    write_draft(work, draft)
+    return work, env, draft
+
+
+def write_draft(work, draft):
+    with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
+        json.dump(draft, fh)
+
+
+def identity(work, sid):
+    with open(os.path.join(work, "sets", sid, "identity.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def card_renders(build):
+    """{card path: times drawn} from one `build --json` stdout."""
+    return Counter(p for p in json.loads(build.stdout)["rendered"] if p.endswith("card.png"))
+
+
+def site_srcs(html):
+    """The src of every image inside the board's `class="site"` blocks."""
+    out = []
+    for block in re.split(r'class="col', html)[1:]:
+        if 'class="site"' in block:
+            out += re.findall(r'src="([^"]+)"', block.split('class="site"', 1)[1])
+    return out
+
+
+def board_html(work):
+    with open(os.path.join(work, "board.html"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def site_apply(work):
+    with open(os.path.join(work, "site", "apply.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def only(snap, prefixes):
+    return {k: v for k, v in snap.items() if k.startswith(prefixes)}
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Incremental(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, cls.env, draft = make_work(cls.tmp, 3)
+        cls.cold = run_brand("build", cls.work, "--json", env=cls.env)
+        cls.snap_cold = snapshot(cls.work)
+        cls.noop = run_brand("build", cls.work, "--json", env=cls.env)
+        cls.snap_noop = snapshot(cls.work)
+        draft["sets"][1]["identity"]["set"]["name"] += " II"
+        write_draft(cls.work, draft)
+        cls.sets_b = run_brand("build", cls.work, "--sets", "B", "--json", env=cls.env)
+        cls.snap_sets_b = snapshot(cls.work)
+        cls.sets_b_forced = run_brand("build", cls.work, "--sets", "B", "--force", "--json", env=cls.env)
+        cls.snap_sets_b_forced = snapshot(cls.work)
+        cls.forced = run_brand("build", cls.work, "--force", "--json", env=cls.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_every_build_exits_cleanly(self):
+        for name in ("cold", "noop", "sets_b", "sets_b_forced", "forced"):
+            r = getattr(self, name)
+            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
+
+    def test_json_keeps_set_keys_and_adds_render_lists(self):
+        data = json.loads(self.cold.stdout)
+        for sid in "ABC":
+            self.assertLessEqual({"findings", "defaults"}, set(data[sid]))
+        self.assertIsInstance(data["rendered"], list)
+        self.assertIsInstance(data["skipped"], list)
+        self.assertIn("sets/A/card.png", data["rendered"])
+        self.assertIn("board.png", data["rendered"])
+        self.assertIn("review.png", data["rendered"])
+
+    def test_cold_build_renders_each_card_once(self):
+        self.assertEqual(card_renders(self.cold),
+                         {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
+
+    def test_identity_records_the_card_hash(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}):
+            for sid in "ABC":
+                set_dir = os.path.join(self.work, "sets", sid)
+                self.assertEqual(identity(self.work, sid)["derived"][0]["inputs_sha256"],
+                                 identity_card.inputs_sha(set_dir), sid)
+
+    def test_cold_and_warm_font_cache_audit_alike(self):
+        """The cold build starts with an empty font cache, the no-op build with a warm one."""
+        cold, noop = json.loads(self.cold.stdout), json.loads(self.noop.stdout)
+        for sid in "ABC":
+            self.assertEqual(noop[sid]["findings"], cold[sid]["findings"], sid)
+
+    def test_noop_build_renders_nothing(self):
+        noop = json.loads(self.noop.stdout)
+        self.assertEqual(noop["rendered"], [])
+        self.assertLessEqual({"sets/A/card.png", "sets/B/card.png", "sets/C/card.png", "board.png", "review.png"},
+                             set(noop["skipped"]))
+        idents = tuple(f"sets/{sid}/identity.json" for sid in "ABC")
+        self.assertEqual(only(self.snap_noop, idents), only(self.snap_cold, idents))
+
+    def test_noop_build_writes_no_file(self):
+        self.assertEqual(self.snap_noop, self.snap_cold)
+
+    def test_noop_build_skips_set_builds(self):
+        cold, noop = json.loads(self.cold.stdout), json.loads(self.noop.stdout)
+        for sid in "ABC":
+            self.assertIs(cold[sid]["built"], True, sid)
+            self.assertIs(noop[sid]["built"], False, sid)
+
+    def test_force_rebuilds_and_redraws_everything(self):
+        forced = json.loads(self.forced.stdout)
+        self.assertEqual(card_renders(self.forced),
+                         {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
+        self.assertIn("board.png", forced["rendered"])
+        self.assertIn("review.png", forced["rendered"])
+        self.assertEqual(forced["skipped"], [])
+        for sid in "ABC":
+            self.assertIs(forced[sid]["built"], True, sid)
+
+    def test_sets_b_leaves_other_sets_untouched(self):
+        others = ("sets/A/", "sets/C/", "kit/")
+        self.assertEqual(only(self.snap_noop, others), only(self.snap_sets_b, others))
+        self.assertEqual(Counter(json.loads(self.sets_b.stdout)["rendered"]),
+                         {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
+
+    def test_sets_b_force_leaves_other_sets_untouched(self):
+        others = ("sets/A/", "sets/C/", "kit/")
+        self.assertEqual(only(self.snap_sets_b, others), only(self.snap_sets_b_forced, others))
+        self.assertEqual(Counter(json.loads(self.sets_b_forced.stdout)["rendered"]),
+                         {"sets/B/card.png": 1, "board.png": 1, "review.png": 1})
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class SiteMock(unittest.TestCase):
+    """A build with `brief.site` applies the site, then draws the board once."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, cls.env, _draft = make_work(cls.tmp, 3)
+        path = os.path.join(cls.work, "brief.json")
+        with open(path, encoding="utf-8") as fh:
+            brief = json.load(fh)
+        brief["site"] = "mock:landing"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(brief, fh, indent=2)
+        cls.r = run_brand("build", cls.work, "--json", env=cls.env)
+        cls.build_board = board_html(cls.work)
+        cls.apply = run_brand("site", "apply", "mock", cls.work, env=cls.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_site_build_draws_the_board_once(self):
+        self.assertEqual(self.r.returncode, 0, self.r.stdout + self.r.stderr)
+        rendered = Counter(json.loads(self.r.stdout)["rendered"])
+        self.assertEqual(rendered["board.png"], 1, rendered)
+        self.assertEqual(rendered["review.png"], 1, rendered)
+
+    def test_site_apply_prints_the_board_path(self):
+        self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
+        self.assertIn(f"board: {os.path.join(self.work, 'board.png')}", self.apply.stdout)
+
+    def assert_each_set_shows_its_site(self, html):
+        self.assertEqual(html.count('class="site"'), 3)
+        srcs = site_srcs(html)
+        for sid, st in site_apply(self.work)["sets"].items():
+            prefix = st["dir"].replace(os.sep, "/") + "/"
+            self.assertTrue(any(s.startswith(prefix) for s in srcs), (sid, prefix, srcs))
+        for s in srcs:
+            self.assertTrue(os.path.isfile(os.path.join(self.work, s)), s)
+
+    def test_board_shows_each_sets_applied_site(self):
+        self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
+        self.assert_each_set_shows_its_site(board_html(self.work))
+
+    def test_site_build_board_shows_shots(self):
+        self.assert_each_set_shows_its_site(self.build_board)  # the build draws the board after the site apply
+
+    def test_missing_shot_is_not_referenced(self):
+        self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
+        tmp = tempfile.mkdtemp()  # a copy: the shared work folder stays as the other tests expect it
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work = os.path.join(tmp, "ferrow")
+        shutil.copytree(self.work, work)
+        sets = site_apply(work)["sets"]
+        os.remove(os.path.join(work, sets["A"]["shots"]["landing-desktop"]))
+        r = run_brand("site", "apply", "mock", work, "--sets", "B", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        srcs = site_srcs(board_html(work))
+        prefix = {sid: st["dir"].replace(os.sep, "/") + "/" for sid, st in sets.items()}
+        self.assertFalse([s for s in srcs if s.startswith(prefix["A"])], srcs)
+        for sid in "BC":
+            self.assertTrue(any(s.startswith(prefix[sid]) for s in srcs), (sid, srcs))
+        for s in srcs:
+            self.assertTrue(os.path.isfile(os.path.join(work, s)), s)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class BoardCache(unittest.TestCase):
+    def test_board_render_that_raises_leaves_the_board_stale(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 2)
+        cold = run_brand("build", work, "--json", env=env)
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        shot = os.path.join(work, "site", "a", "landing-desktop.png")  # a site shot the board shows
+        os.makedirs(os.path.dirname(shot))
+        shutil.copy(os.path.join(work, "sets", "A", "card.png"), shot)
+        with open(os.path.join(work, "site", "apply.json"), "w", encoding="utf-8") as fh:
+            json.dump({"schema": "brand-identity/site-apply@1", "source": "mock",
+                       "sets": {"A": {"dir": "site/a", "shots": {"landing-desktop": "site/a/landing-desktop.png"}}}},
+                      fh)
+        real = identity_board._render_page
+
+        def review_fails(html, png, *a, **kw):
+            if png.endswith("review.png"):
+                raise RuntimeError("review render failed")
+            return real(html, png, *a, **kw)
+
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": env["XDG_CACHE_HOME"]}):
+            with mock.patch.object(identity_board, "_render_page", review_fails):
+                with self.assertRaises(RuntimeError):
+                    identity_board.render(work)  # board.png now shows the shot; review.png does not
+            os.remove(shot)  # back to the inputs of the last finished board
+            again = identity_board.render(work)
+        self.assertIn("board.png", again["rendered"])
+        self.assertIn("review.png", again["rendered"])
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class BoardRecord(unittest.TestCase):
+    """What `.cache/board.json` and the drawn files must hold for `identity_board.render` to skip the board."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, cls.env, _draft = make_work(cls.tmp, 2)
+        cold = run_brand("build", cls.work, "--json", env=cls.env)
+        if cold.returncode != 0:
+            raise RuntimeError(cold.stdout + cold.stderr)
+        cls.record = os.path.join(cls.work, ".cache", "board.json")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def render(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}):
+            return identity_board.render(self.work)
+
+    def assert_redrawn(self, r):
+        self.assertIn("board.png", r["rendered"])
+        self.assertIn("review.png", r["rendered"])
+
+    def test_unchanged_board_is_skipped(self):
+        self.render()
+        self.assertIn("board.png", self.render()["skipped"])
+
+    def test_malformed_record_redraws(self):
+        for bad in ({"board_findings": "x"}, {"review_size": 5}, {"review_size": [1, "2"]},
+                    {"review_size": [1, 2, 3]}, {"board_findings": None}):
+            with self.subTest(bad=bad):
+                self.render()  # a valid record first
+                with open(self.record, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+                with open(self.record, "w", encoding="utf-8") as fh:
+                    json.dump({**rec, **bad}, fh)  # the hash still matches
+                self.assert_redrawn(self.render())
+
+    def test_malformed_record_build_exits_cleanly(self):
+        self.render()  # a valid record first
+        with open(self.record, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        with open(self.record, "w", encoding="utf-8") as fh:
+            json.dump({**rec, "review_size": 5}, fh)  # the hash still matches: only the shape check stops a crash
+        r = run_brand("build", self.work, "--json", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("board.png", json.loads(r.stdout)["rendered"])
+
+    def test_missing_table_or_review_redraws(self):
+        for name in ("table.md", "review.png"):
+            with self.subTest(name=name):
+                self.render()
+                os.remove(os.path.join(self.work, name))
+                self.assert_redrawn(self.render())
+                self.assertTrue(os.path.isfile(os.path.join(self.work, name)))
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Legacy(unittest.TestCase):
+    def test_old_derived_hash_renders_once(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 3)
+        cold = run_brand("build", work, "--json", env=env)
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        for sid in "ABC":  # a v1.1 work folder: derived hashes the old way, the card cache is a bare list
+            path = os.path.join(work, "sets", sid, "identity.json")
+            ident = identity(work, sid)
+            ident["derived"][0]["inputs_sha256"] = "0" * 64
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(ident, fh, indent=2)
+            cache = os.path.join(work, ".cache", "cards", f"{sid}.json")
+            with open(cache, encoding="utf-8") as fh:
+                findings = json.load(fh)["findings"]
+            with open(cache, "w", encoding="utf-8") as fh:
+                json.dump(findings, fh)
+        again = run_brand("build", work, "--json", env=env)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(card_renders(again), {"sets/A/card.png": 1, "sets/B/card.png": 1, "sets/C/card.png": 1})
+        third = run_brand("build", work, "--json", env=env)
+        self.assertEqual(card_renders(third), {})
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Isolation(unittest.TestCase):
+    """Set B's display face has no family (the type step raises); C's axes are off the -2..+2 scale (its
+    identity.json cannot be read back, so its card cannot render)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, env, draft = make_work(cls.tmp, 3)
+        del draft["sets"][1]["identity"]["type"]["display"]["family"]
+        draft["sets"][2]["identity"]["axes"] = {"warm_cool": 9, "quiet_loud": 1}
+        write_draft(cls.work, draft)
+        cls.r = run_brand("build", cls.work, env=env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def line(self, sid):
+        return next(x for x in self.r.stdout.splitlines() if x.startswith(sid))
+
+    def test_one_broken_set_does_not_stop_the_others(self):
+        self.assertEqual(self.r.returncode, 1, self.r.stdout + self.r.stderr)
+        self.assertNotIn("Traceback", self.r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "sets", "A", "card.png")))
+        self.assertTrue(identity(self.work, "A")["audit"]["passed"])
+        self.assertIn("✔", self.line("A"))
+        self.assertIn("✘", self.line("B"))
+        self.assertIn("✘", self.line("C"))
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "board.png")))
+        self.assertIn("board.set-unreadable", self.r.stdout)  # C's identity.json cannot be read back
+
+    def test_gate_counts_match_findings(self):
+        for sid in "ABC":
+            audit = identity(self.work, sid)["audit"]
+            gates = sum(f["severity"] == "gate" for f in audit["findings"])
+            self.assertEqual(audit["counts"]["gate"], gates, sid)
+            self.assertEqual(audit["passed"], audit["counts"]["gate"] == 0, sid)
+
+    def test_broken_set_gate_names_the_component(self):
+        ids_b = {f["id"] for f in identity(self.work, "B")["audit"]["findings"]}
+        self.assertTrue(ids_b & {"type.error", "type.display.resolve"}, ids_b)
+        ids_c = {f["id"] for f in identity(self.work, "C")["audit"]["findings"]}
+        self.assertIn("card.render-error", ids_b | ids_c)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Exit(unittest.TestCase):
+    """`build --json` exits 1 on a gate or a failed board, like the text summary."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.work, cls.env, draft = make_work(cls.tmp, 1)
+        draft["sets"][0]["symbol_svg"] = '<svg viewBox="0 0 100 100"><text x="10" y="50">F</text></svg>'
+        write_draft(cls.work, draft)
+        cls.first = run_brand("build", cls.work, "--json", env=cls.env)
+        cls.second = run_brand("build", cls.work, "--json", env=cls.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_json_exit_code_is_nonzero_on_a_gate(self):
+        self.assertEqual(self.first.returncode, 1, self.first.stdout + self.first.stderr)
+        findings = json.loads(self.first.stdout)["A"]["findings"]
+        self.assertTrue([f for f in findings if f["severity"] == "gate"], findings)
+        self.assertEqual(self.second.returncode, 1, self.second.stdout + self.second.stderr)
+
+    def test_gated_set_is_rebuilt_next_time(self):
+        self.assertIs(json.loads(self.second.stdout)["A"]["built"], True)
+
+    def test_json_board_findings_on_success(self):
+        self.assertEqual(json.loads(self.first.stdout)["board"], {"findings": []})
+
+    def test_json_reports_no_readable_set(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, draft = make_work(tmp, 1)
+        draft["sets"][0]["identity"]["axes"] = {"warm_cool": 9, "quiet_loud": 1}
+        write_draft(work, draft)
+        r = run_brand("build", work, "--json", env=env)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no readable set", json.loads(r.stdout)["board"]["error"])
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class MalformedRecord(unittest.TestCase):
+    def test_malformed_build_record_counts_as_stale(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 1)
+        r = run_brand("build", work, "--json", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rec = os.path.join(work, ".cache", "build", "A.json")
+        with open(rec, encoding="utf-8") as fh:
+            current = json.load(fh)["inputs_sha256"]
+        for bad in ("[]", json.dumps({"inputs_sha256": current, "findings": "x"})):
+            with open(rec, "w", encoding="utf-8") as fh:
+                fh.write(bad)
+            r = run_brand("build", work, "--json", env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIs(json.loads(r.stdout)["A"]["built"], True, bad)
+
+
+@unittest.skipIf(os.name == "nt" or not shutil.which("false"), "needs a `false` executable")
+class Broken(unittest.TestCase):
+    def test_broken_browser_is_a_gate_per_set(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 2)
+        r = run_brand("build", work, env={**env, "BRAND_IDENTITY_BROWSER": shutil.which("false")})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        for sid in "AB":
+            ids = {f["id"] for f in identity(work, sid)["audit"]["findings"]}
+            self.assertIn("card.render-error", ids, sid)
+        self.assertIn("board: failed:", r.stdout)
+        js = run_brand("build", work, "--json", env={**env, "BRAND_IDENTITY_BROWSER": shutil.which("false")})
+        self.assertNotIn("Traceback", js.stderr)
+        self.assertTrue(json.loads(js.stdout)["board"]["error"], js.stdout)
+
+    @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+    def test_failed_card_render_redraws_on_the_next_build(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, draft = make_work(tmp, 2)
+        cold = run_brand("build", work, "--json", env=env)
+        self.assertEqual(cold.returncode, 0, cold.stdout + cold.stderr)
+        draft["sets"][0]["identity"]["set"]["name"] += " II"  # set A's card inputs change
+        write_draft(work, draft)
+        broken = run_brand("build", work, "--json", env={**env, "BRAND_IDENTITY_BROWSER": shutil.which("false")})
+        self.assertEqual(broken.returncode, 1, broken.stdout + broken.stderr)
+        fixed = run_brand("build", work, "--json", env=env)
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        self.assertEqual(card_renders(fixed)["sets/A/card.png"], 1, fixed.stdout)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class Revert(unittest.TestCase):
+    def test_card_drawn_by_a_one_set_build_is_redrawn_after_a_revert(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work, env, _draft = make_work(tmp, 3)
+        r = run_brand("build", work, "--json", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pal = os.path.join(work, "sets", "A", "palette.json")
+        with open(pal, encoding="utf-8") as fh:
+            orig = fh.read()
+        edited = json.loads(orig)
+        edited["modes"]["light"]["primary"] = "#123456"
+        with open(pal, "w", encoding="utf-8") as fh:
+            json.dump(edited, fh, indent=2)
+        sets_b = run_brand("build", work, "--sets", "B", "--json", env=env)
+        self.assertEqual(card_renders(sets_b)["sets/A/card.png"], 1, sets_b.stdout)  # the board drew A's edit
+        with open(pal, "w", encoding="utf-8") as fh:
+            fh.write(orig)
+        full = run_brand("build", work, "--json", env=env)
+        self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
+        self.assertEqual(card_renders(full)["sets/A/card.png"], 1, full.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

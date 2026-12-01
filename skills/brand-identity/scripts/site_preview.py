@@ -867,7 +867,7 @@ def _rerender_board(work):
     try:
         import identity_board
         res = identity_board.render(work) or {}
-        return res.get("png") or res.get("html") or "board re-rendered"
+        return res.get("board")
     except Exception as exc:  # the site shots are still valid without a board
         log(f"note: board not re-rendered: {exc}")
         return None
@@ -927,7 +927,7 @@ def cli_site(args):
                 lines.append(f"    note: {n[:150]}")
     if kept:
         lines.append(f"  kept from the earlier apply: set {', '.join(kept)}")
-    board = _rerender_board(work)
+    board = _rerender_board(work) if getattr(args, "board", True) else None
     if board:
         lines.append(f"board: {board}")
     print(_cap(lines, getattr(args, "full", False)))

@@ -1,0 +1,579 @@
+{
+  "_meta": {
+    "code": "af7ba40",
+    "platform": "linux",
+    "browser": "/usr/bin/google-chrome-stable",
+    "browser_version": "Google Chrome 158.0.8127.88"
+  },
+  "result": {
+    "stdout": [
+      null
+    ],
+    "files": {
+      "extract.json": {
+        "schema": "brand-identity/extract@1",
+        "url": "<FIXTURES>/cafe.html",
+        "requestedUrl": "<FIXTURES>/cafe.html",
+        "rolesAreProposal": true,
+        "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by editing \"roles\"), then set \"rolesConfirmed\": true.",
+        "strategy": "tokens",
+        "roles": {
+          "background": "#fbfaf7",
+          "surface": "#f1eee8",
+          "border": "#e2ddd3",
+          "text": "#23201c",
+          "textMuted": "#6b645b",
+          "primary": "#1f5f7a",
+          "onPrimary": "#ffffff",
+          "accent": "#e0a526",
+          "onAccent": "#2a1f05",
+          "link": "#1f5f7a"
+        },
+        "roleDetails": {
+          "background": {
+            "hex": "#fbfaf7",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --paper",
+            "elements": 1,
+            "share": 0.27,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": [
+              {
+                "hex": "#1f5f7a",
+                "share": 0.55,
+                "elements": 4
+              },
+              {
+                "hex": "#f1eee8",
+                "share": 0.18,
+                "elements": 3
+              },
+              {
+                "hex": "#e0a526",
+                "share": 0.01,
+                "elements": 1
+              }
+            ]
+          },
+          "surface": {
+            "hex": "#f1eee8",
+            "confidence": 0.82,
+            "level": "high",
+            "method": "second neutral background close to the page background",
+            "elements": 3,
+            "share": 0.18,
+            "alternatives": []
+          },
+          "border": {
+            "hex": "#e2ddd3",
+            "confidence": 0.97,
+            "level": "high",
+            "method": "named token --line",
+            "elements": 14,
+            "share": 1,
+            "corroboration": [
+              "measurement agrees"
+            ],
+            "alternatives": []
+          },
+          "text": {
+            "hex": "#23201c",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --ink",
+            "elements": 3,
+            "share": 1,
+            "corroboration": [],
+            "alternatives": [
+              {
+                "hex": "#6b645b",
+                "source": "measured (body copy on the page ground (chars x size x contrast))"
+              }
+            ]
+          },
+          "textMuted": {
+            "hex": "#6b645b",
+            "confidence": 0.85,
+            "level": "high",
+            "method": "named token --muted",
+            "elements": 0,
+            "share": null,
+            "corroboration": [],
+            "alternatives": []
+          },
+          "primary": {
+            "hex": "#1f5f7a",
+            "confidence": 0.9,
+            "level": "high",
+            "method": "named token --brand",
+            "elements": 4,
+            "share": 0.45,
+            "corroboration": [
+              "meta theme-color #1f5f7a",
+              "token --brand",
+              "measurement agrees",
+              "measurement agrees"
+            ],
+            "alternatives": [
+              {
+                "hex": "#e0a526",
+                "share": 1,
+                "elements": 1,
+                "source": "buttons"
+              }
+            ]
+          },
+          "onPrimary": {
+            "hex": "#ffffff",
+            "confidence": 0.5,
+            "level": "medium",
+            "method": "text painted on #1f5f7a",
+            "elements": 1,
+            "share": 0.52,
+            "alternatives": [
+              {
+                "hex": "#d9e6ec",
+                "share": 0.48,
+                "elements": 1
+              }
+            ]
+          },
+          "accent": {
+            "hex": "#e0a526",
+            "confidence": 0.5,
+            "level": "medium",
+            "method": "call-to-action buttons (displaced from primary)",
+            "elements": 1,
+            "share": 1,
+            "alternatives": []
+          },
+          "onAccent": {
+            "hex": "#2a1f05",
+            "confidence": 0.82,
+            "level": "high",
+            "method": "text painted on #e0a526",
+            "elements": 2,
+            "share": 1,
+            "alternatives": []
+          },
+          "link": {
+            "hex": "#1f5f7a",
+            "confidence": 0.82,
+            "level": "high",
+            "method": "links inside body copy",
+            "elements": 3,
+            "share": 1,
+            "alternatives": []
+          }
+        },
+        "extraRoles": {
+          "heading": "#23201c"
+        },
+        "missingRoles": [
+          "surfaceAlt",
+          "focus",
+          "success",
+          "warning",
+          "danger",
+          "info"
+        ],
+        "confirm": [
+          "onPrimary #ffffff (medium, text painted on #1f5f7a)",
+          "accent #e0a526 (medium, call-to-action buttons (displaced from primary))"
+        ],
+        "notes": [
+          "background: coloured area #1f5f7a is larger than the neutral ground #fbfaf7; #fbfaf7 taken as background, #1f5f7a offered as primary surface. Confirm with the user.",
+          "primary/accent ambiguous: large brand surface #1f5f7a (54.6% of page area) taken as primary, CTA colour #e0a526 as accent. Confirm with the user.",
+          "site has no dark scheme; dark previews recolour the light page with the palette's dark roles"
+        ],
+        "contrast": {
+          "text/background": 15.54,
+          "textMuted/background": 5.59,
+          "link/background": 6.76,
+          "onPrimary/primary": 7.06,
+          "onAccent/accent": 7.39,
+          "primary/background": 6.76
+        },
+        "palette": [
+          {
+            "hex": "#1f5f7a",
+            "oklch": "oklch(45.8% 0.077 230)",
+            "score": 69.71,
+            "areaShare": 0.5461,
+            "uses": {
+              "bg": 872919,
+              "text": 39,
+              "border": 0,
+              "svg": 784,
+              "gradient": 0
+            },
+            "elements": 4,
+            "roles": [
+              "link",
+              "primary"
+            ]
+          },
+          {
+            "hex": "#fbfaf7",
+            "oklch": "oklch(98.5% 0.004 91)",
+            "score": 32.93,
+            "areaShare": 0.267,
+            "uses": {
+              "bg": 426735,
+              "text": 0,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "background"
+            ]
+          },
+          {
+            "hex": "#f1eee8",
+            "oklch": "oklch(95.0% 0.009 85)",
+            "score": 22.41,
+            "areaShare": 0.1817,
+            "uses": {
+              "bg": 290385,
+              "text": 0,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 3,
+            "roles": [
+              "surface"
+            ]
+          },
+          {
+            "hex": "#6b645b",
+            "oklch": "oklch(50.7% 0.017 74)",
+            "score": 17.16,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 343,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 4,
+            "roles": [
+              "textMuted"
+            ]
+          },
+          {
+            "hex": "#e2ddd3",
+            "oklch": "oklch(89.9% 0.015 85)",
+            "score": 13.63,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 0,
+              "border": 6816,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 0,
+            "roles": [
+              "border"
+            ]
+          },
+          {
+            "hex": "#ffffff",
+            "oklch": "oklch(100.0% 0.000 90)",
+            "score": 6.3,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 126,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "onPrimary"
+            ]
+          },
+          {
+            "hex": "#d9e6ec",
+            "oklch": "oklch(91.7% 0.016 227)",
+            "score": 5.79,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 116,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": []
+          },
+          {
+            "hex": "#23201c",
+            "oklch": "oklch(24.5% 0.009 75)",
+            "score": 4.61,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 82,
+              "border": 0,
+              "svg": 1010,
+              "gradient": 0
+            },
+            "elements": 7,
+            "roles": [
+              "text"
+            ]
+          },
+          {
+            "hex": "#e0a526",
+            "oklch": "oklch(75.8% 0.147 81)",
+            "score": 0.65,
+            "areaShare": 0.0052,
+            "uses": {
+              "bg": 8361,
+              "text": 0,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "accent"
+            ]
+          },
+          {
+            "hex": "#2a1f05",
+            "oklch": "oklch(24.6% 0.044 86)",
+            "score": 0.58,
+            "areaShare": 0,
+            "uses": {
+              "bg": 0,
+              "text": 12,
+              "border": 0,
+              "svg": 0,
+              "gradient": 0
+            },
+            "elements": 1,
+            "roles": [
+              "onAccent"
+            ]
+          }
+        ],
+        "tokens": {
+          "count": 7,
+          "used": 7,
+          "items": {
+            "--brand-ink": {
+              "value": "#ffffff",
+              "hex": "#ffffff",
+              "alpha": 1,
+              "usedAs": {
+                "text": 1
+              },
+              "roles": [
+                "background",
+                "onPrimary"
+              ]
+            },
+            "--paper": {
+              "value": "#fbfaf7",
+              "hex": "#fbfaf7",
+              "alpha": 1,
+              "usedAs": {
+                "background": 1
+              },
+              "roles": [
+                "background",
+                "onPrimary"
+              ]
+            },
+            "--line": {
+              "value": "#e2ddd3",
+              "hex": "#e2ddd3",
+              "alpha": 1,
+              "usedAs": {
+                "border": 3
+              },
+              "roles": [
+                "border"
+              ]
+            },
+            "--muted": {
+              "value": "#6b645b",
+              "hex": "#6b645b",
+              "alpha": 1,
+              "usedAs": {
+                "text": 2
+              },
+              "roles": [
+                "textMuted"
+              ]
+            },
+            "--brand": {
+              "value": "#1f5f7a",
+              "hex": "#1f5f7a",
+              "alpha": 1,
+              "usedAs": {
+                "background": 1,
+                "text": 1
+              },
+              "roles": [
+                "link",
+                "primary"
+              ]
+            },
+            "--ink": {
+              "value": "#23201c",
+              "hex": "#23201c",
+              "alpha": 1,
+              "usedAs": {
+                "text": 2
+              },
+              "roles": [
+                "text"
+              ]
+            },
+            "--cta": {
+              "value": "#e0a526",
+              "hex": "#e0a526",
+              "alpha": 1,
+              "usedAs": {
+                "background": 1
+              },
+              "roles": [
+                "accent"
+              ]
+            }
+          }
+        },
+        "rolesDark": null,
+        "roleDetailsDark": null,
+        "fonts": {
+          "body": "system-ui, sans-serif",
+          "paragraph": "system-ui, sans-serif",
+          "heading": "system-ui, sans-serif",
+          "button": "system-ui, sans-serif",
+          "code": null,
+          "loaded": [],
+          "roles": {
+            "display": {
+              "family": "system-ui",
+              "stack": "system-ui, sans-serif",
+              "weight": 700,
+              "selectors": [
+                "a",
+                "p",
+                "h2",
+                "text",
+                "h1",
+                "a.btn",
+                "footer"
+              ]
+            },
+            "text": {
+              "family": "system-ui",
+              "stack": "system-ui, sans-serif",
+              "weight": 400,
+              "selectors": [
+                "a",
+                "p",
+                "h2",
+                "text",
+                "h1",
+                "a.btn",
+                "footer"
+              ]
+            }
+          }
+        },
+        "logo": {
+          "kind": "svg",
+          "tag": "svg",
+          "src": null,
+          "alt": null,
+          "score": 11,
+          "box": {
+            "x": 70,
+            "y": 18,
+            "w": 120,
+            "h": 28
+          },
+          "svgColors": [
+            "#1f5f7a",
+            "#23201c"
+          ],
+          "file": "logo.png",
+          "source": "logo.svg"
+        },
+        "favicon": null,
+        "signals": {
+          "title": "Kahve Durağı | Specialty coffee",
+          "description": "Small-batch roastery and café",
+          "siteName": null,
+          "lang": "en",
+          "themeColor": "#1f5f7a",
+          "colorScheme": null,
+          "generator": null,
+          "h1": [
+            "Roasted on Tuesdays, gone by Friday."
+          ],
+          "headings": [
+            "Espresso bar",
+            "Filter of the week",
+            "Workshops"
+          ],
+          "nav": [
+            "Kahve",
+            "Menu",
+            "Beans",
+            "Visit"
+          ],
+          "darkModeSupport": false
+        },
+        "shots": {
+          "desktop": "current/desktop.png",
+          "mobile": "current/mobile.png",
+          "full": "current/full.png",
+          "header": "current/header.png"
+        },
+        "imagePalette": [
+          {
+            "hex": "#1f5f7a",
+            "share": 0.648
+          },
+          {
+            "hex": "#fbfaf7",
+            "share": 0.157
+          },
+          {
+            "hex": "#efece6",
+            "share": 0.15
+          },
+          {
+            "hex": "#c1bbab",
+            "share": 0.027
+          },
+          {
+            "hex": "#5f8c9f",
+            "share": 0.014
+          },
+          {
+            "hex": "#897d62",
+            "share": 0.005
+          }
+        ],
+        "status": "ok"
+      },
+      "logo.svg": "<svg width=\"120\" height=\"28\" viewBox=\"0 0 120 28\" aria-label=\"Kahve Durağı logo\" fill=\"#000000\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"28\" height=\"28\" rx=\"6\" fill=\"#1f5f7a\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\"/><text x=\"36\" y=\"20\" font-size=\"16\" fill=\"#23201c\" stroke=\"none\" stroke-width=\"1\" fill-rule=\"nonzero\">Kahve</text></svg>"
+    }
+  }
+}
