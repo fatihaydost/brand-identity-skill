@@ -54,3 +54,5 @@ otherwise); the tested fill → text pairs with ratios in both modes ("only thes
 Writing into a user's Figma file is an action in their account: only on request, and prefer handing them the
 per-mode files to import (Variables → drag in, or *Import mode*; sRGB only;
 [Figma help](https://help.figma.com/hc/en-us/articles/15343816063383-Modes-for-variables)). `[strong]`
+Figma's free Starter plan allows one mode per collection: there each file is imported as its own collection; two
+modes in one collection need a paid plan. Role tokens arrive as aliases of the scale (tested 2026-12-01, Starter).

@@ -42,7 +42,9 @@ mark, typeface and colour above came out of a run of this skill.</sub>
 - **A brand guidelines kit** for the chosen set: an 8-page PDF (cover, idea, logo, variations, logo on colour and
   misuse drawn for *this* mark, colours, typography, applications; `--full` adds grid, dark mode, accessibility,
   iconography and imagery for 13), logo files (SVG and PNG: full colour, one colour, reversed, app icon, favicon), design tokens (CSS,
-  SCSS, Tailwind, DTCG JSON) and a font sheet with embed code.
+  SCSS, Tailwind, DTCG JSON) and a font sheet with embed code. `export_tokens.py --dtcg-per-mode` adds one file per
+  mode that imports into Figma variables with role aliases intact (tried on Figma's free plan, which takes one mode
+  per collection; two modes in one collection need a paid plan and were not tried).
 - **Your site, restyled.** Give it a URL and it reads the current logo, type and colours, then previews each set on
   your own pages. Keep the parts you like (`keep`), evolve others (`refresh`).
 - **Any part on its own**: just a logo, just a type system, a palette for an existing logo, or a critique of an
