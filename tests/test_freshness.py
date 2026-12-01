@@ -125,6 +125,37 @@ class CardHash(unittest.TestCase):
         self.assertNotEqual(self.sha(), identity_card.inputs_sha(self.a, ident))
 
 
+class ToolFingerprint(unittest.TestCase):
+    """freshness.tool_fingerprint on a fake skill folder: the bundled data the build reads counts, the library not."""
+
+    def setUp(self):
+        import freshness
+        self.fr = freshness
+        self.skill = tempfile.mkdtemp(prefix="bi-fingerprint-")
+        self.addCleanup(shutil.rmtree, self.skill, True)
+        for rel in ("scripts/a.py", "assets/languages.json.gz", "assets/fonts/catalog.json",
+                    "assets/fonts/gf-latin-core.txt", "assets/library/x.json"):
+            path = os.path.join(self.skill, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("v1")
+        self.addCleanup(freshness.tool_fingerprint.cache_clear)
+
+    def fingerprint(self):
+        self.fr.tool_fingerprint.cache_clear()
+        with mock.patch.object(self.fr, "SKILL", self.skill):
+            return self.fr.tool_fingerprint()
+
+    def test_bundled_data_counts_library_does_not(self):
+        for rel, counts in (("assets/languages.json.gz", True), ("assets/fonts/catalog.json", True),
+                            ("assets/fonts/gf-latin-core.txt", True), ("assets/library/x.json", False)):
+            with self.subTest(rel):
+                before = self.fingerprint()
+                with open(os.path.join(self.skill, *rel.split("/")), "a", encoding="utf-8") as fh:
+                    fh.write("+")
+                self.assertEqual(counts, before != self.fingerprint())
+
+
 @unittest.skipUnless(tbi.HAS_BROWSER, "no Chromium-based browser")
 class SetHash(unittest.TestCase):
     """pipeline.set_inputs_sha on a work folder where one bench-draft set was built."""
