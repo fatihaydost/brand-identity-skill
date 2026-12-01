@@ -970,12 +970,14 @@ def inputs_sha(set_dir, full, scale):
 
 
 def _inside(kit, rel):
-    """Absolute path of a manifest entry, or None when it is absolute or leaves the kit folder."""
+    """Absolute path of a manifest entry, or None when it is absolute or leaves the kit folder, by its real path
+    (a symlinked tree that points outside the kit is outside)."""
     if not isinstance(rel, str) or not rel or os.path.isabs(rel) or re.match(r"^[A-Za-z]:", rel):
         return None
     p = os.path.normpath(os.path.join(kit, rel))
+    real, real_kit = os.path.realpath(p), os.path.realpath(kit)
     try:
-        return p if os.path.commonpath([p, kit]) == kit and p != kit else None
+        return p if os.path.commonpath([real, real_kit]) == real_kit and real != real_kit else None
     except ValueError:
         return None
 
@@ -1031,26 +1033,47 @@ def _clean(kit, manifest):
             if (name.endswith("-guidelines.pdf") or name == "fonts.md") and os.path.isfile(p):
                 os.remove(p)
         return
+    emptied = set()
     for rel in manifest["files"]:
         p = _inside(kit, rel)
         if p and os.path.isfile(p):
             os.remove(p)
-    for d in trees:
-        top = os.path.join(kit, d)
-        for root, _dirs, _files in os.walk(top, topdown=False):
+            emptied.add(os.path.dirname(p))
+    tops = {os.path.join(kit, d) for d in trees if not os.path.islink(os.path.join(kit, d))}
+    for d in sorted(emptied, key=len, reverse=True):  # a folder that held a listed file, then its parents
+        while d != kit and any(d == t or d.startswith(t + os.sep) for t in tops):
             try:
-                os.rmdir(root)  # only when empty
+                os.rmdir(d)  # only when empty
             except OSError:
-                pass
+                break
+            d = os.path.dirname(d)
 
 
 def _snapshot(kit):
     out = {}
     for root, _dirs, files in os.walk(kit):
         for f in files:
-            st = os.stat(os.path.join(root, f))
+            try:
+                st = os.lstat(os.path.join(root, f))
+            except OSError:  # gone mid-walk
+                continue
             out[os.path.relpath(os.path.join(root, f), kit).replace(os.sep, "/")] = (st.st_mtime_ns, st.st_size)
     return out
+
+
+def _fresh(kit, manifest, h):
+    """The manifest records inputs hashing to `h`, every file it lists exists, and no step failed (a failed
+    export_tokens or logolib.variants is tried again)."""
+    if not (h and manifest and manifest.get("inputs_sha256") == h):
+        return False
+    files = manifest["files"]
+    if not all(_inside(kit, r) and os.path.isfile(_inside(kit, r)) for r in files):
+        return False
+    res = manifest["result"]
+    tokens = res.get("tokens") if isinstance(res.get("tokens"), list) else []
+    if any(t not in files for t in tokens):
+        return False
+    return not str(res.get("logo") or "").startswith("skipped: logolib.variants failed")
 
 
 def build(set_dir, full=False, scale=1.0, date_str=None):
@@ -1066,8 +1089,7 @@ def build(set_dir, full=False, scale=1.0, date_str=None):
     except Exception:  # noqa: BLE001 - unknown inputs: the kit is built and never counted as fresh
         h = None
     manifest = _read_manifest(kit) if os.path.isdir(kit) else None
-    if (h and manifest and manifest.get("inputs_sha256") == h
-            and all(_inside(kit, r) and os.path.isfile(_inside(kit, r)) for r in manifest["files"])):
+    if _fresh(kit, manifest, h):
         res = _result_to(_abs, kit, manifest["result"])
         return {"kit": kit, "html": html_path, **res, "skipped": True}
     if os.path.isdir(kit):

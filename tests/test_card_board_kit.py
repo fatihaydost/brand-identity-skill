@@ -556,7 +556,8 @@ class TestKit(unittest.TestCase):
         self.assertTrue(os.path.isfile(marker))  # A's kit untouched by B's build
         self.assertFalse(os.path.exists(os.path.join(rb["kit"], "tokens", "only-in-a.txt")))
         self.assertEqual([f["message"] for f in rb["findings"] if f["severity"] == "gate"], [])
-        ra = kb.build(os.path.join(self.work, "sets", "A"))
+        ra = kb.build(os.path.join(self.work, "sets", "A"), full=True)  # new inputs: a real rebuild, not a skip
+        self.assertFalse(ra["skipped"])
         self.assertTrue(os.path.isfile(marker))  # a rebuild of A does not delete a file the kit did not write
         self.assertTrue(ra["passed"])
 
@@ -575,6 +576,15 @@ class TestKit(unittest.TestCase):
         full = [fn(k)["name"] for _g, fn in kb.plan(k, full=True)]
         self.assertIn("grid", full)
         self.assertNotIn("dark-mode", full)
+
+
+def _stat_tree(root):
+    out = {}
+    for r, _d, fs in os.walk(root):
+        for f in fs:
+            st = os.lstat(os.path.join(r, f))
+            out[os.path.relpath(os.path.join(r, f), root).replace(os.sep, "/")] = (st.st_mtime_ns, st.st_size)
+    return out
 
 
 def _files_under(root):
@@ -618,9 +628,20 @@ class TestKitManifest(unittest.TestCase):
                 fh.write("mine")
         full = kb.build(self._set("A"), full=True)
         self.assertEqual(len(full["pages"]), 13)
+        mine = ("pages/mine.png", "tokens/mine.txt", "logo/mine.svg")  # foreign files inside the kit's own trees
+        for rel in mine:
+            os.makedirs(os.path.dirname(os.path.join(kit, rel)), exist_ok=True)
+            with open(os.path.join(kit, rel), "w", encoding="utf-8") as fh:
+                fh.write("mine")
+        os.makedirs(os.path.join(kit, "pages", "empty-of-mine"))
         r = kb.build(self._set("A"))
         self.assertFalse(r["skipped"])
-        self.assertEqual(len([f for f in os.listdir(os.path.join(kit, "pages")) if f.endswith(".png")]), 8)
+        self.assertEqual(len([f for f in os.listdir(os.path.join(kit, "pages"))
+                              if f.endswith(".png") and f != "mine.png"]), 8)
+        for rel in mine:
+            self.assertTrue(os.path.isfile(os.path.join(kit, rel)), rel)
+            self.assertNotIn(rel, self._manifest("A")["files"])
+        self.assertTrue(os.path.isdir(os.path.join(kit, "pages", "empty-of-mine")))
         self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
         self.assertTrue(os.path.isfile(os.path.join(kit, "notes.md")))
         self.assertNotIn("notes.md", self._manifest("A")["files"])
@@ -628,14 +649,45 @@ class TestKitManifest(unittest.TestCase):
     def test_unchanged_kit_is_skipped(self):
         first = kb.build(self._set("A"))
         self.assertFalse(first["skipped"])
-        pages = os.path.join(self.work, "kit", "A", "pages")
-        before = {f: os.stat(os.path.join(pages, f)).st_mtime_ns for f in os.listdir(pages)}
+        kit = os.path.join(self.work, "kit", "A")
+        before = _stat_tree(kit)
+        self.assertIn(kb.MANIFEST, before)
         second = kb.build(self._set("A"))
         self.assertTrue(second["skipped"])
         self.assertEqual(second["passed"], first["passed"])
         self.assertEqual(second["pages"], first["pages"])
         self.assertEqual(second["pdf"], first["pdf"])
-        self.assertEqual({f: os.stat(os.path.join(pages, f)).st_mtime_ns for f in os.listdir(pages)}, before)
+        self.assertEqual(_stat_tree(kit), before)  # nothing written: manifest, PDF, pages, tokens all as they were
+
+    def test_recorded_failure_is_not_fresh(self):
+        kb.build(self._set("A"))
+        path = os.path.join(self.work, "kit", "A", kb.MANIFEST)
+        for key, value in (("tokens", ["export_tokens failed: boom"]),
+                           ("logo", "skipped: logolib.variants failed: boom")):
+            m = self._manifest("A")
+            m["result"][key] = value
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(m, fh)
+            self.assertFalse(kb.build(self._set("A"))["skipped"], key)
+
+    def test_symlinked_tree_is_not_deleted_through(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        outside = os.path.join(self.tmp, "my-tokens")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "stale.css"), "w", encoding="utf-8") as fh:
+            fh.write("mine")
+        shutil.rmtree(os.path.join(kit, "tokens"))
+        try:
+            os.symlink(outside, os.path.join(kit, "tokens"), target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"no symlinks here: {exc}")
+        m = self._manifest("A")
+        m["files"] = sorted(m["files"] + ["tokens/stale.css"])
+        with open(os.path.join(kit, kb.MANIFEST), "w", encoding="utf-8") as fh:
+            json.dump(m, fh)
+        kb.build(self._set("A"))
+        self.assertTrue(os.path.isfile(os.path.join(outside, "stale.css")))
 
     def test_legacy_kit_folder_without_manifest(self):
         kit = os.path.join(self.work, "kit", "B")
