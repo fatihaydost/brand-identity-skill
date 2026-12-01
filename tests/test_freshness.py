@@ -155,6 +155,22 @@ class ToolFingerprint(unittest.TestCase):
                     fh.write("+")
                 self.assertEqual(counts, before != self.fingerprint())
 
+    def test_installed_dependency_versions_count(self):
+        installed = {"fonttools": "4.50.0", "uharfbuzz": "0.40.0", "skia-pathops": "0.8.0"}
+        with mock.patch.object(self.fr, "_dependency_version", side_effect=lambda n: installed[n]):
+            before = self.fingerprint()
+            self.assertEqual(before, self.fingerprint())
+            for name, new in (("fonttools", "4.51.0"), ("uharfbuzz", "0.41.0"), ("skia-pathops", "missing")):
+                with self.subTest(name):
+                    old = installed[name]
+                    installed[name] = new
+                    self.assertNotEqual(before, self.fingerprint())
+                    installed[name] = old
+        self.assertEqual(set(self.fr.DEPENDENCIES), set(installed))
+
+    def test_missing_dependency_is_recorded_as_missing(self):
+        self.assertEqual(self.fr._dependency_version("no-such-package-bi-test"), "missing")
+
 
 @unittest.skipUnless(tbi.HAS_BROWSER, "no Chromium-based browser")
 class SetHash(unittest.TestCase):

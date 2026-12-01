@@ -156,8 +156,10 @@ mode and source to match, printing one `set X: ...` line per change.
 - Freshness is by content, never by file time (`freshness.py`). `inputs_sha256` = sha256 of the card's HTML with the
   date pinned (`freshness.DATE_SENTINEL`; logos inline, labels, set count) + the bytes of the local files it points at
   (font faces, a raster logo) + the tool fingerprint (path and bytes of every file under `scripts/`, `templates/`,
-  `assets/i18n/`, `assets/fonts/`, `assets/ai-defaults.json` and `assets/languages.json.gz`, so an upgrade, even
-  one that only refreshes the bundled language or font data, redraws what it could change) + size and probe. The
+  `assets/i18n/`, `assets/fonts/`, `assets/ai-defaults.json` and `assets/languages.json.gz`, plus the installed
+  fontTools, uharfbuzz and skia-pathops versions (`missing` when absent; computed once per process), so an upgrade,
+  even one that only refreshes the bundled language or font data or a dependency, redraws what it could change) +
+  size and probe. The
   date never enters a hash: a new day alone redraws nothing. The hashes are kept with their outputs and readable as
   JSON: the card in `.cache/cards/<SET>.json`, the board and review in `.cache/board.json`, the set build in
   `.cache/build/<SET>.json` (sets.json entry, brief, identity.json without `audit`/`derived`, the bytes of

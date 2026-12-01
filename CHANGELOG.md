@@ -58,8 +58,9 @@
 - **Faster rebuilds:** freshness is decided by a hash of each output's real inputs, never by file times, and the
   date is not part of it. A set whose inputs did not change is not built again, each card is drawn at most once per
   build, and the board and review once. A build with nothing changed writes nothing (builds without a site; a site
-  build re-applies the site and redraws the board once). `build --force` (or deleting `<work>/.cache`) rebuilds
-  everything. On the three-set benchmark a cold build went from 21.9 s to 15.5 s and a no-op build from 20.6 s to
+  build re-applies the site and redraws the board once). The hash includes the skill's own files and the installed
+  fontTools, uharfbuzz and skia-pathops versions, so upgrading the skill or one of those packages rebuilds once.
+  `build --force` (or deleting `<work>/.cache`) rebuilds everything. On the three-set benchmark a cold build went from 21.9 s to 15.5 s and a no-op build from 20.6 s to
   0.2 s (`tools/bench_build.py`, `docs/testing.md`).
 - **`build --json`:** a per-set `built` flag and a new `_build` entry holding the build-level `rendered` and
   `skipped` lists and the `board` entry, so every other top-level key is a set id; it now exits 1 on any gate, as the
