@@ -1086,8 +1086,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] in (["--help"], ["-h"]):
         print(f"{_usage}\n"
               "internal child entry point for the WOFF2 size estimate\n\n"
-              "Example:\n"
-              "  echo '[65, 66]' | python3 font_audit.py --woff2-kb font.ttf")
+              "Example (codepoints.json holds a JSON list such as [65, 66]):\n"
+              "  python3 font_audit.py --woff2-kb font.ttf < codepoints.json")
         sys.exit(0)
     if sys.argv[1:2] == ["--woff2-kb"] and len(sys.argv) == 3:
         # Child of woff2_kb: font path in argv, codepoints as a JSON list on stdin, size (KB) on stdout.
