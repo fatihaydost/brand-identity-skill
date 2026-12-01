@@ -28,7 +28,10 @@ BRAND = os.path.join(ROOT, "skills", "brand-identity", "scripts", "brand.py")
 SITE_FIXTURES = os.path.join(ROOT, "tests", "site", "fixtures")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+sys.path.insert(0, os.path.join(ROOT, "skills", "brand-identity", "scripts"))
+
 import bench_build  # noqa: E402
+import render_png  # noqa: E402
 
 STEPS = ("init", "draft", "logos", "build", "kit", "site-extract")
 NAME = "E2E Flow"
@@ -63,6 +66,29 @@ def _command(runner, requirements):
     if runner == "uv":
         return ["uv", "run", "--no-project", "--with-requirements", requirements, "python", BRAND]
     return [sys.executable, BRAND]
+
+
+def browser_version(browser):
+    """Name and version of the browser at `browser`, or None.
+
+    Windows Chrome/Edge print nothing for --version (GUI binaries), so there it is the executable's file version.
+    """
+    if not browser:
+        return None
+    if os.name == "nt":
+        path = browser.replace("'", "''")
+        script = (f"$v = (Get-Item -LiteralPath '{path}').VersionInfo; "
+                  '"$($v.ProductName) $($v.ProductVersion)"')
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+    else:
+        cmd = [browser, "--version"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() or None
 
 
 def _missing(work, step):
@@ -162,7 +188,7 @@ def main(argv=None):
     if a.json:
         summary = {"runner": a.runner, "requirements": requirements if a.runner == "uv" else None,
                    "python": platform.python_version(), "platform": platform.platform(),
-                   "browser_version": bench_build._machine()["browser_version"], "results": results, "known": known}
+                   "browser_version": browser_version(render_png.find_browser()), "results": results, "known": known}
         with open(a.json, "w", encoding="utf-8") as fh:
             json.dump(summary, fh, indent=1)
             fh.write("\n")
