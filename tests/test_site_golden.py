@@ -1,10 +1,12 @@
 """The site tool (scripts/site_palette.py) against golden JSON captured from the af7ba40 code on the fixture pages.
 
 Re-capture (always from the af7ba40 code, never from the working tree): python tools/capture_site_golden.py
-Skipped when the golden was captured on another platform or with another browser build.
+Runs when the browser has the same major version as the one the golden was captured with (158 == 158) and compares
+the output exactly; skipped (with the reason) on another platform or another major version.
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -15,6 +17,37 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import capture_site_golden as G  # noqa: E402
 
 TOOL = os.path.join(ROOT, "skills", "brand-identity", "scripts", "site_palette.py")
+
+
+def _major(version):
+    m = re.search(r"(\d+)\.\d+", version or "")
+    return m.group(1) if m else None
+
+
+def version_skip(captured, installed):
+    """None when the installed browser has the captured major version, else the skip reason."""
+    a, b = _major(captured), _major(installed)
+    if a is None or a != b:
+        return (f"golden captured with {captured} (major {a}); installed browser is "
+                f"{installed.strip() or 'unknown'} (major {b})")
+    return None
+
+
+class VersionGate(unittest.TestCase):
+    """The golden runs within the Chrome major it was captured with; another major skips with the reason."""
+
+    def test_same_major_runs(self):
+        self.assertIsNone(version_skip("Google Chrome 158.0.8127.88", "Google Chrome 158.0.8200.12 "))
+        self.assertIsNone(version_skip("Google Chrome 158.0.8127.88", "Google Chrome 158.0.8127.88"))
+
+    def test_other_major_skips_with_both_versions(self):
+        why = version_skip("Google Chrome 158.0.8127.88", "Google Chrome 159.0.8300.1")
+        self.assertIn("158", why)
+        self.assertIn("159", why)
+        self.assertIn("major", why)
+
+    def test_unreadable_version_skips(self):
+        self.assertIsNotNone(version_skip("Google Chrome 158.0.8127.88", ""))
 
 
 class SiteGolden(unittest.TestCase):
@@ -29,7 +62,8 @@ class SiteGolden(unittest.TestCase):
         why = f"golden captured with {meta['browser_version']} on {meta['platform']}"
         if meta["platform"] != sys.platform or not os.path.isfile(browser):
             self.skipTest(why)
-        if G.browser_version(browser) != meta["browser_version"]:
+        why = version_skip(meta["browser_version"], G.browser_version(browser))
+        if why:
             self.skipTest(why)
         case = next(c for c in G.CASES if c.name == name)
         tmp = tempfile.mkdtemp(prefix="bi-golden-")
