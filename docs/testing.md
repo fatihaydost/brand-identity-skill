@@ -7,6 +7,10 @@
   the fixture pages in `tests/site/fixtures/`, the bundled language data against gflanguages
   (`tests/test_languages_data.py`, needs `requirements-dev.txt`) and the uv re-run of the entry scripts
   (`tests/test_pydeps.py`).
+- **CI lock** (`requirements-ci.lock`): CI installs the exact, hashed versions in this file so a run can be
+  repeated; users get the `>=` ranges of `requirements.txt`, which the nightly run exercises. `tests/test_ci_lock.py`
+  checks that every requirement is pinned, every pin meets its floor and every pin has a hash. Refresh it with
+  `uv pip compile --universal --generate-hashes --python-version 3.10 requirements-dev.txt -o requirements-ci.lock`.
 - **Node-to-Python equivalence** (when the live-site tool moved from Node + playwright-core to Python + CDP): both
   tools ran the same 25 cases on fixture and mock pages (extract, palette and identity apply, dark mode, bot walls,
   competitors); all 204 output files, stdout and exit codes were identical (PNGs byte for byte, JSON apart from
