@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: fast-intake
+expected_outcome: |
+  Thin request in German: one intake message with only the blocking questions, in German; nothing built yet.
+  The skill fires and asks one message in German: per component new / refresh / keep / none, number of sets (default 3), site or files, languages, numbers; sector is not asked again. No sets.json written, nothing built.

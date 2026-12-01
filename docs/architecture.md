@@ -62,7 +62,7 @@ Board + table (+ site preview). **Stop and wait for the user's pick.** Then the 
 .claude/ (.gitkeep, eval guard)   .github/workflows/test.yml
 README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt
 docs/{architecture.md, testing.md}
-evals/   tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalog.py, export_languages.py, measure_run.py,
+tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalog.py, export_languages.py, measure_run.py,
                ai_defaults_experiment.py}
 tests/   tests/fixtures/fonts/{Arvo-Regular.ttf (static, lacks Turkish), Outfit[wght].ttf (variable), OFL-*.txt}
 skills/brand-identity/
@@ -70,6 +70,7 @@ skills/brand-identity/
   templates/{identity.example.json, palette.example.json, sets.example.json, card/, board/, kit/, mock-sites/}
   assets/{fonts/catalog.json, fonts/gf-latin-core.txt, languages.json.gz, ai-defaults.json, library/ (website palettes),
           i18n/{en.json (canonical tool text), tr.json} (§3.6)}
+  evals/ (skill-creator case folders and trigger-evals.json; left out of the zip)
 dist/ (packager output, ignored)
 ```
 Network tests are opt-in (`BI_NETWORK_TESTS=1`); CI installs `requirements-dev.txt` (requirements.txt + gflanguages)

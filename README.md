@@ -200,10 +200,9 @@ python3 tools/package_skill.py          # dist/brand-identity.zip
 ```
 
 ```
-skills/brand-identity/   the skill: SKILL.md, references/, scripts/, templates/, assets/
+skills/brand-identity/   the skill: SKILL.md, references/, scripts/, templates/, assets/, evals/
 tools/                   smoke test, packager, run measurement, AI-defaults experiment, catalogue builders
 tests/                   unit tests
-evals/                   behaviour evals and fixtures
 docs/                    architecture, testing, images
 ```
 

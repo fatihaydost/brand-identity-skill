@@ -28,7 +28,7 @@ by or endorsed by any of them.
 
 ## Fictional examples
 
-The briefs in `evals/fixtures/` and the example brands shown in this repository use invented businesses.
+The briefs and input files in `skills/brand-identity/evals/` and the example brands shown in this repository use invented businesses.
 Any likeness to a real business is accidental.
 
 ## Removal requests

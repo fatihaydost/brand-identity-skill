@@ -1,19 +1,23 @@
 # Evals
 
-Two suites, two formats. Neither tool reads the other's files.
+One suite of 12 case folders, in the layout Anthropic's skill-creator writes and `claude plugin eval` reads, plus
+`trigger-evals.json` for the description.
 
-| | Where | Runner |
+| | What | Runner |
 |---|---|---|
-| Plugin eval (CI-style, with a no-plugin baseline) | `evals/<case>/` (12 cases) | `claude plugin eval` (Claude Code 2.1.269 or newer) |
-| skill-creator (iterate on the skill in a chat, human review) | `skills/brand-identity/evals/evals.json` (9 tasks), `trigger-evals.json` (20 queries: 11 should trigger, 9 should not; Turkish, German and Spanish among them) | skill-creator plugin |
+| Case folders | `<case>/` here: 9 tasks, 3 near-miss negatives | skill-creator (iterate in a chat, with-skill vs old-skill runs, eval viewer, human review) or `claude plugin eval` (Claude Code 2.1.269 or newer; CI-style, with a no-plugin baseline) |
+| `trigger-evals.json` | 20 queries: 11 should trigger, 9 should not; Turkish, German and Spanish among them | skill-creator's description optimizer (`scripts.run_loop`) |
 
 Every run calls a model and is billed to your plan. Run them by hand, not on every push.
 
 ## Plugin eval
 
 Nine cases are tasks and three (`negative-*`) are near-miss negatives (`brand-identity` must not fire). Each case has
-`prompt.md` (frontmatter: tags, `max_turns`, `timeout_seconds`, `allowed_tools`), graders in `graders/`, and, when it
-needs files, `case.yaml` plus `scaffold.sh`, which only copies fixtures into the empty run workspace.
+`prompt.md` (settings block: tags, `max_turns`, `timeout_seconds`, `allowed_tools`; then the prompt), `case.yaml`
+(name and expected outcome) and one grader per file in `graders/`. A case that needs files keeps them in `files/`,
+laid out as they land in the run workspace, and `place-files.sh` copies them there; the prompt ends with an
+`Input files:` line. `mix-sets` and `kit-after-approval` have no `files/`: their `place-files.sh` copies the skill's
+own demo work folder.
 
 | Case | Flow it measures | Seeded files |
 |---|---|---|
@@ -48,14 +52,18 @@ Work-folder paths in the graders assume the slug of the brand named in the promp
 `ledgerline`, `logline`, `kestrel`, `ferrow`). A run that calls `init` with another name fails those file graders;
 check the trace before reading it as a skill failure.
 
+Run from this skill folder (`skills/brand-identity`), not from the repo root: the CLI refuses an eval directory
+inside the plugin's `skills/` folder, and the skill folder is itself a valid target.
+
 ```bash
+cd skills/brand-identity
 claude plugin eval . --case 'negative-*' --runs 1                       # cheap: no Bash, no files
 claude plugin eval . --scaffold --allow-tools Write Edit Bash --trust-plugin --max-cost-usd 20
 claude plugin eval . --scaffold --allow-tools Write Edit Bash --case 'create-no-site-full' --runs 1
 claude plugin eval . --tag budget --scaffold --allow-tools Write Edit Bash --runs 1   # the three budget-tagged Create cases
 ```
 
-- `--scaffold` is needed for cases with fixtures (it runs the case's own bash script as you; they only copy files).
+- `--scaffold` is needed for cases with input files (it runs the case's `place-files.sh` as you; it only copies files).
 - Task cases need `Bash`, `Write` and `Edit` granted. Bash runs in Claude Code's OS sandbox (Linux needs
   `bubblewrap` and `socat`). Renders and site previews need a Chromium-based browser that works inside it.
   Fonts come from Google Fonts, so the sandbox needs network for them or a warm cache in
@@ -65,23 +73,24 @@ claude plugin eval . --tag budget --scaffold --allow-tools Write Edit Bash --run
 - `mix-sets` and `kit-after-approval` copy `skills/brand-identity/templates/demo/` and `templates/sets.example.json`,
   so they follow the shipped demo (fictional brand "Ferrow", three sets).
 
-## skill-creator suite
+## skill-creator
 
-`evals.json` mirrors the nine task cases with human-readable expectations. `files` paths are relative to the skill
-folder; for `mix-sets` and `kit-after-approval` place `templates/demo/` at `brand-identity/ferrow/` and
-`templates/sets.example.json` at `brand-identity/ferrow/sets.json` before the run. `trigger-evals.json` covers new
-brands, single components (fonts, logo + font), refresh, critique, a guidelines PDF and a bare "branding"; the
-negatives are near misses (CSS bug, chart colours, photo editing, a slide deck, colour conversion, wall paint, an
-editor theme, a trivia question, token extraction from a screenshot).
+Use the case folders as they are; skill-creator reads this layout directly. When changing `SKILL.md` or a reference
+card, snapshot the current skill first and use it as the `old_skill` baseline. Keep results in
+`brand-identity-workspace/` next to the skill folder (gitignored). Assertions are worded about the result, so the same
+graders serve both runners. `trigger-evals.json` covers new brands, single components (fonts, logo + font), refresh,
+critique, a guidelines PDF and a bare "branding"; the negatives are near misses (CSS bug, chart colours, photo
+editing, a slide deck, colour conversion, wall paint, an editor theme, a trivia question, token extraction from a
+screenshot).
 
-## Fixtures
+## Input files
 
-| File | Purpose |
+| Case: file | Purpose |
 |---|---|
-| `fixtures/site-cafe/index.html`, `logo.svg` | "Mulberry" coffee shop: local static site, no CSS variables, brown and cream, header `<img>` logo kept as-is |
-| `fixtures/site-saas/index.html` | "Logline": local page with CSS custom properties, blue |
-| `fixtures/logline-logo.svg` | Logline's one-colour symbol (kept) |
-| `fixtures/kestrel-logo-2011.svg` | a dated courier logo for `refresh`: bird, gradient swoosh, drop-shadow filter |
-| `fixtures/site-dental/index.html`, `logo.svg` | "Sunnyside Dental": low-contrast text and buttons (1.3:1 to 2.3:1), Lobster headings, Lato body, a logo with live `<text>` |
+| `create-site-keep-logo`: `site/index.html`, `site/logo.svg` | "Mulberry" coffee shop: local static site, no CSS variables, brown and cream, header `<img>` logo kept as-is |
+| `palette-only-with-existing-logo`: `site/index.html` | "Logline": local page with CSS custom properties, blue |
+| `palette-only-with-existing-logo`: `brand/logo.svg` | Logline's one-colour symbol (kept) |
+| `refresh-logo`: `brand/kestrel-logo.svg` | a dated courier logo for `refresh`: bird, gradient swoosh, drop-shadow filter |
+| `critique-identity`: `site/index.html`, `site/logo.svg` | "Sunnyside Dental": low-contrast text and buttons (1.3:1 to 2.3:1), Lobster headings, Lato body, a logo with live `<text>` |
 
-All businesses in the fixtures are fictional.
+All businesses in the input files are fictional.

@@ -1,8 +1,5 @@
 ---
-name: create-no-site-full
-description: 'Create, no site: full identity (logo + type + palette), three sets, stops at the checkpoint.'
 tags: [task, create, no-site, budget, en]
-expected_outcome: 'init with en+tr and --numbers, one sets.json with three sets, logos then build, review.png looked at, board + review + table written, AI-default flags justified or one default-free set, checkpoint message per set, then a stop: no kit.'
 max_turns: 45
 timeout_seconds: 1800
 allowed_tools: [Read, Glob, Grep, Skill, Bash, Write, Edit]

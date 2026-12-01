@@ -6,7 +6,7 @@ out/
 .DS_Store
 dist/
 *-workspace/
-evals/results/
+skills/brand-identity/evals/results/
 
 # internal research, reviews and specs (kept out of the public repo)
 internal/
