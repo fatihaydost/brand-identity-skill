@@ -315,8 +315,11 @@ class BoardRecord(unittest.TestCase):
                 self.assert_redrawn(self.render())
 
     def test_malformed_record_build_exits_cleanly(self):
+        self.render()  # a valid record first
+        with open(self.record, encoding="utf-8") as fh:
+            rec = json.load(fh)
         with open(self.record, "w", encoding="utf-8") as fh:
-            json.dump(["not", "a", "record"], fh)
+            json.dump({**rec, "review_size": 5}, fh)  # the hash still matches: only the shape check stops a crash
         r = run_brand("build", self.work, "--json", env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("board.png", json.loads(r.stdout)["rendered"])
