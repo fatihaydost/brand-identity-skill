@@ -2,7 +2,7 @@
 
 ## Code
 
-- **664 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
+- **670 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
   the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on the fixture pages in
   `tests/site/fixtures/`, the bundled language data against gflanguages (`tests/test_languages_data.py`, needs
   `requirements-dev.txt`) and the uv re-run of the entry scripts (`tests/test_pydeps.py`).

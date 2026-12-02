@@ -10,11 +10,13 @@ import os
 import shutil
 import socket
 import socketserver
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -431,6 +433,20 @@ class EngineUnits(unittest.TestCase):
 
 class PythonUnits(unittest.TestCase):
     """Driver-side functions that need no browser."""
+
+    def test_logo_download_uses_the_shared_https_context(self):
+        """The https handler gets typelib.https_context(), which reads SSL_CERT_FILE in Python (non-ASCII paths)."""
+        ctx = ssl.create_default_context()
+        resp = mock.MagicMock(status=200, headers={})
+        resp.__enter__.return_value = resp
+        resp.read.return_value = b"<svg/>"
+        resp.geturl.return_value = "https://x.test/logo.svg"
+        with mock.patch.object(M, "https_context", return_value=ctx, create=True), \
+                mock.patch("urllib.request.OpenerDirector.open", return_value=resp), \
+                mock.patch("urllib.request.build_opener", wraps=urllib.request.build_opener) as build:
+            self.assertEqual(M._download("https://x.test/logo.svg", "UA")[3], b"<svg/>")
+        https = [h for h in build.call_args.args if isinstance(h, urllib.request.HTTPSHandler)]
+        self.assertEqual([h._context for h in https], [ctx])
 
     def test_logo_downloads_http_and_small_data_only_never_file_from_a_remote_page(self):
         a = M.logo_source_allowed
