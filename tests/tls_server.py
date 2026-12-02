@@ -15,6 +15,7 @@ import unittest
 needs_openssl = unittest.skipUnless(shutil.which("openssl"), "openssl not found")
 
 HANDSHAKE_TIMEOUT = 10
+STDERR_TAIL = 2000  # characters of openssl's stderr kept in the error message
 
 
 class _ThreadedTlsServer(socketserver.ThreadingTCPServer):
@@ -46,10 +47,17 @@ class _TlsServer:
     def __init__(self, handler):
         self.dir = tempfile.mkdtemp(prefix="bi-tls-")
         cert, key = os.path.join(self.dir, "cert.pem"), os.path.join(self.dir, "key.pem")
+        # Relative names in the temp dir: Windows openssl gets argv through the ANSI code page, which cannot hold
+        # every character of a non-ASCII temp path.
         try:
-            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
-                            "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-                           check=True, capture_output=True)
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "key.pem",
+                            "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1",
+                            "-addext", "subjectAltName=IP:127.0.0.1"],
+                           check=True, capture_output=True, cwd=self.dir)
+        except subprocess.CalledProcessError as e:
+            shutil.rmtree(self.dir, ignore_errors=True)
+            stderr = (e.stderr or b"").decode("utf-8", "replace").strip()[-STDERR_TAIL:]
+            raise RuntimeError(f"openssl req failed with exit status {e.returncode}: {stderr}") from e
         except BaseException:
             shutil.rmtree(self.dir, ignore_errors=True)
             raise
