@@ -155,7 +155,8 @@ skia-pathops) into a cached environment on first use; nothing to `pip install`. 
 `python3 skills/brand-identity/scripts/brand.py check` to see what is missing.
 
 **Where it has been tested.** End to end in Claude Code on Linux, including a clean container. Tested on GitHub's
-Ubuntu, macOS and Windows runners with Python 3.10 and 3.13 (scripts and an end-to-end user flow; on Windows the
+Ubuntu runners with Python 3.10 and 3.13 and on macOS and Windows runners with Python 3.13 on every PR, Python 3.10
+there weekly (scripts and an end-to-end user flow, run from a path with spaces and non-ASCII characters; on Windows the
 flow's site extract is reported, not required, see issue #8); agent behaviour is checked with evals in Claude Code.
 The other agents load the same skill folder but have not been tested end to end yet.
 
