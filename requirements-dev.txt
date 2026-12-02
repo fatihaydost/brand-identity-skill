@@ -1,3 +1,6 @@
 -r requirements.txt
 # dev only: tools/export_languages.py and the equivalence test of the bundled language data
 gflanguages>=0.6
+# CI platform runner only; local runs stay on unittest
+pytest>=8
+pytest-xdist>=3.6
