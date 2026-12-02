@@ -100,8 +100,15 @@ def playwright_browsers(headless_shell=False):
     return sorted(set(found), key=_rev, reverse=True)
 
 
+def browser_hidden():
+    """True when BRAND_IDENTITY_BROWSER=none (any case): every browser search finds nothing (CI's browserless job)."""
+    return os.environ.get("BRAND_IDENTITY_BROWSER", "").strip().lower() == "none"
+
+
 def browser_candidates():
-    """All candidate executables in preference order (existing files only)."""
+    """All candidate executables in preference order (existing files only); none when browser_hidden()."""
+    if browser_hidden():
+        return []
     c = []
     for env in ("BRAND_IDENTITY_BROWSER", "CHROMIUM_PATH"):
         if os.environ.get(env):

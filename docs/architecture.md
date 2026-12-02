@@ -59,11 +59,11 @@ Board + table (+ site preview). **Stop and wait for the user's pick.** Then the 
 
 ```
 .claude-plugin/{plugin.json, marketplace.json}  .codex-plugin/plugin.json  .agents/plugins/marketplace.json  .antigravity-plugin/plugin.json  .cursor-plugin/plugin.json  gemini-extension.json   # name "brand-identity", one version (smoke test)
-.claude/ (.gitkeep, eval guard)   .github/workflows/test.yml
-README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt
+.claude/ (.gitkeep, eval guard)   .github/workflows/{ci.yml, nightly.yml}
+README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt  requirements-ci.lock
 docs/{architecture.md, testing.md}
 tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalog.py, export_languages.py, measure_run.py,
-               ai_defaults_experiment.py}
+               ai_defaults_experiment.py, check_eval_cases.py, e2e_user_flow.py, bench_build.py, capture_site_golden.py}
 tests/   tests/fixtures/fonts/{Arvo-Regular.ttf (static, lacks Turkish), Outfit[wght].ttf (variable), OFL-*.txt}
 skills/brand-identity/
   SKILL.md (≤ 8 KB)   references/*.md (§8)   scripts/ (§4)   agents/openai.yaml
@@ -73,8 +73,8 @@ skills/brand-identity/
   evals/ (skill-creator case folders and trigger-evals.json; left out of the zip)
 dist/ (packager output, ignored)
 ```
-Network tests are opt-in (`BI_NETWORK_TESTS=1`); CI installs `requirements-dev.txt` (requirements.txt + gflanguages)
-on Python 3.10 and 3.12.
+Network tests are opt-in (`BI_NETWORK_TESTS=1`); CI installs `requirements-ci.lock` (the locked `requirements-dev.txt`:
+requirements.txt + gflanguages) and the weekly watch (`nightly.yml`) the newest `requirements-dev.txt` (`docs/testing.md`, CI).
 
 ## 3. Contracts
 
@@ -410,6 +410,7 @@ differences between them are of the same kind.
 - Text contrast probe: ≥ 4.5:1 (≥ 3:1 large text; weight ≤ 300 or high-contrast serif → 4.5:1, heuristic).
 - Templates in `templates/{card,board,kit}/`, filled from identity.json; local `@font-face` from the cache instances;
   no external requests in outputs.
+- `BRAND_IDENTITY_BROWSER=none` (any case) hides every browser (for CI's browserless job).
 - Browser start-up (shared by `render_png.py` and `cdplib.py`, `render_png.start_browser`): the browser starts with
   its sandbox. If it exits during start-up (a container or CI runner without user namespaces: "No usable sandbox!"),
   it starts once more with `--no-sandbox`, and that browser keeps the flag for the rest of the process; as root the
@@ -529,6 +530,6 @@ Measured with `tools/measure_run.py` (turn = unique assistant `message.id`; toke
 
 ## 10. Quality gates
 
-Unit tests (Linux, macOS, Windows; Python 3.10 and 3.12; they include the live-site tool on fixture pages), the smoke test,
-`claude plugin validate --strict` and `agy plugin validate --strict` (smoke test, when the CLIs are installed; not in
-CI), byte caps for SKILL.md and references, and the end-to-end checks described in `docs/testing.md`.
+Unit tests (Linux, macOS, Windows; Python 3.10 and 3.13, nightly 3.14; they include the live-site tool on fixture
+pages), the smoke test, `claude plugin validate --strict` and `agy plugin validate --strict` (smoke test, when the CLIs
+are installed; CI installs `claude`, not `agy`), byte caps for SKILL.md and references, and the end-to-end checks described in `docs/testing.md`.

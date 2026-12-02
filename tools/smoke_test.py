@@ -146,7 +146,7 @@ def check_manifests():
 
 
 def check_validators():
-    """Run the agents' own manifest validators when their CLIs are installed (not in CI)."""
+    """Run the agents' own manifest validators when their CLIs are installed (CI installs claude in the fast gate)."""
     for cli in ("claude", "agy"):
         label = f"{cli} plugin validate --strict"
         exe = shutil.which(cli)

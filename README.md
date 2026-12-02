@@ -7,7 +7,7 @@
 
 # brand-identity
 
-[![Tests](https://github.com/fatihaydost/brand-identity-skill/actions/workflows/test.yml/badge.svg)](https://github.com/fatihaydost/brand-identity-skill/actions/workflows/test.yml)
+[![CI](https://github.com/fatihaydost/brand-identity-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/fatihaydost/brand-identity-skill/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fatihaydost/brand-identity-skill)](https://github.com/fatihaydost/brand-identity-skill/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -154,8 +154,10 @@ ln -s "$PWD/brand-identity-skill/skills/brand-identity" ~/.agents/skills/brand-i
 skia-pathops) into a cached environment on first use; nothing to `pip install`. Run
 `python3 skills/brand-identity/scripts/brand.py check` to see what is missing.
 
-**Where it has been tested.** End to end in Claude Code on Linux, including a clean container; unit tests run in CI
-on Linux, macOS and Windows. The other agents load the same skill folder but have not been tested end to end yet.
+**Where it has been tested.** End to end in Claude Code on Linux, including a clean container. Tested on GitHub's
+Ubuntu, macOS and Windows runners with Python 3.10 and 3.13 (scripts and an end-to-end user flow; on Windows the
+flow's site extract is reported, not required, see issue #8); agent behaviour is checked with evals in Claude Code.
+The other agents load the same skill folder but have not been tested end to end yet.
 
 **Not supported: hosted chat sandboxes** such as claude.ai and ChatGPT. They give the skill no local browser and no
 open network, and it needs both to download fonts and render the sets.
