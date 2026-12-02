@@ -212,7 +212,7 @@ class TestCLI(unittest.TestCase):
             self.assertIn("tokens.css", r.stdout)
             self.assertIn("-> " + os.path.abspath(d), r.stdout)
             full = self.run_cli(EXAMPLE, "--out", d, "--full")
-            paths = full.stdout.split()
+            paths = full.stdout.splitlines()
             self.assertEqual(len(paths), 6)
             self.assertTrue(all(os.path.isabs(x) or x.startswith(d) for x in paths))
 
