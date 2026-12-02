@@ -83,9 +83,12 @@ jobs:
         run: uv pip install --system --require-hashes -r requirements-ci.lock
       - name: Copy the repo to a path with spaces and non-ASCII characters
         run: python tools/hard_path.py --base "$RUNNER_TEMP" --github-env "$GITHUB_ENV"
+      - name: Check the hard path is in effect
+        working-directory: ${{ env.BI_HARD_ROOT }}
+        run: python tools/hard_path.py --check
       - name: Unit tests (with the browser, parallel)
         working-directory: ${{ env.BI_HARD_ROOT }}
-        run: python -m pytest -n auto --dist worksteal tests
+        run: python -m pytest -n auto --dist worksteal -rs tests
       - name: Smoke test
         working-directory: ${{ env.BI_HARD_ROOT }}
         run: python tools/smoke_test.py
@@ -93,7 +96,7 @@ jobs:
         working-directory: ${{ env.BI_HARD_ROOT }}
         run: python -c "import sys; sys.path[:0] = ['tools']; import e2e_user_flow as e; b = e.render_png.find_browser(); print(b); print(e.browser_version(b))"
       - name: End-to-end user flow (locked)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.BI_HARD_ROOT != '' }}
         working-directory: ${{ env.BI_HARD_ROOT }}
         env:
           UV_PYTHON: ${{ steps.py.outputs.python-path }}
