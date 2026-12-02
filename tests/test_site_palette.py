@@ -16,6 +16,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -91,7 +92,10 @@ class _Engine:
         if cls.session is None:
             cls.browser, errors = cdplib.launch()
             if not cls.browser:
-                raise unittest.SkipTest("browser did not start: " + "; ".join(errors))
+                message = "browser did not start: " + "; ".join(errors)
+                if BROWSER:  # a browser was found, so a failed launch is a failure, not a green skip
+                    raise RuntimeError(message)
+                raise unittest.SkipTest(message)
             cls.session = M.Session(cls.browser)
         return cls.session
 
@@ -104,6 +108,29 @@ class _Engine:
 
 def tearDownModule():
     _Engine.close()
+
+
+class EngineLaunch(unittest.TestCase):
+    """A browser that was found but does not start is a failure, not a skip; no browser at all is a skip."""
+
+    def setUp(self):
+        for name in ("browser", "session"):
+            p = mock.patch.object(_Engine, name, None)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(cdplib, "launch", return_value=(None, ["boom"]))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_found_browser_that_does_not_start_fails(self):
+        with mock.patch.dict(globals(), {"BROWSER": "/opt/chrome/chrome"}):
+            with self.assertRaisesRegex(RuntimeError, "browser did not start: boom"):
+                _Engine.get()
+
+    def test_no_browser_skips(self):
+        with mock.patch.dict(globals(), {"BROWSER": None}):
+            with self.assertRaisesRegex(unittest.SkipTest, "browser did not start: boom"):
+                _Engine.get()
 
 
 @needs_browser
