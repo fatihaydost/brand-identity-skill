@@ -28,6 +28,7 @@ import math
 import os
 import re
 import sys
+from pathlib import Path
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -743,7 +744,7 @@ def _rel(path, start):
     try:
         return os.path.relpath(path, start)
     except ValueError:
-        return "file:///" + os.path.abspath(path).replace(os.sep, "/").lstrip("/")
+        return Path(os.path.abspath(path)).as_uri()
 
 
 def _esc(s):
