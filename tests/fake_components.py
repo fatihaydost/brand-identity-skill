@@ -6,12 +6,15 @@ fake target for one block.
     with fake_components.registered_targets(spec):
         ...   # a TargetSpec of scripts/targets.py, for the kit
 """
+import atexit
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "skills", "brand-identity", "scripts"))
@@ -36,19 +39,42 @@ _real_find_spec = importlib.util.find_spec
 _real_typelib = presentlib._typelib
 
 
+_session_cache = []  # the XDG_CACHE_HOME (or None) offline() replaced, until restore() puts it back
+_own_caches = []     # the empty font caches offline() made
+
+
 def offline():
-    """Fixture fonts only (no typelib downloads) and the kit's logo step as if logolib were absent."""
+    """Fixture fonts only: no typelib downloads, the kit's logo step as if logolib were absent, and an empty font
+    cache of its own. presentlib's offline fallback looks for a family in the font cache before the fixtures, and
+    the session's cache changes while other tests (other xdist workers, child processes with the real typelib)
+    download fonts into it: a font that appears between two builds would change the faces and every hash."""
     presentlib._typelib = lambda: None
 
     def find_spec(name, *a, **k):
         return None if name == "logolib" else _real_find_spec(name, *a, **k)
     kit_build.importlib.util.find_spec = find_spec
+    if not _session_cache:
+        _session_cache.append(os.environ.get("XDG_CACHE_HOME"))
+    cache = tempfile.mkdtemp(prefix="bi-offline-cache-")
+    _own_caches.append(cache)
+    os.environ["XDG_CACHE_HOME"] = cache
 
 
 def restore():
-    """Undo offline()."""
+    """Undo offline(): typelib, the logo step and the session's font cache are back; the empty caches are removed."""
     kit_build.importlib.util.find_spec = _real_find_spec
     presentlib._typelib = _real_typelib
+    if _session_cache:
+        previous = _session_cache.pop()
+        if previous is None:
+            os.environ.pop("XDG_CACHE_HOME", None)
+        else:
+            os.environ["XDG_CACHE_HOME"] = previous
+    while _own_caches:
+        shutil.rmtree(_own_caches.pop(), ignore_errors=True)
+
+
+atexit.register(restore)  # classes that go offline in setUpClass never restore: leave no temp folder behind
 
 
 def page(name):
