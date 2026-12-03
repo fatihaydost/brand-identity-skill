@@ -774,6 +774,35 @@ class TestKitManifest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
         self.assertNotIn("source/keep.txt", self._manifest("B")["files"])
 
+    def test_manifest_records_each_target(self):
+        kb.build(self._set("A"))
+        m = self._manifest("A")
+        self.assertEqual(sorted(m["targets"]), ["fonts", "logo", "pages", "tokens"])
+        self.assertEqual(sorted(f for t in m["targets"].values() for f in t["files"]), sorted(m["files"]))
+        self.assertTrue(all(t["inputs_sha256"] == m["inputs_sha256"] for t in m["targets"].values()))
+        self.assertTrue(all(f.startswith("tokens/") for f in m["targets"]["tokens"]["files"]))
+
+    def test_only_the_target_with_a_missing_file_is_rebuilt(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        os.remove(os.path.join(kit, "tokens", "tokens.css"))
+        before = _stat_tree(kit)
+        r = kb.build(self._set("A"))
+        after = _stat_tree(kit)
+        self.assertFalse(r["skipped"])
+        changed = {p for p in after if before.get(p) != after[p]}
+        self.assertTrue(changed and all(p.startswith("tokens/") or p == ".manifest.json" for p in changed))
+
+    def test_a_dalga1_manifest_without_targets_is_rebuilt_once(self):
+        kb.build(self._set("A"))
+        path = os.path.join(self.work, "kit", "A", kb.MANIFEST)
+        m = self._manifest("A")
+        del m["targets"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(m, fh)
+        self.assertFalse(kb.build(self._set("A"))["skipped"])
+        self.assertTrue(kb.build(self._set("A"))["skipped"])
+
 
 if __name__ == "__main__":
     unittest.main()
