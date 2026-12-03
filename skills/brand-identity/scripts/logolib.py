@@ -32,11 +32,11 @@ Optical corrections supported in code (references/logo.md, practice; amounts mea
   - light-on-dark: reversed versions use a negative GRAD when the font has that axis and inset the symbol outline
     slightly (both amounts heuristic, uncalibrated; calibrate side by side at 32 px).
 
-Public API (docs/architecture.md section 11): wordmark_svg, text_path, resolve_symbol, lockup, variants, sync_symbols.
+Public API (docs/architecture.md section 11): wordmark_svg, text_path, resolve_symbol, lockup, variants.
+The sets.json draft is synced into the set folders by draft_sync.py.
 Helpers: font_optics, inspect_symbol, parse_parts, rasterize, write_png, bitmap, resolve_color, font_for, LogoError.
 Needs fontTools, uharfbuzz and skia-pathops (brand.py check).
 """
-import copy
 import hashlib
 import itertools
 import json
@@ -58,7 +58,7 @@ import uharfbuzz as hb  # noqa: E402
 from fontTools.pens.transformPen import TransformPen  # noqa: E402
 
 __all__ = [
-    "wordmark_svg", "text_path", "resolve_symbol", "lockup", "variants", "sync_symbols", "font_optics",
+    "wordmark_svg", "text_path", "resolve_symbol", "lockup", "variants", "font_optics",
     "inspect_symbol", "parse_parts", "rasterize", "write_png", "bitmap", "resolve_color", "font_for", "apply_case",
     "LogoError", "GROUND_ROLES", "FORBIDDEN_TAGS",
 ]
@@ -2659,158 +2659,3 @@ def _dark_adjusted(pparts, masters, primary_key, lg, wm_args, dark_font, dark_lo
         parts = parse_parts(svg)[2]
         return parts, [0.0 if is_wordmark_part(ids) else DARK_INSET_UNITS * k for _r, ids, _p in parts]
     return list(pparts), [DARK_INSET_UNITS] * len(pparts)
-
-
-# ---------------------------------------------------------------- sets.json -> set folders
-
-_IDENTITY_SKIP = ("schema", "brand", "components", "derived", "audit")
-
-
-def sync_symbols(work, sets=None, write=True):
-    """Sync the model's sets.json draft into the set folders for a logo build.
-
-    Writes only logo/symbol.svg, logo/symbol-small.svg, logo/wordmark-detail.svg and logo/app-icon.svg (when the
-    draft has them and they changed; a dropped detail or app icon is removed). Never writes
-    identity.json or palette.json: those belong to the pipeline. Returns one record per set:
-    {id, set_dir, identity (identity.json merged with the draft's fields, in memory), palette (built in memory
-    when the draft's palette is partial), written: [paths], errors: [messages]}. write=False only reads."""
-    import identitylib
-    path = os.path.join(work, "sets.json")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            draft = json.load(fh)
-    except FileNotFoundError:
-        raise LogoError(f"{path}: not found (brand.py init creates it)") from None
-    except json.JSONDecodeError as e:
-        raise LogoError(f"{path}: invalid JSON at line {e.lineno} column {e.colno}: {e.msg}") from None
-    if draft.get("schema") != identitylib.SETS_SCHEMA:
-        raise LogoError(f"{path}: schema must be {identitylib.SETS_SCHEMA!r}")
-    brief = {}
-    bp = os.path.join(work, "brief.json")
-    if os.path.isfile(bp):
-        with open(bp, encoding="utf-8") as fh:
-            brief = json.load(fh)
-    wanted = {s.strip().upper() for s in sets} if sets else None
-    records = []
-    for i, entry in enumerate(draft.get("sets") or []):
-        ident_in = (entry or {}).get("identity") or {}
-        sid = ((ident_in.get("set") or {}).get("id")) or chr(ord("A") + i)
-        if wanted and sid not in wanted:
-            continue
-        set_dir = os.path.join(work, "sets", sid)
-        rec = {"id": sid, "set_dir": set_dir, "identity": None, "palette": None, "written": [], "errors": []}
-        if write:
-            os.makedirs(os.path.join(set_dir, "logo"), exist_ok=True)
-        for key, name in (("symbol_svg", "symbol.svg"), ("symbol_small_svg", "symbol-small.svg"),
-                          ("wordmark_detail_svg", "wordmark-detail.svg"), ("app_icon_svg", "app-icon.svg")):
-            svg = entry.get(key)
-            target = os.path.join(set_dir, "logo", name)
-            if write and not svg and key in ("wordmark_detail_svg", "app_icon_svg") and os.path.isfile(target):
-                os.remove(target)  # the detail is optional: dropping it from the draft drops it from the build
-                rec["written"].append(target)
-                continue
-            if not svg or not write:
-                continue
-            target = os.path.join(set_dir, "logo", name)
-            old = None
-            if os.path.isfile(target):
-                with open(target, encoding="utf-8") as fh:
-                    old = fh.read()
-            if old != svg:
-                _write(target, svg)
-                rec["written"].append(target)
-        # kit misuse drawings (logo.misuse[].svg): {"misuse-1": "<svg ...>"} -> logo/misuse-1.svg; sanitised by the kit
-        mis = entry.get("misuse_svgs") or {}
-        if not isinstance(mis, dict):
-            rec["errors"].append("misuse_svgs: an object {\"misuse-1\": \"<svg ...>\"}")
-            mis = {}
-        for name, svg in mis.items():
-            if not re.fullmatch(r"misuse-[A-Za-z0-9_-]{1,40}", str(name)) or not isinstance(svg, str) or not svg.strip():
-                rec["errors"].append(f"misuse_svgs.{name}: keys are misuse-<n> and values SVG text")
-                continue
-            target = os.path.join(set_dir, "logo", f"{name}.svg")
-            if not write:
-                continue
-            old = None
-            if os.path.isfile(target):
-                with open(target, encoding="utf-8") as fh:
-                    old = fh.read()
-            if old != svg:
-                _write(target, svg)
-                rec["written"].append(target)
-        ip = os.path.join(set_dir, "identity.json")
-        if os.path.isfile(ip):
-            with open(ip, encoding="utf-8") as fh:
-                base = json.load(fh)
-        else:
-            base = {"schema": identitylib.SCHEMA,
-                    "brand": {"name": brief.get("brand", ""), "tagline": brief.get("tagline", ""),
-                              "languages": brief.get("languages") or ["en"], "numbers": brief.get("numbers", False),
-                              **({"doc_lang": brief["doc_lang"]} if brief.get("doc_lang") else {})},
-                    "components": {c: {"mode": (brief.get("components") or {}).get(c, "new"), "status": "proposed",
-                                       "source": None, "sha256": None} for c in identitylib.COMPONENTS},
-                    "palette": "palette.json"}
-        merged = copy.deepcopy(base)
-        for k, v in ident_in.items():
-            if k not in _IDENTITY_SKIP:
-                merged[k] = copy.deepcopy(v)
-        lg = merged.get("logo") or {}
-        if entry.get("symbol_svg") and not lg.get("symbol") and isinstance(merged.get("logo"), dict):
-            merged["logo"]["symbol"] = "logo/symbol.svg"
-        try:
-            identitylib.validate_identity(merged)
-        except identitylib.IdentityError as e:
-            rec["errors"].append(f"identity: {e}")
-        rec["identity"] = merged
-        rec["palette"], perr = _palette_for(entry.get("palette"), set_dir, merged)
-        if perr:
-            rec["errors"].append(perr)
-        records.append(rec)
-    return records
-
-
-def _palette_for(partial, set_dir, identity):
-    """A palette with both modes for colouring the logo: the draft's if built, the set's palette.json when it is
-    built from the same seeds, else built in memory with palette_build (nothing written)."""
-    disk = None
-    pp = os.path.join(set_dir, identity.get("palette") or "palette.json")
-    if os.path.isfile(pp):
-        try:
-            with open(pp, encoding="utf-8") as fh:
-                disk = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            disk = None
-    if partial is None:
-        partial = disk
-    if not partial:
-        return None, "palette: no palette in sets.json or palette.json; colours fall back to placeholders"
-    if (partial.get("modes") or {}).get("light") and (partial.get("modes") or {}).get("dark"):
-        return partial, None
-    opts = identity.get("palette_build") or {}
-
-    def seeds(pal):  # the build lists extended colours in brand[] too (role "extended") and reorders the seeds
-        return sorted(b.get("hex", "").lower() for b in pal.get("brand") or [] if b.get("role") != "extended")
-    def norm(x):  # the build stores extras as canonical '#rrggbb'; '#9EA' or a hash-less spec must still match
-        hx = str(x).split(":", 1)[0].strip()
-        try:
-            import colorlib
-            return colorlib.normalize_hex(hx)
-        except (ImportError, ValueError):
-            return hx.lower()
-    extra = {norm(x) for x in opts.get("extra") or []}
-    if disk and (disk.get("modes") or {}).get("light") and seeds(disk) == seeds(partial) and \
-            extra <= {x.get("hex", "").lower() for x in disk.get("extended") or []}:
-        return disk, None
-    try:
-        import colorlib
-        import palette_build
-        part = copy.deepcopy(partial)
-        colorlib.validate_palette(part, partial=True)
-        built = palette_build.build_palette(
-            None, opts.get("accent"), opts.get("strategy") or None, opts.get("neutral_tint") or None,
-            opts.get("neutral_chroma") if opts.get("neutral_chroma") is not None else 0.022,
-            part.get("name"), part.get("direction"), part, True, opts.get("light_bg"), opts.get("dark_bg"),
-            [palette_build.parse_extra(x) for x in opts.get("extra") or []], part.get("feels"))
-        return built, None
-    except Exception as e:  # noqa: BLE001 - reported as a finding, the logo still builds with placeholders
-        return partial, f"palette: could not build the partial palette in memory: {e}"

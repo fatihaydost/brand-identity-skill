@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import colorlib  # noqa: E402
+import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
 from identitylib import finding  # noqa: E402
 
@@ -357,32 +358,24 @@ def _audit(ident, findings, hits):
                       "findings": findings, "defaults": {"matched": hits or []}}
 
 
+def _contract_gate(message):
+    return finding("identity.contract", "cohesion", "gate", message)
+
+
 def _save(state, findings):
-    """Audit the identity with `findings` and validate it (a contract error joins the audit as a gate), then write
-    identity.json only when its content differs from the file on disk. Returns the findings."""
+    """Audit the identity with `findings` and validate it (each contract problem not yet among the findings joins
+    the audit as a gate), then write identity.json only when its content differs from the file on disk. Returns
+    the findings."""
     ident = state["ident"]
     _audit(ident, findings, state.get("hits"))
-    try:
-        identitylib.validate_identity(ident)
-    except identitylib.IdentityError as e:  # keep the draft visible on the FAILED card; the gate says why
-        findings = findings + [finding("identity.contract", "cohesion", "gate", str(e))]
+    known = {f["message"] for f in findings if f["id"] == "identity.contract"}
+    new = [str(p) for p in identitylib.identity_problems(ident) if str(p) not in known]
+    if new:  # keep the draft visible on the FAILED card; the gates say why
+        findings = findings + [_contract_gate(m) for m in new]
         _audit(ident, findings, state.get("hits"))
     if _json(state["path"]) != json.loads(json.dumps(ident)):
         _write_json(state["path"], ident)
     return findings
-
-
-def _brand_from_brief(ident, brief):
-    """brief.json is the authority for brand-level fields (and keep/refresh sources); copy them in on every build."""
-    for c, src in (brief.get("sources") or {}).items():
-        comp = (ident.get("components") or {}).get(c)
-        if isinstance(comp, dict) and not comp.get("source"):
-            comp["source"] = src
-    b = ident.setdefault("brand", {})
-    for src, dst in (("brand", "name"), ("tagline", "tagline"), ("languages", "languages"), ("doc_lang", "doc_lang"),
-                     ("sector", "sector"), ("numbers", "numbers"), ("copy", "copy")):
-        if brief.get(src) not in (None, "", [], {}):
-            b[dst] = brief[src]
 
 
 def error_finding(id, component, exc):
@@ -391,17 +384,17 @@ def error_finding(id, component, exc):
                    suggested_fix="see the message; other sets were built")
 
 
-def build_set(work, rec, entry, brief=None):
+def build_set(work, rec, entry):
+    """Build one synced set record (draft_sync.sync: the brief is already merged into rec["identity"])."""
     import logo_audit
     set_dir, ident = rec["set_dir"], rec["identity"]
-    _brand_from_brief(ident, brief or {})
-    logo = (ident.get("components") or {}).get("logo") or {}
-    site_logo = os.path.join(work, "site", "logo.svg")
-    if logo.get("mode") in ("keep", "refresh", "none") and not logo.get("source") and os.path.isfile(site_logo):
-        logo["source"] = "site/logo.svg"  # saved by `site extract`; the user's own mark
     ipath = os.path.join(set_dir, "identity.json")
-    findings = [finding("identity.sync", "cohesion", "gate", e) for e in rec.get("errors") or []
-                if not e.startswith("palette")]
+    findings = []
+    for e in rec.get("errors") or []:
+        if e.startswith("identity: "):
+            findings.append(_contract_gate(e[len("identity: "):]))
+        elif not e.startswith("palette"):
+            findings.append(finding("identity.sync", "cohesion", "gate", e))
     findings += _keep_checks(ident, work)
     try:
         pal, pf = build_palette(set_dir, ident, (entry or {}).get("palette"), work)
@@ -564,14 +557,11 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
     """extra: {set id: [finding]} added to that set's findings before the audit (disk and card).
     A set whose inputs hash (set_inputs_sha) matches its build record is not built again; force builds every set and
     draws every card, the board and the review."""
-    import logolib
-    draft = _json(os.path.join(work, "sets.json"), {}) or {}
+    records = draft_sync.sync(work, sets)  # raises draft_sync.DraftError when sets.json cannot be read
     entries = {}
-    for i, e in enumerate(draft.get("sets") or []):
-        sid = (((e or {}).get("identity") or {}).get("set") or {}).get("id") or chr(ord("A") + i)
-        entries[sid] = e
-    brief = _json(os.path.join(work, "brief.json"), {}) or {}
-    records = logolib.sync_symbols(work, sets)
+    for i, e in enumerate(draft_sync.read_draft(work)["sets"]):
+        entries.setdefault(identitylib.set_id_of(e, i), e)  # a repeated id has no record: the first entry wins
+    brief, _errors = draft_sync.read_brief(work)  # the errors are already on every record
     states = {}
     for rec in records:
         sid, entry = rec["id"], entries.get(rec["id"])
@@ -587,7 +577,7 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
             except OSError:
                 pass
             try:
-                st = build_set(work, rec, entry, brief)
+                st = build_set(work, rec, entry)
                 st["build_findings"] = list(st["findings"])
             except Exception as exc:  # noqa: BLE001 - one set's crash must not take down the others
                 st = _failed_state(rec, exc)
@@ -681,7 +671,11 @@ def cli_build(args):
         return 2
     import identity_card
     n0 = len(identity_card.RENDERS)
-    states, board, site_line = run_build(work, sets, force=getattr(args, "force", False))
+    try:
+        states, board, site_line = run_build(work, sets, force=getattr(args, "force", False))
+    except draft_sync.DraftError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if getattr(args, "json", False):
         out = {sid: {"findings": st.get("final"), "defaults": st["hits"], "built": st["built"]}
                for sid, st in states.items()}

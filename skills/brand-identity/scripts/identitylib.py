@@ -23,7 +23,7 @@ __all__ = [
     "load_identity", "save_identity", "validate_identity", "identity_problems", "Problem", "set_dirs", "work_dir_of", "IdentityError",
     "finding", "SCHEMA", "AUDIT_SCHEMA", "BRIEF_SCHEMA", "SETS_SCHEMA", "SEVERITIES", "FINDING_COMPONENTS", "COMPONENTS", "MODES", "STATUSES", "AXES", "LOGO_TYPES", "PAIRING_MODES", "FONT_SOURCES",
     "MISUSE_GENERIC", "MISUSE_DEFAULT", "EVIDENCE", "SCHEMAS", "UPCASTS", "brief_problems", "sets_problems",
-    "set_id_of", "upcast",
+    "set_id_of", "upcast", "component_entry",
 ]
 
 SCHEMA = "brand-identity/identity@1"
@@ -395,6 +395,12 @@ def brief_problems(data):
         if "cta" in cp:
             need(isinstance(cp["cta"], str), "copy.cta", "must be a string")
     return col.problems
+
+
+def component_entry(mode, source):
+    """A fresh components entry for mode and source: keep -> fixed, none -> not_applicable, else proposed."""
+    return {"mode": mode, "status": "fixed" if mode == "keep" else
+            ("not_applicable" if mode == "none" else "proposed"), "source": source, "sha256": None}
 
 
 def set_id_of(entry, index):

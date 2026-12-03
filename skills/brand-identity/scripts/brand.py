@@ -166,7 +166,8 @@ def _sentences(values):
 
 
 def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc_lang=None):
-    comps = {c: _component(states.get(c, "new"), (sources or {}).get(c)) for c in identitylib.COMPONENTS}
+    comps = {c: identitylib.component_entry(states.get(c, "new"), (sources or {}).get(c))
+             for c in identitylib.COMPONENTS}
     return {
         "schema": identitylib.SCHEMA,
         "brand": {"name": brand, "tagline": "", "languages": languages, "doc_lang": doc_lang or languages[0],
@@ -178,12 +179,6 @@ def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc
         "type": None, "logo": None, "palette": "palette.json",
         "defaults_used": [], "rationale": [], "derived": [], "audit": None,
     }
-
-
-def _component(mode, source):
-    """One components entry as a fresh init writes it: keep -> fixed, none -> not_applicable, else proposed."""
-    return {"mode": mode, "status": "fixed" if mode == "keep" else
-            ("not_applicable" if mode == "none" else "proposed"), "source": source, "sha256": None}
 
 
 def _sync_components(path, states, sources):
@@ -206,7 +201,7 @@ def _sync_components(path, states, sources):
         old = comps.get(c) if isinstance(comps.get(c), dict) else {}
         if old.get("mode") == mode and old.get("source") == source:
             continue
-        comps[c] = _component(mode, source)
+        comps[c] = identitylib.component_entry(mode, source)
         if old.get("mode") != mode:
             lines.append(f"{c} {old.get('mode')} -> {mode}")
         if old.get("source") != source:
