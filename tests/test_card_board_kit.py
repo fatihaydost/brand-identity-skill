@@ -844,6 +844,20 @@ class TestKitManifest(unittest.TestCase):
         self.assertFalse(r["skipped"])
         self.assertFalse(os.path.exists(orphan))
 
+    def test_only_pages_on_a_kit_without_a_manifest_cleans_its_old_files(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        os.remove(os.path.join(kit, kb.MANIFEST))
+        orphan = os.path.join(kit, "pages", "99-orphan.png")
+        with open(orphan, "w", encoding="utf-8") as fh:
+            fh.write("old")
+        tokens = {p: st for p, st in _stat_tree(kit).items() if p.startswith("tokens/")}
+        r = kb.build(self._set("A"), only=["pages"])
+        self.assertFalse(os.path.exists(orphan))
+        self.assertTrue(os.path.isfile(r["pdf"]))
+        self.assertTrue(tokens)
+        self.assertEqual({p: st for p, st in _stat_tree(kit).items() if p.startswith("tokens/")}, tokens)
+
     def test_skip_pages_on_a_new_folder(self):
         shutil.rmtree(os.path.join(self.work, "kit"), ignore_errors=True)  # the demo has no kit folder yet
         r = kb.build(self._set("A"), skip=["pages"])

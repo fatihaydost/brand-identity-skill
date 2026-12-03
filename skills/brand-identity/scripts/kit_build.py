@@ -1232,13 +1232,12 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
         _clean(kit, None)
     records = _records(manifest)
     if manifest is None and os.path.isdir(kit) and chosen is not None:
-        # no manifest and nothing cleaned: an unselected target gets the files on disk it owns and no inputs hash,
-        # so the next build finds it stale and deletes exactly those files
+        # no manifest and nothing cleaned up front: every target gets the files on disk it owns and no inputs hash,
+        # so a selected one deletes exactly those before its rebuild and an unselected one at the next build
         on_disk = sorted(_snapshot(kit))
         for name in targets.names("kit"):
-            if name not in chosen:
-                owned = [r for r in on_disk if targets.owns(targets.get(name), r)]
-                records[name] = {"inputs_sha256": None, "files": owned, "result": {}, "i18n_missing": []}
+            owned = [r for r in on_disk if targets.owns(targets.get(name), r)]
+            records[name] = {"inputs_sha256": None, "files": owned, "result": {}, "i18n_missing": []}
     ctx = {"full": full, "scale": scale, "date_str": date_str, "html_path": html_path}
     kit_names = targets.names("kit")
     parts, ran = {}, False  # target -> its result part (absolute paths)
