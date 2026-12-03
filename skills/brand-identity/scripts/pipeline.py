@@ -243,21 +243,8 @@ def defaults_matches(ident, pal):
     return hits
 
 
-def _default_aliases():
-    """entry id -> names a model may use for it in defaults_used (the id, its logo tags, 'logo-' + tag)."""
-    out = {}
-    for e in _defaults().get("entries") or []:
-        names = {e["id"]}
-        for t in (e.get("match") or {}).get("logo_tags") or []:
-            names |= {t, f"logo-{t}"}
-        out[e["id"]] = names
-    return out
-
-
 def defaults_findings(ident, hits):
-    given = {d.get("id") for d in ident.get("defaults_used") or [] if d.get("why")}
-    aliases = _default_aliases()
-    why = {h for h in hits if aliases.get(h, {h}) & given}
+    why = {h for h in hits if str((identitylib.default_reason(ident, h) or {}).get("why") or "").strip()}
     return [finding(f"default.{h}", "cohesion", "warn",
                     f"matches the AI-defaults list ({h}) without a brief-grounded reason",
                     suggested_fix="justify it in defaults_used[] from the brief, or change it")

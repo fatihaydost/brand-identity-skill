@@ -19,6 +19,7 @@ sys.path.append(os.path.join(ROOT, "tools"))
 import bench_build  # noqa: E402
 import render_png  # noqa: E402
 import pipeline  # noqa: E402
+import identitylib  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_build_incremental import run_brand, write_draft  # noqa: E402
@@ -224,6 +225,11 @@ class Defaults(unittest.TestCase):
         ids = {f["id"] for f in pipeline.defaults_findings(ident, hits)}
         self.assertIn("default.fraunces-display", ids)
         self.assertNotIn("default.inter-text", ids)
+
+    def test_default_reason_takes_an_entry_id_or_a_tag(self):
+        ident = {"defaults_used": [{"id": "logo-hexagon-nodes", "why": "w"}]}
+        self.assertEqual(identitylib.default_reason(ident, "hexagon-nodes")["why"], "w")
+        self.assertIsNone(identitylib.default_reason(ident, "radial-swirl"))
 
     def test_competitor_colour_too_close(self):
         with tempfile.TemporaryDirectory() as tmp:

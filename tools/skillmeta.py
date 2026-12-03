@@ -16,12 +16,8 @@ NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SKILL_NAME = "brand-identity"
 MAX_SKILL_BYTES = 8 * 1024          # docs/architecture.md section 9: SKILL.md <= 8 KB
 MAX_DESCRIPTION_CHARS = 600         # docs/architecture.md section 9: description <= 600 characters
-# docs/architecture.md section 8: byte caps per reference card (1 KB = 1024 bytes). Only files that exist are measured.
-REFERENCE_CAPS = {
-    "cohesion.md": 5, "type.md": 6, "logo.md": 6, "ai-defaults.md": 3, "color.md": 5, "kit.md": 5,
-    "accessibility.md": 4, "reproduction.md": 4, "critique.md": 4, "site-preview.md": 4,
-    "tokens-export.md": 4, "discovery-brief.md": 4,
-}
+# Byte caps per reference card (1 KB = 1024 bytes) live in tools/reference_caps.json. Only files that exist are measured.
+REFERENCE_CAPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reference_caps.json")
 
 
 def parse_frontmatter(text):
@@ -122,18 +118,26 @@ def lf_size(path):
         return len(fh.read().replace(b"\r\n", b"\n"))
 
 
-def check_reference_caps(ref_dir):
+def load_reference_caps(path=None):
+    """Card file name -> cap in KB, from tools/reference_caps.json (or the given file)."""
+    with open(path or REFERENCE_CAPS_FILE, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def check_reference_caps(ref_dir, caps=None):
     """Measure the reference cards that exist against their caps; unknown *.md files are reported as such."""
     problems = []
     if not os.path.isdir(ref_dir):
         return problems
+    if caps is None:
+        caps = load_reference_caps()
     for fn in sorted(os.listdir(ref_dir)):
         if not fn.endswith(".md"):
             continue
         size = lf_size(os.path.join(ref_dir, fn))
-        cap = REFERENCE_CAPS.get(fn)
+        cap = caps.get(fn)
         if cap is None:
-            problems.append(f"{fn} is not a reference card listed in docs/architecture.md section 8")
+            problems.append(f"{fn} is not listed in tools/reference_caps.json")
         elif size > cap * 1024:
             problems.append(f"{fn} is {size} bytes (cap {cap * 1024})")
     return problems

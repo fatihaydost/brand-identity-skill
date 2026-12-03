@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -267,6 +268,21 @@ class Presentation(unittest.TestCase):
         info, faces = self.load()
         self.assertNotIn("{{EXTRA_BLOCKS}}", ic.build_html(info, faces, self.set_dir))
 
+
+class OnlyTheRegistryNamesTheThree(unittest.TestCase):
+    def test_no_script_lists_the_three_components(self):
+        q = r"""["'](logo|type|palette)["']"""
+        triple = re.compile(rf"{q}\s*,\s*{q}\s*,\s*{q}")
+        hits = []
+        for fn in sorted(os.listdir(SCRIPTS)):
+            if not fn.endswith(".py") or fn == "components.py":
+                continue
+            with open(os.path.join(SCRIPTS, fn), encoding="utf-8") as fh:
+                for no, line in enumerate(fh, 1):
+                    m = triple.search(line)
+                    if m and len(set(m.groups())) == 3:
+                        hits.append(f"{fn}:{no}")
+        self.assertEqual(hits, [])
 
 if __name__ == "__main__":
     unittest.main()

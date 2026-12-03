@@ -9,7 +9,8 @@ Public API (names are a contract, docs/architecture.md section 11):
   load_identity, save_identity, validate_identity, identity_problems, Problem, set_dirs, work_dir_of, finding,
   IdentityError, brief_problems, sets_problems, set_id_of, upcast, UPCASTS, SCHEMAS, EVIDENCE, validate_type,
   validate_logo, validate_palette_ref, SCHEMA, COMPONENTS, MODES, STATUSES, AXES, LOGO_TYPES, PAIRING_MODES,
-  FONT_SOURCES. COMPONENTS and FINDING_COMPONENTS are read live from the component registry (components.py).
+  FONT_SOURCES, default_aliases, default_reason. COMPONENTS and FINDING_COMPONENTS are read live from the component
+  registry (components.py).
 Standard library only.
 """
 import copy
@@ -26,6 +27,7 @@ __all__ = [
     "finding", "SCHEMA", "AUDIT_SCHEMA", "BRIEF_SCHEMA", "SETS_SCHEMA", "SEVERITIES", "FINDING_COMPONENTS", "COMPONENTS", "MODES", "STATUSES", "AXES", "LOGO_TYPES", "PAIRING_MODES", "FONT_SOURCES",
     "MISUSE_GENERIC", "MISUSE_DEFAULT", "EVIDENCE", "SCHEMAS", "UPCASTS", "brief_problems", "sets_problems",
     "set_id_of", "upcast", "component_entry", "validate_type", "validate_logo", "validate_palette_ref",
+    "default_aliases", "default_reason",
 ]
 
 SCHEMA = "brand-identity/identity@1"
@@ -569,3 +571,38 @@ def set_dirs(work):
 def work_dir_of(set_dir):
     """The brand work folder that contains a set folder (<work>/sets/A -> <work>)."""
     return os.path.dirname(os.path.dirname(os.path.abspath(set_dir)))
+
+
+# ---------------------------------------------------------------- AI-defaults reasons (defaults_used[])
+
+DEFAULTS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "ai-defaults.json")
+
+
+def default_aliases():
+    """ai-defaults entry id -> names a model may use for it in defaults_used (the id, its logo tags, 'logo-' + tag)."""
+    try:
+        with open(DEFAULTS_FILE, encoding="utf-8") as fh:
+            entries = json.load(fh).get("entries") or []
+    except (OSError, ValueError):
+        entries = []
+    out = {}
+    for e in entries:
+        names = {e["id"]}
+        for t in (e.get("match") or {}).get("logo_tags") or []:
+            names |= {t, f"logo-{t}"}
+        out[e["id"]] = names
+    return out
+
+
+def default_reason(identity, name):
+    """The first defaults_used[] entry whose id is one of name's aliases, or None. name is an ai-defaults entry id or
+    a logo tag; a tag's aliases are those of every entry carrying it plus the tag and 'logo-' + tag. Exact match only."""
+    aliases = default_aliases()
+    names = {name}
+    for names_of_entry in aliases.values():
+        if name in names_of_entry:
+            names |= names_of_entry
+    for item in identity.get("defaults_used") or []:
+        if isinstance(item, dict) and item.get("id") in names:
+            return item
+    return None

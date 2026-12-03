@@ -207,14 +207,6 @@ def cliches(report):
     return hits
 
 
-def _default_entry(identity, tag):
-    for item in identity.get("defaults_used") or []:
-        iid = str(item.get("id", ""))
-        if iid == tag or tag in iid:
-            return item
-    return None
-
-
 # ---------------------------------------------------------------- the audit
 
 def _load(build_dir, name):
@@ -579,7 +571,7 @@ def audit(identity, palette, build_dir):
                           "apart (tolerance to calibrate)", fix="make repeated parts share one exact value"))
         # 12. category cliches (warn; gate if declared in defaults_used without a why)
         for tag, evidence in cliches(rep):
-            entry = _default_entry(identity, tag)
+            entry = identitylib.default_reason(identity, tag)
             if entry is None:
                 out.append(_f("logo.cliche", "warn", f"{tag}: {evidence}", measured=tag,
                               threshold="detector heuristic, uncalibrated",

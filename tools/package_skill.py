@@ -6,7 +6,7 @@
 
 Refuses to package when SKILL.md is missing, its frontmatter uses a field outside the Agent Skills spec (name,
 description, license, compatibility, metadata, allowed-tools), SKILL.md is over 8 KB or its description over
-600 characters, a reference card is over its docs/architecture.md section 8 cap, or a shipped file carries a
+600 characters, a reference card is over its tools/reference_caps.json cap, or a shipped file carries a
 TLS-off, pipe-to-shell or import-by-name pattern (tools/skillmeta.py HAZARDS). The zip leaves out evals/,
 *-workspace/, __pycache__, .git, *.pyc and node_modules, and carries LICENSE plus the repository's
 THIRD_PARTY_NOTICES.md (bundled fonts and data keep their licences with them). Standard library only.
