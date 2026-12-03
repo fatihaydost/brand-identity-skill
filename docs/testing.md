@@ -52,9 +52,10 @@ Measured on PR #10 (three runs, 2026-12-01, six serial cells): `fast-gate` 1–2
 Windows 20–25 min, macOS 28–33 min (plus queue time; macOS runners can wait or, under GitHub capacity limits, not
 start at all, which shows as a cancelled job). Measured on PR #11 (2026-12-03, four parallel cells from the hard
 path): `fast-gate` 1–2 min; `platform` Ubuntu 8–11 min, Windows 12–17 min, macOS 15–28 min. The macOS time depends
-mostly on the runner GitHub hands out: the same commit took 15 min in one attempt and 28 in the next. Job limits:
-15 min for the fast gate, 45 min for a platform cell (a guard against a hung job, set well above the slowest macOS
-run seen).
+mostly on the runner GitHub hands out: the same commit took 15 min in one attempt and 28 in the next. Measured on
+PR #12 and its merge (2026-12-03, 763 tests): `platform` Ubuntu 8–14 min, Windows 16–22 min, macOS 34–37 min. Job
+limits: 15 min for the fast gate, 60 min for a platform cell (a guard against a hung job, set above the slowest
+macOS run seen; it was 45 min until the macOS cell reached 37).
 
 The self-install hop (`pydeps.ensure()` re-running a script through uv when its packages are missing) runs for real
 only in the nightly flow; on PRs it is covered by `tests/test_pydeps.py` with a stand-in uv (not on Windows).
