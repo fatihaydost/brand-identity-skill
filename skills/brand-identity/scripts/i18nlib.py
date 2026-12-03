@@ -17,11 +17,12 @@ import json
 import os
 import re
 
+import components
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 I18N_DIR = os.path.join(os.path.dirname(HERE), "assets", "i18n")
 WORK_FILE = "i18n.json"
 _CACHE = {}
-COMPONENT_FAMILIES = ("logo", "palette", "type")  # catch-all finding keys, used only when nothing narrower matches
 _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 
 __all__ = ["Strings", "doc_lang", "for_brand", "catalogue", "base_lang", "format_number", "NUM_GROUPS", "I18N_DIR",
@@ -145,13 +146,14 @@ class Strings:
         variants = [(".".join(segs[i:]), i, 1) for i in range(len(segs))]  # (variant, segments dropped, suffix)
         variants += [(segs[0] + "." + ".".join(segs[i:]), i - 1, 0) for i in range(2, len(segs))]
         best, rank = None, None
+        families = components.names(None)  # a bare component name is a catch-all key
         for v, dropped, suffix in variants:
             parts, seps = re.split(r"[.-]", v), re.findall(r"[.-]", v)
             for n in range(len(parts), 0, -1):
                 c = "".join(p + (seps[i] if i < n - 1 else "") for i, p in enumerate(parts[:n]))
                 # a bare component (palette, logo, type) is the last resort; then the fewest dropped segments,
                 # a plain suffix before a component + suffix, then the longest match
-                r = (c not in COMPONENT_FAMILIES, -dropped, suffix, len(c))
+                r = (c not in families, -dropped, suffix, len(c))
                 if f"finding.{c}" in self.en and (rank is None or r > rank):
                     best, rank = c, r
         return f"finding.{best}" if best else None

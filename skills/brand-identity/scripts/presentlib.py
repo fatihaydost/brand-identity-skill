@@ -25,6 +25,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import colorlib  # noqa: E402
+import components  # noqa: E402
 import i18nlib  # noqa: E402
 import identitylib  # noqa: E402
 
@@ -408,22 +409,26 @@ def merged_findings(identity, card=None):
 
 def shown_findings(identity, card=None):
     """What a card and the table show: findings of the components being made (new/refresh) plus the card's own.
-    Kept or absent components are constraints; their notes appear once on the board (kept_notes)."""
+    Kept or absent components are constraints; their notes appear once on the board (kept_notes). A component's
+    error gate (`<component>.error`, `build.error`) is shown whatever its mode: the step failed."""
+    names = components.names("set")
     out = []
     for f in merged_findings(identity, card):
         comp = f.get("component")
-        if comp == "card" or (comp in ("logo", "type", "palette") and mode_of(identity, comp) in ("new", "refresh")):
+        failed = f.get("severity") == "gate" and f.get("id") in (f"{comp}.error", "build.error")
+        if comp == "card" or (comp in names and (failed or mode_of(identity, comp) in ("new", "refresh"))):
             out.append(f)
     return out
 
 
 def kept_notes(identities):
     """{component: [findings]} for kept components across sets, deduplicated by message."""
+    names = components.names("set")
     out = {}
     for ident in identities:
         for f in merged_findings(ident):
             comp = f.get("component")
-            if comp in ("logo", "type", "palette") and mode_of(ident, comp) == "keep":
+            if comp in names and mode_of(ident, comp) == "keep":
                 lst = out.setdefault(comp, [])
                 if all(x.get("message") != f.get("message") for x in lst):
                     lst.append(f)

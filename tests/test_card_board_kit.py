@@ -197,6 +197,14 @@ class TestDemoData(unittest.TestCase):
         self.assertEqual(ib.board_warnings(infos).count("Kept palette: 1 note"), 1)
         self.assertIn("Kept palette: 1 note(s)", ib.table_md(infos, {i["dir"]: [] for i in infos}))
 
+    def test_an_error_gate_of_a_kept_component_is_shown(self):
+        ident = copy.deepcopy(pl.load_set(identitylib.set_dirs(DEMO)[0])["identity"])
+        ident["components"]["type"]["mode"] = "keep"
+        error = {"id": "type.error", "component": "type", "severity": "gate"}
+        note = {"id": "type.license", "component": "type", "severity": "gate"}
+        ident["audit"] = {"findings": [error, note]}
+        self.assertEqual(pl.shown_findings(ident), [error])
+
     def test_number_format_and_tracking_scope(self):
         self.assertEqual(pl.format_number(3815.07, "en"), "3,815.07")
         self.assertEqual(pl.format_number(3815.07, "tr"), "3.815,07")

@@ -7,8 +7,9 @@ values are never hand-copied between files. See docs/architecture.md section 3.
 
 Public API (names are a contract, docs/architecture.md section 11):
   load_identity, save_identity, validate_identity, identity_problems, Problem, set_dirs, work_dir_of, finding,
-  IdentityError, brief_problems, sets_problems, set_id_of, upcast, UPCASTS, SCHEMAS, EVIDENCE,
-  SCHEMA, COMPONENTS, MODES, STATUSES, AXES, LOGO_TYPES, PAIRING_MODES, FONT_SOURCES.
+  IdentityError, brief_problems, sets_problems, set_id_of, upcast, UPCASTS, SCHEMAS, EVIDENCE, validate_type,
+  validate_logo, validate_palette_ref, SCHEMA, COMPONENTS, MODES, STATUSES, AXES, LOGO_TYPES, PAIRING_MODES,
+  FONT_SOURCES. COMPONENTS and FINDING_COMPONENTS are read live from the component registry (components.py).
 Standard library only.
 """
 import copy
@@ -18,16 +19,16 @@ import re
 from typing import NamedTuple
 
 import colorlib
+import components
 
 __all__ = [
     "load_identity", "save_identity", "validate_identity", "identity_problems", "Problem", "set_dirs", "work_dir_of", "IdentityError",
     "finding", "SCHEMA", "AUDIT_SCHEMA", "BRIEF_SCHEMA", "SETS_SCHEMA", "SEVERITIES", "FINDING_COMPONENTS", "COMPONENTS", "MODES", "STATUSES", "AXES", "LOGO_TYPES", "PAIRING_MODES", "FONT_SOURCES",
     "MISUSE_GENERIC", "MISUSE_DEFAULT", "EVIDENCE", "SCHEMAS", "UPCASTS", "brief_problems", "sets_problems",
-    "set_id_of", "upcast", "component_entry",
+    "set_id_of", "upcast", "component_entry", "validate_type", "validate_logo", "validate_palette_ref",
 ]
 
 SCHEMA = "brand-identity/identity@1"
-COMPONENTS = ("logo", "type", "palette")
 MODES = ("new", "refresh", "keep", "none")
 STATUSES = ("proposed", "fixed", "not_applicable")
 # Decision axes, scored -2..+2. The first pole is -2, the second +2 (references/cohesion.md).
@@ -54,7 +55,6 @@ _LANG_CODE = re.compile(r"^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$")
 
 AUDIT_SCHEMA = "brand-identity/audit@1"
 SEVERITIES = ("gate", "warn", "info")
-FINDING_COMPONENTS = ("logo", "type", "palette", "cohesion", "card", "kit", "site")
 BRIEF_SCHEMA = "brand-identity/brief@1"
 SETS_SCHEMA = "brand-identity/sets@1"
 SCHEMAS = {"identity": SCHEMA, "brief": BRIEF_SCHEMA, "sets": SETS_SCHEMA, "palette": "brand-identity/palette@1"}
@@ -65,6 +65,15 @@ SETS_MAX = 26
 SET_SVG_FIELDS = ("symbol_svg", "symbol_small_svg", "wordmark_detail_svg", "app_icon_svg")
 
 _SET_ID = re.compile(r"^[A-Z]$")
+
+
+def __getattr__(name):
+    """COMPONENTS and FINDING_COMPONENTS follow the component registry (a component registered later is in them)."""
+    if name == "COMPONENTS":
+        return components.names("set")
+    if name == "FINDING_COMPONENTS":
+        return components.finding_components()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class Problem(NamedTuple):
@@ -199,15 +208,17 @@ def identity_problems(data, partial=False):
         if not partial:
             need(2 <= len(axes) <= 4, "axes", "choose 2-4 decision axes for the brief")
 
-    # mode of each component whose own checks passed; a section that depends on a broken one is skipped
+    # mode of each component whose own entry passed its checks; only those components' sections are checked
     modes = {}
     comps = data.get("components")
     if need(isinstance(comps, dict), "components", "must be an object"):
-        for c in COMPONENTS:
+        for c in components.names("set"):
+            spec = components.get(c)
             comp = comps.get(c)
             if not need(isinstance(comp, dict), f"components.{c}", "must be an object"):
                 continue
-            mode_ok = need(comp.get("mode") in MODES, f"components.{c}.mode", f"must be one of {', '.join(MODES)}")
+            mode_ok = need(comp.get("mode") in spec.modes, f"components.{c}.mode",
+                           f"must be one of {', '.join(spec.modes)}")
             status_ok = need(comp.get("status") in STATUSES, f"components.{c}.status",
                              f"must be one of {', '.join(STATUSES)}")
             if not mode_ok:
@@ -225,33 +236,9 @@ def identity_problems(data, partial=False):
     if partial:
         return col.problems
 
-    if "type" in modes and (modes["type"] != "none" or data.get("type")):
-        ty = data.get("type")
-        if need(isinstance(ty, dict), "type", "must be an object"):
-            need(ty.get("pairing_mode") in PAIRING_MODES, "type.pairing_mode",
-                 f"must be one of {', '.join(PAIRING_MODES)}")
-            _check_face(ty.get("display"), "type.display", need)
-            _check_face(ty.get("text"), "type.text", need)
-            if ty.get("mono") is not None:
-                _check_face(ty["mono"], "type.mono", need)
-
-    if modes.get("logo") in ("new", "refresh"):
-        lg = data.get("logo")
-        if need(isinstance(lg, dict), "logo", "must be an object"):
-            _check_logo(lg, need)
-
-    if isinstance(data.get("logo"), dict) and data["logo"].get("misuse") is not None:
-        _check_misuse(data["logo"], need)
-
-    if "palette" in modes and modes["palette"] != "none":
-        need(_is_str(data.get("palette")), "palette", "relative path to the set's palette.json")
-        pb = data.get("palette_build")
-        if pb is None:
-            pb = {}
-        if need(isinstance(pb, dict), "palette_build", "object of palette_build.py options"):
-            unknown = set(pb) - {"strategy", "accent", "light_bg", "dark_bg", "neutral_tint", "neutral_chroma",
-                                 "extra"}
-            need(not unknown, "palette_build", f"unknown option(s): {', '.join(sorted(unknown))}")
+    for spec in components.ordered("check"):
+        if spec.name in modes and spec.validate is not None:
+            spec.validate(data, need)
 
     card = data.get("card")
     if card is not None and need(isinstance(card, dict), "card", "object like {\"ground\": \"light\"}"):
@@ -266,9 +253,9 @@ def identity_problems(data, partial=False):
         if need(isinstance(findings, list), "audit.findings", "list of findings"):
             for i, f in enumerate(findings):
                 need(isinstance(f, dict) and f.get("severity") in SEVERITIES
-                     and f.get("component") in FINDING_COMPONENTS,
+                     and f.get("component") in components.finding_components(),
                      f"audit.findings[{i}]", "needs severity gate|warn|info and a component "
-                     f"({', '.join(FINDING_COMPONENTS)})")
+                     f"({', '.join(components.finding_components())})")
 
     for i, item in enumerate(_as_list(need, data.get("defaults_used"), "defaults_used")):
         need(isinstance(item, dict) and _is_str(item.get("id")), f"defaults_used[{i}].id", "required")
@@ -282,9 +269,53 @@ def identity_problems(data, partial=False):
     for i, item in enumerate(_as_list(need, data.get("derived"), "derived")):
         if need(isinstance(item, dict) and _is_str(item.get("file")), f"derived[{i}].file", "required"):
             req = item.get("requires", [])
-            need(isinstance(req, list) and all(r in COMPONENTS for r in req), f"derived[{i}].requires",
-                 f"list of {', '.join(COMPONENTS)}")
+            names = components.names("set")
+            need(isinstance(req, list) and all(r in names for r in req), f"derived[{i}].requires",
+                 f"list of {', '.join(names)}")
     return col.problems
+
+
+def _mode(data, name):
+    """The mode of a component whose entry passed its checks (the validate hooks are called only for those)."""
+    return data["components"][name]["mode"]
+
+
+def validate_type(data, need):
+    """The type section: checked unless the type component is 'none' and the section is empty."""
+    if _mode(data, "type") == "none" and not data.get("type"):
+        return
+    ty = data.get("type")
+    if need(isinstance(ty, dict), "type", "must be an object"):
+        need(ty.get("pairing_mode") in PAIRING_MODES, "type.pairing_mode",
+             f"must be one of {', '.join(PAIRING_MODES)}")
+        _check_face(ty.get("display"), "type.display", need)
+        _check_face(ty.get("text"), "type.text", need)
+        if ty.get("mono") is not None:
+            _check_face(ty["mono"], "type.mono", need)
+
+
+def validate_logo(data, need):
+    """The logo section for a new or refreshed logo; its misuse list whenever there is one."""
+    if _mode(data, "logo") in ("new", "refresh"):
+        lg = data.get("logo")
+        if need(isinstance(lg, dict), "logo", "must be an object"):
+            _check_logo(lg, need)
+    if isinstance(data.get("logo"), dict) and data["logo"].get("misuse") is not None:
+        _check_misuse(data["logo"], need)
+
+
+def validate_palette_ref(data, need):
+    """The palette pointer and the palette_build options, unless the palette component is 'none'."""
+    if _mode(data, "palette") == "none":
+        return
+    need(_is_str(data.get("palette")), "palette", "relative path to the set's palette.json")
+    pb = data.get("palette_build")
+    if pb is None:
+        pb = {}
+    if need(isinstance(pb, dict), "palette_build", "object of palette_build.py options"):
+        unknown = set(pb) - {"strategy", "accent", "light_bg", "dark_bg", "neutral_tint", "neutral_chroma",
+                             "extra"}
+        need(not unknown, "palette_build", f"unknown option(s): {', '.join(sorted(unknown))}")
 
 
 def _check_logo(lg, need):
@@ -372,13 +403,15 @@ def brief_problems(data):
     for key in ("attributes", "competitors", "axes"):
         if key in data:
             need(_is_str_list(data[key]), key, "must be a list of strings")
+    names = components.names("set")
     if "components" in data and need(isinstance(data["components"], dict), "components", "must be an object"):
         for c, mode in data["components"].items():
-            if need(c in COMPONENTS, f"components.{c}", f"unknown component; use one of {', '.join(COMPONENTS)}"):
-                need(mode in MODES, f"components.{c}", f"must be one of {', '.join(MODES)}")
+            if need(c in names, f"components.{c}", f"unknown component; use one of {', '.join(names)}"):
+                modes = components.get(c).modes
+                need(mode in modes, f"components.{c}", f"must be one of {', '.join(modes)}")
     if "sources" in data and need(isinstance(data["sources"], dict), "sources", "must be an object"):
         for c, src in data["sources"].items():
-            if need(c in COMPONENTS, f"sources.{c}", f"unknown component; use one of {', '.join(COMPONENTS)}"):
+            if need(c in names, f"sources.{c}", f"unknown component; use one of {', '.join(names)}"):
                 need(_is_str(src), f"sources.{c}", "required non-empty string (path or URL of the existing asset)")
     if "sets" in data:
         n = data["sets"]
@@ -483,8 +516,8 @@ def finding(id, component, severity, message, measured=None, threshold=None, sug
     """Build one finding in the shape every audit uses (docs/architecture.md section 3.5)."""
     if severity not in SEVERITIES:
         raise ValueError(f"severity must be one of {SEVERITIES}")
-    if component not in FINDING_COMPONENTS:
-        raise ValueError(f"component must be one of {FINDING_COMPONENTS}")
+    if component not in components.finding_components():
+        raise ValueError(f"component must be one of {components.finding_components()}")
     f = {"id": id, "component": component, "severity": severity, "measured": measured, "threshold": threshold,
          "message": message, "suggested_fix": suggested_fix}
     if roles:

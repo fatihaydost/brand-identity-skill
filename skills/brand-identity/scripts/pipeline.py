@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import colorlib  # noqa: E402
+import components  # noqa: E402
 import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
 from identitylib import finding  # noqa: E402
@@ -430,7 +431,8 @@ def _card(state, cross, skipped, force=False):
         except Exception as exc:  # noqa: BLE001
             card = [error_finding("card.render-error", "card", exc)]
     h = identity_card.card_sha(state["dir"])  # the card actually on disk; None after a failed render
-    req = [c for c in identitylib.COMPONENTS if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
+    req = [c for c in components.names("set")
+           if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
     ident["derived"] = [{"file": "card.png", "requires": req, "inputs_sha256": h}]
     final = _save(state, base + [f for f in card if f["severity"] != "info"])
     return final, card, h
@@ -440,7 +442,7 @@ def _failed_state(rec, exc):
     """State of a set whose build raised: one build.error gate on the first component the card shows."""
     ident = rec["identity"]
     comps = ident.get("components") or {}
-    comp = next((c for c in ("logo", "type", "palette") if (comps.get(c) or {}).get("mode") in ("new", "refresh")),
+    comp = next((c for c in components.names("set") if (comps.get(c) or {}).get("mode") in ("new", "refresh")),
                 "cohesion")
     return {"id": rec["id"], "dir": rec["set_dir"], "path": os.path.join(rec["set_dir"], "identity.json"),
             "ident": ident, "findings": [error_finding("build.error", comp, exc)], "hits": [],
@@ -472,7 +474,7 @@ def _set_hash(work, set_dir, entry, brief):
                       for d, _dirs, names in os.walk(logo_dir) for n in names)
         comps = ident.get("components") if isinstance(ident.get("components"), dict) else {}
         sources = []
-        for c in identitylib.COMPONENTS:
+        for c in components.names("set"):
             src = (comps.get(c) or {}).get("source") if isinstance(comps.get(c), dict) else None
             sources.append(src if not src or os.path.isabs(src) else os.path.join(work, src))
         ty = ident.get("type") if isinstance(ident.get("type"), dict) else {}
@@ -697,8 +699,9 @@ def cli_mix(args):
     parts = {}
     for p in args.parts:
         sid, _, comp = p.partition(":")
-        if sid.upper() not in by_id or comp not in identitylib.COMPONENTS:
-            print(f"error: {p!r}: use SET:logo|type|palette with an existing set", file=sys.stderr)
+        if sid.upper() not in by_id or comp not in components.names("set"):
+            print(f"error: {p!r}: use SET:{'|'.join(components.names('set'))} with an existing set",
+                  file=sys.stderr)
             return 2
         parts[comp] = sid.upper()
     base = json.loads(json.dumps(by_id[parts.get("logo") or parts.get("type") or parts.get("palette")]))

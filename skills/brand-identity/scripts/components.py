@@ -1,0 +1,120 @@
+"""The component registry: which components an identity set is made of, and the hooks each one brings.
+
+A component (logo, type, palette, or one registered later) is a ComponentSpec. The contract (identitylib), the init
+command (brand.py), the findings text (i18nlib), the presentation (presentlib) and the pipeline read the component
+names from here instead of a fixed list. Hooks are plain callables; a built-in's hooks import their module when they
+are called, so importing this module loads the standard library only. See docs/architecture.md section 3.
+
+Public API: STAGES, RESERVED, ComponentSpec, register, unregister, get, names, ordered, finding_components.
+"""
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+__all__ = ["STAGES", "RESERVED", "ComponentSpec", "register", "unregister", "get", "names", "ordered",
+           "finding_components"]
+
+STAGES = ("set", "system")
+RESERVED = ("cohesion", "card", "kit", "site")  # finding components that are not registry components
+SURFACES = ("build", "check", "kit")
+_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
+@dataclass(frozen=True, eq=False)
+class ComponentSpec:
+    name: str                                   # ^[a-z][a-z0-9-]*$, not in RESERVED
+    stage: str = "set"                          # "set": lives before the pick (sets.json, card, table, kit)
+                                                # "system": after the pick (kit pages and targets only)
+    modes: tuple = ("new", "refresh", "keep", "none")
+    identity_keys: tuple = ()                   # sets.json identity keys the component owns (mix copies them)
+    entry_keys: tuple = ()                      # sets.json entry keys it owns (mix copies them)
+    rank: dict = field(default_factory=dict)    # {"build" | "check" | "kit": int}; missing = 100 + registration index
+    validate: Callable | None = None            # (data: dict, need) -> None
+    sync: Callable | None = None                # (entry: dict, rec: dict, write: bool) -> None
+    build: Callable | None = None               # (ctx: BuildCtx) -> list[finding]
+    present: Callable | None = None             # (k: kit_build.Kit) -> bool
+    card_block: Callable | None = None          # (info: dict, tr) -> str (HTML)
+    table_cell: Callable | None = None          # (info: dict, t) -> str
+    table_cell_html: Callable | None = None     # (info: dict, t) -> str (HTML)
+    kit_pages: Callable | None = None           # (k, full: bool) -> list[tuple[str, Callable]]
+    load: Callable | None = None                # system stage: (set_dir: str) -> object | None
+
+
+_REGISTRY = {}  # name -> spec, in registration order
+
+
+def register(spec):
+    """Add spec to the registry and return it. ValueError: bad or reserved name, duplicate, unknown stage."""
+    if not isinstance(spec.name, str) or not _NAME.match(spec.name):
+        raise ValueError(f"component name {spec.name!r} must match {_NAME.pattern}")
+    if spec.name in RESERVED:
+        raise ValueError(f"component name {spec.name!r} is reserved ({', '.join(RESERVED)})")
+    if spec.name in _REGISTRY:
+        raise ValueError(f"component {spec.name!r} is already registered")
+    if spec.stage not in STAGES:
+        raise ValueError(f"component {spec.name!r}: stage must be one of {', '.join(STAGES)}")
+    _REGISTRY[spec.name] = spec
+    return spec
+
+
+def unregister(name):
+    """Remove a registered component. KeyError: unknown; ValueError: a built-in."""
+    if name not in _REGISTRY:
+        raise KeyError(name)
+    if name in _BUILTINS:
+        raise ValueError(f"component {name!r} is built in and cannot be unregistered")
+    del _REGISTRY[name]
+
+
+def get(name):
+    """The spec of a registered component. KeyError: unknown."""
+    return _REGISTRY[name]
+
+
+def names(stage="set"):
+    """Registered component names of one stage in registration order; stage=None gives every stage."""
+    return tuple(n for n, s in _REGISTRY.items() if stage is None or s.stage == stage)
+
+
+def ordered(surface, stage="set"):
+    """Specs of one stage sorted by their rank on a surface (build, check, kit); an unranked component comes
+    after the ranked built-ins, in registration order."""
+    if surface not in SURFACES:
+        raise ValueError(f"surface must be one of {', '.join(SURFACES)}")
+    specs = list(_REGISTRY.values())
+    keyed = [(s.rank.get(surface, 100 + i), i, s) for i, s in enumerate(specs)
+             if stage is None or s.stage == stage]
+    return [s for _r, _i, s in sorted(keyed, key=lambda x: x[:2])]
+
+
+def finding_components():
+    """Every value a finding's component may take: the registered components, then the reserved ones."""
+    return names(None) + RESERVED
+
+
+# ---------------------------------------------------------------- built-ins
+
+def _validate_logo(data, need):
+    import identitylib
+    identitylib.validate_logo(data, need)
+
+
+def _validate_type(data, need):
+    import identitylib
+    identitylib.validate_type(data, need)
+
+
+def _validate_palette(data, need):
+    import identitylib
+    identitylib.validate_palette_ref(data, need)
+
+
+register(ComponentSpec(name="logo", identity_keys=("logo",),
+                       entry_keys=("symbol_svg", "symbol_small_svg", "wordmark_detail_svg", "app_icon_svg",
+                                   "misuse_svgs"),
+                       rank={"build": 30, "check": 20, "kit": 10}, validate=_validate_logo))
+register(ComponentSpec(name="type", identity_keys=("type",), rank={"build": 20, "check": 10, "kit": 30},
+                       validate=_validate_type))
+register(ComponentSpec(name="palette", identity_keys=("palette_build",), entry_keys=("palette",),
+                       rank={"build": 10, "check": 30, "kit": 20}, validate=_validate_palette))
+_BUILTINS = frozenset(_REGISTRY)
