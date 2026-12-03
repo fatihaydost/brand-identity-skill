@@ -329,7 +329,19 @@ def note_caches():
         print("[warn] __pycache__ in the skill folder (harmless, left out of the zip): " + ", ".join(found))
 
 
+def _utf8():
+    """Write stdout/stderr as UTF-8 so a non-ASCII path in a label or failure detail does not crash a cp1252
+    console (Windows). The scripts it runs still get the platform's own encoding (see run)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main():
+    _utf8()
     if any(a in ("-h", "--help") for a in sys.argv[1:]):
         print("usage: smoke_test.py\n\n" + __doc__)
         return

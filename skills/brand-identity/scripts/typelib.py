@@ -15,7 +15,8 @@ Cache: ${XDG_CACHE_HOME:-~/.cache}/brand-identity/fonts/{google/<dir>/, instance
 Google Fonts files and METADATA.pb (docs/architecture.md section 4.0). See docs/architecture.md sections 4.3 and 11.
 
 Public API (names are a contract): resolve_font, font_info, lang_id, case_text, bcp47, cache_root, font_cache,
-google_family, google_file, load_catalog, catalog_entry, parse_textproto, languages, scripts, FontError.
+google_family, google_file, load_catalog, catalog_entry, parse_textproto, languages, scripts, FontError,
+https_context.
 Needs fontTools (+ skia-pathops for overlap removal); each is imported where it is used so the error names the
 missing package.
 """
@@ -23,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import sys
 import unicodedata
 import urllib.error
@@ -33,7 +35,7 @@ from pathlib import Path
 __all__ = [
     "FontError", "resolve_font", "font_info", "lang_id", "case_text", "bcp47", "languages", "scripts", "cache_root",
     "font_cache", "google_family", "google_file", "load_catalog", "catalog_entry", "parse_textproto", "default_dir",
-    "tabular_figures",
+    "tabular_figures", "https_context",
     "LICENSES", "GOOGLE_LICENSE_DIRS",
 ]
 
@@ -96,10 +98,25 @@ def _atomic_write(path, data):
     os.replace(tmp, path)
 
 
+def https_context():
+    """Verifying TLS context for third-party https downloads (fonts here, the site's logo in site_palette). A CA file
+    named by SSL_CERT_FILE is read in Python and added as cadata: on Windows OpenSSL reads the variable through the
+    ANSI code page, so a path with characters outside it (a non-ASCII temp or user folder) is never loaded."""
+    ctx = ssl.create_default_context()
+    cafile = os.environ.get("SSL_CERT_FILE")
+    if cafile and os.path.isfile(cafile):
+        try:
+            with open(cafile, encoding="ascii", errors="ignore") as fh:
+                ctx.load_verify_locations(cadata=fh.read())
+        except (OSError, ssl.SSLError):
+            pass  # unreadable or no PEM certificate in it: OpenSSL ignores such a file too
+    return ctx
+
+
 def _fetch(url, what):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=https_context()) as r:
             return r.read()
     except urllib.error.HTTPError as e:
         raise FontError(f"{what}: HTTP {e.code} from {url}") from None

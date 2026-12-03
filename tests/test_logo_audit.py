@@ -706,5 +706,24 @@ class CliLogos(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(work, "sets", "A", "logo", "build", "audit.json")))
 
 
+class SheetPaths(unittest.TestCase):
+    def test_cross_drive_fallback_is_a_percent_encoded_file_uri(self):
+        import urllib.parse
+        import urllib.request
+        from unittest import mock
+        path = os.path.join(tempfile.gettempdir(), "Çalışma Klasörü", "sets", "logo ş.svg")
+        with mock.patch.object(A.os.path, "relpath", side_effect=ValueError("path is on mount 'D:', start on mount 'C:'")):
+            uri = A._rel(path, os.path.join(tempfile.gettempdir(), "cache"))
+        self.assertTrue(uri.startswith("file:///"), uri)
+        self.assertTrue(uri.isascii(), uri)
+        self.assertNotIn(" ", uri)
+        self.assertIn("%20", uri)
+        self.assertEqual(urllib.request.url2pathname(urllib.parse.urlparse(uri).path), os.path.abspath(path))
+
+    def test_same_drive_stays_relative(self):
+        start = os.path.join(tempfile.gettempdir(), "cache")
+        self.assertEqual(A._rel(os.path.join(start, "a b", "x.svg"), start), os.path.join("a b", "x.svg"))
+
+
 if __name__ == "__main__":
     unittest.main()

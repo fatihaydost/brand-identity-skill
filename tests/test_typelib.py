@@ -1,6 +1,7 @@
 """Unit tests for skills/brand-identity/scripts/typelib.py. Network tests run only with BI_NETWORK_TESTS=1."""
 import os
 import shutil
+import ssl
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,9 @@ ARVO = os.path.join(FIXTURES, "Arvo-Regular.ttf")
 OUTFIT = os.path.join(FIXTURES, "Outfit[wght].ttf")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import typelib as tl  # noqa: E402
+from tls_server import _TlsServer, needs_openssl  # noqa: E402
 from fontTools.ttLib import TTFont  # noqa: E402
 
 NETWORK = os.environ.get("BI_NETWORK_TESTS") == "1"
@@ -325,6 +328,76 @@ class TestResolveFont(TempCache):
         with mock.patch.object(tl, "_fetch", side_effect=err):
             with self.assertRaisesRegex(tl.FontError, "not a Google Fonts family"):
                 tl.resolve_font("Definitely Not A Font Family")
+
+
+class TestHttpsContext(unittest.TestCase):
+    """https_context(): SSL_CERT_FILE is read in Python, so a CA file under a non-ASCII path works on Windows, where
+    OpenSSL reads the variable through the ANSI code page."""
+    PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-ssl-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.dir = os.path.join(self.tmp, "Çalışma Klasörü ş")
+        os.makedirs(self.dir)
+        self.cert = os.path.join(self.dir, "cert.pem")
+
+    @staticmethod
+    def _loads_of(load, text):
+        """The recorded load_verify_locations calls that loaded `text`. On Windows create_default_context() loads the
+        system store through the same method, once per certificate, so only the test file's own load is counted."""
+        return [c for c in load.call_args_list if c.kwargs.get("cadata") == text]
+
+    def test_ca_file_under_a_non_ascii_path_is_loaded_as_cadata(self):
+        with open(self.cert, "w", encoding="ascii") as fh:
+            fh.write(self.PEM)
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": self.cert}), \
+                mock.patch.object(ssl.SSLContext, "load_verify_locations") as load:
+            ctx = tl.https_context()
+        self.assertIsInstance(ctx, ssl.SSLContext)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+        self.assertEqual(len(self._loads_of(load, self.PEM)), 1)
+
+    def test_no_ca_file_or_a_missing_one_loads_nothing_extra(self):
+        with open(self.cert, "w", encoding="ascii") as fh:
+            fh.write(self.PEM)  # present but not named by SSL_CERT_FILE: never loaded
+        for env in ({}, {"SSL_CERT_FILE": os.path.join(self.dir, "missing.pem")}):
+            with self.subTest(env=env):
+                clean = {k: v for k, v in os.environ.items() if k != "SSL_CERT_FILE"}
+                with mock.patch.dict(os.environ, dict(clean, **env), clear=True), \
+                        mock.patch.object(ssl.SSLContext, "load_verify_locations") as load:
+                    ctx = tl.https_context()
+                self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+                self.assertEqual(self._loads_of(load, self.PEM), [])
+
+    def test_ca_file_without_certificates_is_ignored_like_openssl_does(self):
+        with open(self.cert, "w", encoding="ascii") as fh:
+            fh.write("not a certificate\n")
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": self.cert}):
+            ctx = tl.https_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+
+    @needs_openssl
+    def test_real_certificate_under_a_non_ascii_path_is_trusted(self):
+        tls = _TlsServer(None)
+        try:
+            shutil.copy(os.path.join(tls.dir, "cert.pem"), self.cert)
+        finally:
+            tls.close()
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": self.cert}):
+            ctx = tl.https_context()
+        subjects = [dict(x[0] for x in c["subject"]) for c in ctx.get_ca_certs()]
+        self.assertIn({"commonName": "127.0.0.1"}, subjects)
+
+    def test_font_fetch_uses_the_context(self):
+        ctx = object()
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = b"data"
+        with mock.patch.object(tl, "https_context", return_value=ctx), \
+                mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            self.assertEqual(tl._fetch("https://fonts.test/a.ttf", "font"), b"data")
+        self.assertIs(urlopen.call_args.kwargs["context"], ctx)
 
 
 @unittest.skipUnless(NETWORK, "network test (BI_NETWORK_TESTS=1)")

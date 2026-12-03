@@ -10,12 +10,15 @@ import os
 import shutil
 import socket
 import socketserver
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -91,7 +94,10 @@ class _Engine:
         if cls.session is None:
             cls.browser, errors = cdplib.launch()
             if not cls.browser:
-                raise unittest.SkipTest("browser did not start: " + "; ".join(errors))
+                message = "browser did not start: " + "; ".join(errors)
+                if BROWSER:  # a browser was found, so a failed launch is a failure, not a green skip
+                    raise RuntimeError(message)
+                raise unittest.SkipTest(message)
             cls.session = M.Session(cls.browser)
         return cls.session
 
@@ -104,6 +110,29 @@ class _Engine:
 
 def tearDownModule():
     _Engine.close()
+
+
+class EngineLaunch(unittest.TestCase):
+    """A browser that was found but does not start is a failure, not a skip; no browser at all is a skip."""
+
+    def setUp(self):
+        for name in ("browser", "session"):
+            p = mock.patch.object(_Engine, name, None)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(cdplib, "launch", return_value=(None, ["boom"]))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_found_browser_that_does_not_start_fails(self):
+        with mock.patch.dict(globals(), {"BROWSER": "/opt/chrome/chrome"}):
+            with self.assertRaisesRegex(RuntimeError, "browser did not start: boom"):
+                _Engine.get()
+
+    def test_no_browser_skips(self):
+        with mock.patch.dict(globals(), {"BROWSER": None}):
+            with self.assertRaisesRegex(unittest.SkipTest, "browser did not start: boom"):
+                _Engine.get()
 
 
 @needs_browser
@@ -404,6 +433,20 @@ class EngineUnits(unittest.TestCase):
 
 class PythonUnits(unittest.TestCase):
     """Driver-side functions that need no browser."""
+
+    def test_logo_download_uses_the_shared_https_context(self):
+        """The https handler gets typelib.https_context(), which reads SSL_CERT_FILE in Python (non-ASCII paths)."""
+        ctx = ssl.create_default_context()
+        resp = mock.MagicMock(status=200, headers={})
+        resp.__enter__.return_value = resp
+        resp.read.return_value = b"<svg/>"
+        resp.geturl.return_value = "https://x.test/logo.svg"
+        with mock.patch.object(M, "https_context", return_value=ctx), \
+                mock.patch("urllib.request.OpenerDirector.open", return_value=resp), \
+                mock.patch("urllib.request.build_opener", wraps=urllib.request.build_opener) as build:
+            self.assertEqual(M._download("https://x.test/logo.svg", "UA")[3], b"<svg/>")
+        https = [h for h in build.call_args.args if isinstance(h, urllib.request.HTTPSHandler)]
+        self.assertEqual([h._context for h in https], [ctx])
 
     def test_logo_downloads_http_and_small_data_only_never_file_from_a_remote_page(self):
         a = M.logo_source_allowed

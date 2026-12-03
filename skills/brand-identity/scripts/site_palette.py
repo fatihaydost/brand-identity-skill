@@ -69,6 +69,7 @@ if HERE not in sys.path:
 
 import cdplib  # noqa: E402
 from cdplib import UNDEFINED, js_json, js_number  # noqa: E402
+from typelib import https_context  # noqa: E402
 
 ENGINE_JS = os.path.join(HERE, "site", "site_engine.js")
 SELFTEST = os.path.join(HERE, "site", "selftest.html")
@@ -420,7 +421,7 @@ def _download(url, user_agent):
                 raise DowngradeError(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-    opener = urllib.request.build_opener(Redirects())
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=https_context()), Redirects())
     req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*",
                                                "Accept-Encoding": "gzip, deflate"})
     try:

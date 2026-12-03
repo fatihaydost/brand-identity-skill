@@ -2,7 +2,7 @@
 
 ## Code
 
-- **647 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
+- **671 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
   the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on the fixture pages in
   `tests/site/fixtures/`, the bundled language data against gflanguages (`tests/test_languages_data.py`, needs
   `requirements-dev.txt`) and the uv re-run of the entry scripts (`tests/test_pydeps.py`).
@@ -33,12 +33,28 @@ Three layers, in `.github/workflows/`:
 | Layer | When | Runners | Python | Dependencies | What runs |
 |---|---|---|---|---|---|
 | `fast-gate` (`ci.yml`) | every PR (a first-time contributor's after a maintainer approves the run), push to `main`, by hand | Ubuntu | 3.13 | locked | unit tests with the browser hidden (`BRAND_IDENTITY_BROWSER=none`, the browser tests skip), the smoke test with `claude plugin validate --strict`, the eval case check (`tools/check_eval_cases.py --scaffold`) |
-| `platform (<os>, <python>)` (`ci.yml`, after the fast gate) | same | Ubuntu, macOS, Windows | 3.10, 3.13 | locked | all unit tests with the runner's Chrome, the smoke test, the end-to-end user flow (`tools/e2e_user_flow.py`: init, draft, logos, build, kit, site extract, each `brand.py` command through `uv run --no-project --with-requirements requirements-ci.lock`, the environment the scripts build for themselves when their packages are missing); the Chrome version is logged and the flow's JSON goes into the job summary |
+| `platform (<os>, <python>)` (`ci.yml`, after the fast gate) | same | Ubuntu, macOS, Windows (four cells) | Ubuntu 3.10, 3.13; macOS and Windows 3.13 (3.10 there only in the nightly) | locked | from a copy of the repo on a hard path (below): all unit tests with the runner's Chrome, in parallel (`python -m pytest -n auto --dist worksteal -rs tests`, skip reasons in the log), the smoke test, the end-to-end user flow (`tools/e2e_user_flow.py`: init, draft, logos, build, kit, site extract, each `brand.py` command through `uv run --no-project --with-requirements requirements-ci.lock`, the environment the scripts build for themselves when their packages are missing); the Chrome version is logged and the flow's JSON goes into the job summary |
 | `nightly` (`nightly.yml`) | Mondays 06:00 UTC, by hand | Ubuntu, macOS, Windows | 3.10, 3.14 | newest in the `>=` ranges | all unit tests with the network tests (`BI_NETWORK_TESTS=1`), the smoke test, the end-to-end flow started from a clean venv (`--runner hop`), so `brand.py` installs its own packages through uv from `requirements.txt` the way it does for a user on first use |
 
-Measured on PR #10 (three runs, 2026-12-01): `fast-gate` 1–2 min; `platform` Ubuntu 13–18 min, Windows 20–25 min,
-macOS 28–33 min (plus queue time; macOS runners can wait or, under GitHub capacity limits, not start at all, which
-shows as a cancelled job). Job limits follow from these: 15 min for the fast gate, 50 min for a platform cell.
+The platform job runs the unit tests with pytest and pytest-xdist (both only in `requirements-dev.txt` and the
+lock), one worker per CPU, idle workers taking tests from busy ones. The tests stay `unittest` tests and the local
+command stays `python -m unittest discover -s tests`; for the parallel run locally, `pip install pytest pytest-xdist`
+and `python -m pytest -n auto tests`. The fast gate and the nightly keep `unittest`.
+
+Before the tests the platform job copies the repo with `tools/hard_path.py` to `Çalışma Klasörü/bi` under the
+runner's temp folder, a path with spaces and non-ASCII characters, and points `TMP`, `TEMP`, `TMPDIR` and
+`XDG_CACHE_HOME` at folders beside it (`tmp ş`, `cache ğ`). Users' home folders have such names, so every test, the
+smoke test and the end-to-end flow run from there. `HOME`, `USERPROFILE` and `LOCALAPPDATA` stay where they are.
+The step after the copy (`python tools/hard_path.py --check`) prints the working, temp and cache folders and fails
+the job if any of them lacks a space or a non-ASCII character.
+
+Measured on PR #10 (three runs, 2026-12-01, six serial cells): `fast-gate` 1–2 min; `platform` Ubuntu 13–18 min,
+Windows 20–25 min, macOS 28–33 min (plus queue time; macOS runners can wait or, under GitHub capacity limits, not
+start at all, which shows as a cancelled job). Measured on PR #11 (2026-12-03, four parallel cells from the hard
+path): `fast-gate` 1–2 min; `platform` Ubuntu 8–11 min, Windows 12–17 min, macOS 15–28 min. The macOS time depends
+mostly on the runner GitHub hands out: the same commit took 15 min in one attempt and 28 in the next. Job limits:
+15 min for the fast gate, 45 min for a platform cell (a guard against a hung job, set well above the slowest macOS
+run seen).
 
 The self-install hop (`pydeps.ensure()` re-running a script through uv when its packages are missing) runs for real
 only in the nightly flow; on PRs it is covered by `tests/test_pydeps.py` with a stand-in uv (not on Windows).
