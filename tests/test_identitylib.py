@@ -299,6 +299,37 @@ class BriefContract(unittest.TestCase):
     def test_not_an_object(self):
         self.assertEqual([p.path for p in identitylib.brief_problems("x")], ["brief"])
 
+    def test_every_sentence_form_init_writes_is_valid(self):
+        import contextlib
+        import io
+        import brand
+        forms = {"none": [], "plain": ["--sentence", "Plain text"],
+                 "per-language": ["--sentence", "en=Text", "--sentence", "tr=Metin"],
+                 "plain + per-language": ["--sentence", "Plain text", "--sentence", "tr=Metin"]}
+        for form, args in forms.items():
+            with self.subTest(form=form), tempfile.TemporaryDirectory() as tmp:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = brand.main(["init", "Ferrow", "--sets", "1", "--langs", "en,tr", "--root", tmp, *args])
+                self.assertEqual(rc, 0)
+                with open(os.path.join(tmp, "ferrow", "brief.json"), encoding="utf-8") as fh:
+                    brief = json.load(fh)
+                self.assertEqual(identitylib.brief_problems(brief), [], brief.get("copy"))
+
+    def test_sentence_values_must_be_strings(self):
+        b = dict(V1_BRIEF, copy={"sentence": {"*": "Plain", "tr": 3}})
+        self.assertEqual([p.path for p in identitylib.brief_problems(b)], ["copy.sentence"])
+
+    def test_each_field_is_checked(self):
+        cases = {"doc_lang": "english language", "numbers": "yes", "site": 3, "attributes": "warm",
+                 "sources": ["logo.svg"]}
+        for key, value in cases.items():
+            with self.subTest(key=key):
+                self.assertEqual([p.path for p in identitylib.brief_problems(dict(V1_BRIEF, **{key: value}))], [key])
+        for key, value in (("nav", "Menu"), ("cta", ["Book"])):
+            with self.subTest(key=f"copy.{key}"):
+                b = dict(V1_BRIEF, copy=dict(V1_BRIEF["copy"], **{key: value}))
+                self.assertEqual([p.path for p in identitylib.brief_problems(b)], [f"copy.{key}"])
+
 
 class SetsContract(unittest.TestCase):
     def draft(self, *ids):

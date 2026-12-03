@@ -422,8 +422,8 @@ def brief_problems(data):
         cp = data["copy"]
         if "sentence" in cp:
             s = cp["sentence"]
-            need(isinstance(s, str) or (isinstance(s, dict) and all(_is_lang(k) and isinstance(v, str)
-                                                                    for k, v in s.items())),
+            # any key: init writes a plain sentence beside per-language ones under "*"
+            need(isinstance(s, str) or (isinstance(s, dict) and all(isinstance(v, str) for v in s.values())),
                  "copy.sentence", "a string, or an object of language code -> string")
         if "nav" in cp:
             need(_is_str_list(cp["nav"]), "copy.nav", "must be a list of strings")
