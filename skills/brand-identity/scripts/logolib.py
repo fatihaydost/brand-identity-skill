@@ -32,7 +32,7 @@ Optical corrections supported in code (references/logo.md, practice; amounts mea
   - light-on-dark: reversed versions use a negative GRAD when the font has that axis and inset the symbol outline
     slightly (both amounts heuristic, uncalibrated; calibrate side by side at 32 px).
 
-Public API (docs/architecture.md section 11): wordmark_svg, text_path, resolve_symbol, lockup, variants.
+Public API (docs/architecture.md section 4.4): wordmark_svg, text_path, resolve_symbol, lockup, variants.
 The sets.json draft is synced into the set folders by draft_sync.py.
 Helpers: font_optics, inspect_symbol, parse_parts, rasterize, write_png, bitmap, resolve_color, font_for, LogoError.
 Needs fontTools, uharfbuzz and skia-pathops (brand.py check).

@@ -4,7 +4,7 @@ A target (the kit's pages, fonts.md, tokens, logo files, or one registered later
 the kit-phase targets in registration order and keeps one manifest record per target, so a target whose inputs and
 files are unchanged is not built again while another one is. The "build" phase is reserved: no target runs in it
 yet. A built-in's build hook imports kit_build when it is called, so importing this module loads the standard
-library only. See docs/architecture.md section 4.7.
+library only. See docs/architecture.md section 4.8.
 
 Public API: PHASES, TargetSpec, register, unregister, get, names, owns.
 """

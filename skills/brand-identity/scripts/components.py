@@ -3,7 +3,7 @@
 A component (logo, type, palette, or one registered later) is a ComponentSpec. The contract (identitylib), the init
 command (brand.py), the findings text (i18nlib), the presentation (presentlib) and the pipeline read the component
 names from here instead of a fixed list. Hooks are plain callables; a built-in's hooks import their module when they
-are called, so importing this module loads the standard library only. See docs/architecture.md section 3.
+are called, so importing this module loads the standard library only. See docs/architecture.md section 4.8.
 
 Public API: STAGES, RESERVED, ComponentSpec, BuildCtx, register, unregister, get, names, ordered, finding_components.
 """
