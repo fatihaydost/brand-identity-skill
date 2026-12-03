@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,8 @@ SCRIPTS = os.path.join(SKILL, "scripts")
 DEMO = os.path.join(SKILL, "templates", "demo")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fake_components import offline as _offline, restore as _restore  # noqa: E402
 import identity_board as ib  # noqa: E402
 import identity_card as ic  # noqa: E402
 import identitylib  # noqa: E402
@@ -28,22 +31,6 @@ import render_png as rp  # noqa: E402
 
 BROWSER = rp.find_browser()
 HAS_FT = importlib.util.find_spec("fontTools") is not None
-_real_find_spec = importlib.util.find_spec
-_real_typelib = pl._typelib
-
-
-def _offline():
-    """Fixture fonts only (no typelib downloads) and the kit's logo step as if logolib were absent."""
-    pl._typelib = lambda: None
-
-    def find_spec(name, *a, **k):
-        return None if name == "logolib" else _real_find_spec(name, *a, **k)
-    kb.importlib.util.find_spec = find_spec
-
-
-def _restore():
-    kb.importlib.util.find_spec = _real_find_spec
-    pl._typelib = _real_typelib
 
 
 def _copy_demo(tmp):
@@ -196,6 +183,14 @@ class TestDemoData(unittest.TestCase):
         self.assertEqual(len(pl.kept_notes([i["identity"] for i in infos])["palette"]), 1)
         self.assertEqual(ib.board_warnings(infos).count("Kept palette: 1 note"), 1)
         self.assertIn("Kept palette: 1 note(s)", ib.table_md(infos, {i["dir"]: [] for i in infos}))
+
+    def test_an_error_gate_of_a_kept_component_is_shown(self):
+        ident = copy.deepcopy(pl.load_set(identitylib.set_dirs(DEMO)[0])["identity"])
+        ident["components"]["type"]["mode"] = "keep"
+        error = {"id": "type.error", "component": "type", "severity": "gate"}
+        note = {"id": "type.license", "component": "type", "severity": "gate"}
+        ident["audit"] = {"findings": [error, note]}
+        self.assertEqual(pl.shown_findings(ident), [error])
 
     def test_number_format_and_tracking_scope(self):
         self.assertEqual(pl.format_number(3815.07, "en"), "3,815.07")
@@ -437,6 +432,38 @@ class TestKitApplications(unittest.TestCase):
         self.assertIn("Sample details", html)   # name and title stay samples
 
 
+class TestOrders(unittest.TestCase):
+    """Chip order, table columns and kit page order of the three built-ins (the registry must keep them)."""
+
+    def setUp(self):
+        _offline()
+        self.addCleanup(_restore)
+        self.tmp = tempfile.mkdtemp(prefix="bi-order-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = _copy_demo(self.tmp)
+
+    def test_kit_page_order(self):
+        k = kb.Kit(os.path.join(self.work, "sets", "A"))
+        names = lambda full: [fn(k)["name"] for _g, fn in kb.plan(k, full)]  # noqa: E731
+        self.assertEqual(names(False), ["cover", "idea", "logo", "logo-variations", "logo-on-colour", "colours",
+                                        "typography", "applications"])
+        self.assertEqual(names(True)[8:], ["grid", "dark-mode", "accessibility", "iconography", "imagery"])
+
+    def test_table_column_order(self):
+        infos = [pl.load_set(d) for d in identitylib.set_dirs(self.work)]
+        results = {i["dir"]: [] for i in infos}
+        head = ib.table_md(infos, results).splitlines()[0]
+        self.assertEqual([c.strip() for c in head.strip("|").split("|")],
+                         ["Set", "Mechanism", "Logo", "Type", "Palette", "Where it differs", "Risks / flags"])
+
+    def test_check_chip_order(self):
+        ident = pl.load_set(os.path.join(self.work, "sets", "A"))["identity"]
+        html = ic.checks_html(ident, [], None)
+        self.assertLess(html.index("Type"), html.index("Logo"))
+        self.assertLess(html.index("Logo"), html.index("Colour"))
+        self.assertLess(html.index("Colour"), html.index("Card"))
+
+
 class TestKitPages(unittest.TestCase):
     """The type and colour pages as HTML (no browser)."""
 
@@ -523,6 +550,17 @@ class TestKit(unittest.TestCase):
         self.assertTrue(any(f["name"].startswith("Outfit") and f["embedded"] == "FontFile2"
                             for f in r["pdf_fonts"]["fonts"]))
 
+    def test_tokens_are_exported_in_process(self):
+        import export_tokens
+        # a fresh copy: the class's kit is already built, so a second build of it would be skipped as fresh
+        tmp = tempfile.mkdtemp(prefix="bi-kit-tokens-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        set_dir = os.path.join(_copy_demo(tmp), "sets", "A")
+        with mock.patch.object(export_tokens, "export", wraps=export_tokens.export) as ex:
+            r = kb.build(set_dir)
+        self.assertEqual(ex.call_count, 1)
+        self.assertTrue(any(str(t).endswith("tokens.css") for t in r["tokens"]))
+
     def test_logo_boxes_are_measured(self):
         with open(self.res["html"], encoding="utf-8") as fh:
             html = fh.read()
@@ -586,6 +624,11 @@ def _stat_tree(root):
             st = os.lstat(os.path.join(r, f))
             out[os.path.relpath(os.path.join(r, f), root).replace(os.sep, "/")] = (st.st_mtime_ns, st.st_size)
     return out
+
+
+def run_brand(*args, env=None, cwd=None):
+    return subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), *args], cwd=cwd, env=env,
+                          capture_output=True, text=True)
 
 
 def _files_under(root):
@@ -722,6 +765,144 @@ class TestKitManifest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(kit, "pages", "99-old.png")))
         self.assertTrue(os.path.isfile(os.path.join(kit, "source", "keep.txt")))
         self.assertNotIn("source/keep.txt", self._manifest("B")["files"])
+
+    def test_manifest_records_each_target(self):
+        kb.build(self._set("A"))
+        m = self._manifest("A")
+        self.assertEqual(sorted(m["targets"]), ["fonts", "logo", "pages", "tokens"])
+        self.assertEqual(sorted(f for t in m["targets"].values() for f in t["files"]), sorted(m["files"]))
+        self.assertTrue(all(t["inputs_sha256"] == m["inputs_sha256"] for t in m["targets"].values()))
+        self.assertTrue(all(f.startswith("tokens/") for f in m["targets"]["tokens"]["files"]))
+
+    def test_only_the_target_with_a_missing_file_is_rebuilt(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        os.remove(os.path.join(kit, "tokens", "tokens.css"))
+        before = _stat_tree(kit)
+        r = kb.build(self._set("A"))
+        after = _stat_tree(kit)
+        self.assertFalse(r["skipped"])
+        changed = {p for p in after if before.get(p) != after[p]}
+        self.assertTrue(changed and all(p.startswith("tokens/") or p == ".manifest.json" for p in changed))
+
+    def test_only_rebuilds_that_target_and_leaves_the_rest(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        before = _stat_tree(kit)
+        r = kb.build(self._set("A"), only=["tokens"])
+        after = _stat_tree(kit)
+        changed = {p for p in after if before.get(p) != after[p]}
+        self.assertTrue(changed and all(p.startswith("tokens/") or p == ".manifest.json" for p in changed))
+        self.assertEqual(set(before), set(after))
+        self.assertTrue(r["pdf"].endswith("-guidelines.pdf"))  # the result still describes the whole kit
+
+    def test_after_an_input_change_only_marks_the_kit_mixed(self):
+        kb.build(self._set("A"))
+        _edit(os.path.join(self._set("A"), "identity.json"), lambda d: d["set"].update(name="Renamed"))
+        kb.build(self._set("A"), only=["tokens"])
+        self.assertIsNone(self._manifest("A")["inputs_sha256"])
+        r = kb.build(self._set("A"))  # the rest catches up
+        self.assertFalse(r["skipped"])
+        self.assertIsNotNone(self._manifest("A")["inputs_sha256"])
+        self.assertTrue(kb.build(self._set("A"))["skipped"])
+
+    def test_only_on_a_kit_without_a_manifest_deletes_nothing(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        os.remove(os.path.join(kit, ".manifest.json"))
+        pdf = [p for p in os.listdir(kit) if p.endswith("-guidelines.pdf")][0]
+        kb.build(self._set("A"), only=["tokens"])
+        self.assertTrue(os.path.isfile(os.path.join(kit, pdf)))
+        self.assertTrue(os.listdir(os.path.join(kit, "pages")))
+
+    def test_a_later_build_cleans_what_only_left_in_a_kit_without_a_manifest(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        os.remove(os.path.join(kit, kb.MANIFEST))
+        orphan = os.path.join(kit, "pages", "99-orphan.png")
+        with open(orphan, "w", encoding="utf-8") as fh:
+            fh.write("old")
+        pdf = [p for p in os.listdir(kit) if p.endswith("-guidelines.pdf")][0]
+        kb.build(self._set("A"), only=["tokens"])
+        self.assertTrue(os.path.isfile(orphan))
+        self.assertTrue(os.path.isfile(os.path.join(kit, pdf)))
+        r = kb.build(self._set("A"))
+        self.assertFalse(r["skipped"])
+        self.assertFalse(os.path.exists(orphan))
+
+    def test_only_pages_on_a_kit_without_a_manifest_cleans_its_old_files(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        os.remove(os.path.join(kit, kb.MANIFEST))
+        orphan = os.path.join(kit, "pages", "99-orphan.png")
+        with open(orphan, "w", encoding="utf-8") as fh:
+            fh.write("old")
+        tokens = {p: st for p, st in _stat_tree(kit).items() if p.startswith("tokens/")}
+        r = kb.build(self._set("A"), only=["pages"])
+        self.assertFalse(os.path.exists(orphan))
+        self.assertTrue(os.path.isfile(r["pdf"]))
+        self.assertTrue(tokens)
+        self.assertEqual({p: st for p, st in _stat_tree(kit).items() if p.startswith("tokens/")}, tokens)
+
+    def test_skip_pages_on_a_new_folder(self):
+        shutil.rmtree(os.path.join(self.work, "kit"), ignore_errors=True)  # the demo has no kit folder yet
+        r = kb.build(self._set("A"), skip=["pages"])
+        self.assertIsNone(r["pdf"])
+        self.assertTrue(r["tokens"])
+        self.assertTrue(os.path.isfile(r["fonts_md"]))
+
+    def test_bad_selection(self):
+        for kwargs in ({"only": ["nope"]}, {"only": ["tokens"], "skip": ["logo"]}):
+            with self.assertRaises(ValueError):
+                kb.build(self._set("A"), **kwargs)
+
+    def test_cli(self):
+        r = run_brand("kit", self._set("A"), "--only", "nope")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("pages, fonts, tokens, logo", r.stderr)
+        r = run_brand("kit", self._set("A"), "--only", "tokens")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("rebuilt: tokens", r.stdout)
+
+    def test_an_empty_selection_is_refused(self):
+        kit = os.path.join(self.work, "kit", "A")
+        shutil.rmtree(kit, ignore_errors=True)
+        for kwargs in ({"only": []}, {"skip": []}):
+            with self.subTest(**kwargs), self.assertRaises(ValueError) as cm:
+                kb.build(self._set("A"), **kwargs)
+            self.assertIn("pages, fonts, tokens, logo", str(cm.exception))
+        for value in ("", ","):
+            with self.subTest(only=value):
+                r = run_brand("kit", self._set("A"), "--only", value)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("pages, fonts, tokens, logo", r.stderr)
+        self.assertFalse(os.path.exists(kit))
+
+    def test_a_selected_build_names_the_targets_it_left_stale(self):
+        self.assertEqual(kb.build(self._set("A"), only=["tokens"])["stale"], ["pages", "fonts", "logo"])
+        kb.build(self._set("A"))
+        self.assertEqual(kb.build(self._set("A"), only=["tokens"])["stale"], [])
+        _edit(os.path.join(self._set("A"), "identity.json"), lambda d: d["set"].update(name="Renamed"))
+        self.assertEqual(kb.build(self._set("A"), skip=["pages"])["stale"], ["pages"])
+
+    def test_cli_says_stale_instead_of_the_pass_line(self):
+        shutil.rmtree(os.path.join(self.work, "kit"), ignore_errors=True)
+        r = run_brand("kit", self._set("A"), "--only", "tokens")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("stale: pages, fonts, logo (run kit without --only/--skip)", r.stdout)
+        self.assertNotIn("gates: ✔", r.stdout)
+        self.assertNotIn("None", r.stdout)
+        self.assertIn("tokens: ", r.stdout)
+
+    def test_a_dalga1_manifest_without_targets_is_rebuilt_once(self):
+        kb.build(self._set("A"))
+        path = os.path.join(self.work, "kit", "A", kb.MANIFEST)
+        m = self._manifest("A")
+        del m["targets"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(m, fh)
+        self.assertFalse(kb.build(self._set("A"))["skipped"])
+        self.assertTrue(kb.build(self._set("A"))["skipped"])
 
 
 if __name__ == "__main__":

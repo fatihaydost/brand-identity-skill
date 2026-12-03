@@ -320,6 +320,17 @@ class AuditCase(unittest.TestCase):
         self.assertIn("hexagon-nodes", hits)
         self.assertEqual(pipeline.defaults_findings({"defaults_used": why}, hits), [])
 
+    def test_a_justification_must_name_the_cliche_exactly(self):
+        tag = "hexagon-nodes"
+        self.assertIn(tag, [t for t, _ in A.cliches(L.inspect_symbol(HEXAGON))])
+
+        def severity(entries):
+            fs = self.run_audit(HEXAGON, mutate=lambda i: i.update(defaults_used=entries))
+            return [f["severity"] for f in fs if f["id"] == "logo.cliche" and f.get("measured") == tag]
+
+        self.assertEqual(severity([{"id": f"my-{tag}-idea", "why": "the brief asks for a cell"}]), ["warn"])
+        self.assertEqual(severity([{"id": f"logo-{tag}", "why": "the brief asks for a cell"}]), ["info"])
+
     def test_near_equal_and_fill_rule_warnings(self):
         near = ('<svg viewBox="0 0 100 100"><circle id="a" cx="30" cy="50" r="20"/>'
                 '<circle id="b" cx="72" cy="50" r="20.5"/></svg>')

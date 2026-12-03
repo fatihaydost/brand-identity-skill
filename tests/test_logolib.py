@@ -1,8 +1,4 @@
 """Unit tests for skills/brand-identity/scripts/logolib.py (stdlib unittest; fixture fonts in tests/fixtures/fonts)."""
-import contextlib
-import copy
-import hashlib
-import io
 import json
 import os
 import re
@@ -20,11 +16,6 @@ ARVO = os.path.join(FONTS, "Arvo-Regular.ttf")
 sys.path.insert(0, SCRIPTS)
 
 import logolib as L  # noqa: E402
-
-
-def sha_of(path):
-    with open(path, "rb") as fh:
-        return hashlib.sha256(fh.read()).hexdigest()
 
 
 def advance(svg):
@@ -547,92 +538,6 @@ class DarkInset(unittest.TestCase):
         light = self.hole_man["versions"]["one-color-light"]["parts"][0]["area"]
         dark = self.hole_man["versions"]["one-color-dark"]["parts"][0]["area"]
         self.assertLess(light, dark)                               # the inset still applies
-
-
-class Sync(unittest.TestCase):
-    def test_logos_palette_has_the_extended_colours(self):
-        # palette_build.extra reaches `logos` as it reaches `build`: a part in ext-1 failed the colour-role gate in
-        # `logos` only, because the built palette lists extended colours in brand[] and never matched the draft
-        import colorlib
-        import palette_build
-        partial = {"schema": colorlib.SCHEMA_ID, "name": "Rays", "brand": [
-            {"id": "brand-1", "name": "Emerald", "hex": "#009d5c", "source": "chosen", "locked": True},
-            {"id": "brand-2", "name": "Lagoon", "hex": "#82d6de", "source": "chosen", "locked": True}]}
-        ident = {"palette_build": {"extra": ["#9ea3a0:Ray grey:logo detail"]}}
-        with tempfile.TemporaryDirectory() as sd, contextlib.redirect_stderr(io.StringIO()):
-            pal, err = L._palette_for(partial, sd, ident)            # no palette.json yet: built in memory
-            self.assertIsNone(err)
-            self.assertEqual(L.resolve_color(pal, "ext-1"), "#9ea3a0")
-            built = palette_build.build_palette(None, partial=colorlib.validate_palette(
-                json.loads(json.dumps(partial)), partial=True), extras=[palette_build.parse_extra(ident[
-                    "palette_build"]["extra"][0])])
-            built["modes"]["light"]["textMuted"] = "#000001"          # marks the file: reuse vs. rebuild
-            with open(os.path.join(sd, "palette.json"), "w", encoding="utf-8") as fh:
-                json.dump(built, fh)
-            pal, _err = L._palette_for(partial, sd, ident)
-            self.assertEqual(pal["modes"]["light"]["textMuted"], "#000001")
-            ident["palette_build"]["extra"] = ["9EA3A0:Ray grey:logo detail"]   # same colour, other spelling
-            pal, _err = L._palette_for(partial, sd, ident)
-            self.assertEqual(pal["modes"]["light"]["textMuted"], "#000001")
-            ident["palette_build"]["extra"] = ["#9ea3a0:Ray grey:logo detail"]
-            ident["palette_build"]["extra"].append("#556b2f:Moss:charts")
-            pal, _err = L._palette_for(partial, sd, ident)           # an extra the file lacks: built again
-            self.assertNotEqual(pal["modes"]["light"]["textMuted"], "#000001")
-            self.assertEqual(L.resolve_color(pal, "ext-2"), "#556b2f")
-
-    def test_logos_reuse_the_built_palette_when_the_build_reordered_brand(self):
-        # palette_build puts seed and accent first (a dark ground listed first moves back); `logos` must still use
-        # palette.json instead of a second in-memory build with other neutrals
-        import colorlib
-        import palette_build
-        partial = {"schema": colorlib.SCHEMA_ID, "name": "Close", "brand": [
-            {"id": "brand-1", "name": "Whinstone", "hex": "#1c2421", "source": "chosen", "locked": True},
-            {"id": "brand-2", "name": "Lichen", "hex": "#bccb5c", "source": "chosen", "locked": True}]}
-        with contextlib.redirect_stderr(io.StringIO()):
-            built = palette_build.build_palette(None, partial=colorlib.validate_palette(
-                json.loads(json.dumps(partial)), partial=True), dark_bg="#1c2421")
-        self.assertEqual(built["brand"][0]["hex"], "#bccb5c")
-        with tempfile.TemporaryDirectory() as sd:
-            with open(os.path.join(sd, "palette.json"), "w", encoding="utf-8") as fh:
-                json.dump(built, fh)
-            pal, err = L._palette_for(partial, sd, {"palette_build": {"dark_bg": "#1c2421"}})
-        self.assertIsNone(err)
-        self.assertEqual(pal["modes"], built["modes"])
-
-    def test_sync_writes_symbols_only(self):
-        with tempfile.TemporaryDirectory() as work:
-            sdir = os.path.join(work, "sets", "A")
-            os.makedirs(sdir)
-            ident = example_identity()
-            ip = os.path.join(sdir, "identity.json")
-            with open(ip, "w", encoding="utf-8") as fh:
-                json.dump(ident, fh)
-            before = sha_of(ip)
-            draft_ident = {k: copy.deepcopy(v) for k, v in ident.items()
-                           if k not in ("schema", "brand", "components", "derived", "audit")}
-            draft_ident["set"]["name"] = "Changed in the draft"
-            draft = {"schema": "brand-identity/sets@1",
-                     "sets": [{"identity": draft_ident, "palette": example_palette(),
-                               "symbol_svg": DISC_WITH_HOLE, "symbol_small_svg": None,
-                               "wordmark_detail_svg": '<svg><rect id="cut" width="5" height="5"/></svg>'}]}
-            with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
-                json.dump(draft, fh)
-            recs = L.sync_symbols(work, write=False)
-            self.assertFalse(os.path.exists(os.path.join(sdir, "logo", "symbol.svg")))
-            recs = L.sync_symbols(work)
-            self.assertEqual(recs[0]["identity"]["set"]["name"], "Changed in the draft")
-            self.assertEqual(recs[0]["identity"]["brand"], ident["brand"])
-            self.assertTrue(os.path.isfile(os.path.join(sdir, "logo", "symbol.svg")))
-            self.assertEqual(sha_of(ip), before)
-            self.assertFalse(os.path.exists(os.path.join(sdir, "palette.json")))
-            self.assertEqual(L.sync_symbols(work)[0]["written"], [])  # unchanged -> not rewritten
-            detail = os.path.join(sdir, "logo", "wordmark-detail.svg")
-            self.assertTrue(os.path.isfile(detail))
-            draft["sets"][0]["wordmark_detail_svg"] = None
-            with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
-                json.dump(draft, fh)
-            L.sync_symbols(work)
-            self.assertFalse(os.path.exists(detail))                  # dropped from the draft -> dropped
 
 
 if __name__ == "__main__":

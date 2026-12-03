@@ -63,10 +63,14 @@ Board + table (+ site preview). **Stop and wait for the user's pick.** Then the 
 README.md  LICENSE  THIRD_PARTY_NOTICES.md  TRADEMARKS.md  requirements.txt  requirements-dev.txt  requirements-ci.lock
 docs/{architecture.md, testing.md}
 tools/{smoke_test.py, package_skill.py, skillmeta.py, build_font_catalog.py, export_languages.py, measure_run.py,
-               ai_defaults_experiment.py, check_eval_cases.py, e2e_user_flow.py, bench_build.py, capture_site_golden.py}
+               ai_defaults_experiment.py, check_eval_cases.py, e2e_user_flow.py, bench_build.py, capture_site_golden.py,
+               hard_path.py, reference_caps.json (§8)}
 tests/   tests/fixtures/fonts/{Arvo-Regular.ttf (static, lacks Turkish), Outfit[wght].ttf (variable), OFL-*.txt}
 skills/brand-identity/
   SKILL.md (≤ 8 KB)   references/*.md (§8)   scripts/ (§4)   agents/openai.yaml
+    scripts/draft_sync.py   sets.json + brief.json → one merged, checked record per set (§3.4, §4.2 step 1)
+    scripts/components.py   the component registry: logo, type, palette and their hooks (§4.8)
+    scripts/targets.py      the target registry: the kit's outputs and the paths each one owns (§4.8, §7.3)
   templates/{identity.example.json, palette.example.json, sets.example.json, card/, board/, kit/, mock-sites/}
   assets/{fonts/catalog.json, fonts/gf-latin-core.txt, languages.json.gz, ai-defaults.json, library/ (website palettes),
           i18n/{en.json (canonical tool text), tr.json} (§3.6)}
@@ -101,9 +105,12 @@ requirements.txt + gflanguages) and the weekly watch (`nightly.yml`) the newest 
   "sources": { "palette": "site/extract.json" },   // for keep/refresh/none-with-asset
   "sets": 3, "sector": "", "audience": "", "attributes": [], "competitors": [], "axes": ["warm_cool", "quiet_loud"] }
 ```
-Component state's authority after `init` is each `identity.json` (copied from the brief); re-running `init --force`
-merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component
-mode and source to match, printing one `set X: ...` line per change.
+Component state's authority is `brief.json`: every sync (`logos`, `build`) applies each component's mode and source
+from the brief to every set's identity, so a mode or source edited by hand in brief.json counts in the next build (an
+edit of `components` in identity.json is overwritten). `init --force` does the same work up front: it merges the brief
+(unnamed components keep their previous state and source), rewrites every existing set's component mode and source to
+match, and prints one `set X: ...` line per change. `brief.json` is validated (`identitylib.brief_problems`): a file
+that is not JSON or breaks the contract is a gate on every set (§3.7), not a traceback.
 
 ### 3.2 `identity.json` (`brand-identity/identity@1`) — per set, written only by pipeline/brand.py
 
@@ -175,6 +182,11 @@ mode and source to match, printing one `set X: ...` line per change.
 - To force: build with `build --force`, or delete `<work>/.cache`; kit with deleting `kit/<SET>/.manifest.json`
   (`kit` has no `--force`, and `.cache` holds no kit hash).
 - `wordmark.location` null = the display face's location with `wght` from `type.display.weights[0]`.
+- The identity is rebuilt from the draft on every sync: identity.json keeps only the pipeline's five keys (`schema`,
+  `brand`, `components`, `derived`, `audit`); every other key comes from the set's `sets.json` entry, so a key deleted
+  from sets.json leaves the identity in the same build.
+- Evidence values (`rationale[].evidence` here and in palette.json) are one list, `colorlib.EVIDENCE`
+  (`identitylib.EVIDENCE` is the same object).
 
 ### 3.3 `palette.json`
 
@@ -197,7 +209,10 @@ palette, and its symbol SVG inline:
 An entry may also carry `misuse_svgs: {"misuse-1": "<svg…>"}`, written to `logo/misuse-1.svg` (§7.3).
 `logos` and `build` sync it into `sets/X/` (identity.json merged with brief data, palette.json, logo/symbol.svg) before
 running; the set folders are the build's truth, `sets.json` is the authoring surface. `templates/sets.example.json`
-is complete and valid.
+is complete and valid. A set's id (`identity.set.id`, else the letter of its position) names its folder: an explicit
+id that is not one capital letter A-Z stops `logos`, `build` and `mix` before anything is written (exit 2, the entry's
+path in the message); two entries with the same valid id are a gate on the first one, and a set whose sync record
+carries a draft error is built and gated, never taken from its build record.
 
 ### 3.5 Findings and audits (one shape everywhere)
 
@@ -238,6 +253,20 @@ it in brief.json (an edit in identity.json is overwritten by the next build).
   board, review, table.md, kit, fonts.md, swatches and contact sheet; any visible Latin word outside the markers,
   brand data or the exempt classes (hex, numbers, units, font names) fails.
 
+### 3.7 Contract errors and versions
+
+- Every contract problem is reported in one run: `identitylib.identity_problems`, `brief_problems` and
+  `sets_problems` list every violation in document order (a failed structural check skips only the checks that
+  depend on it), and `IdentityError` names the file with each problem on its own line.
+- In a build, each identity problem is its own `identity.contract` gate; a problem already among the findings is not
+  added twice. `identity.sync` gates carry only the draft (`sets.json`) and brief-file errors and a component sync
+  hook that raised; palette problems stay with the palette.
+- `identitylib.upcast(kind, data)` brings an older schema up to the current one at the read boundary (draft_sync,
+  `load_identity`), in memory, step by step through `identitylib.UPCASTS`; the file on disk is rewritten only when a
+  build writes it anyway. Scope: the formats published since v1.0.0 (all `@1`, so `UPCASTS` is empty in v1.2). A
+  pre-release `brand-color/*` file and a newer `brand-identity` schema get a clear error naming what to do.
+- The palette contract (`colorlib`, `palette_build`) still stops at its first error.
+
 ## 4. Scripts
 
 ### 4.0 Conventions and dependencies
@@ -274,20 +303,24 @@ Handlers: `font_audit.cli_fonts`, `logo_audit.cli_logos`, `site_preview.cli_site
 | `build WORK [--sets …]` | §4.2; calls `site apply` itself when brief.site is set | ≤ 1.2 KB table + failures + paths |
 | `site apply URL WORK [--sets …]` | re-apply to the site, re-render board | paths + layoutStress |
 | `mix WORK A:logo A:type B:palette --as D` | §1.2 | like build |
-| `kit SET_DIR [--full]` | §7.3 | pages + PDF path + gates |
+| `kit SET_DIR [--full] [--only a,b \| --skip a,b]` | §7.3; `--only`/`--skip` rebuild the named kit targets (§4.8) | pages + PDF path + gates |
 | `critique [--site URL] [--logo f.svg] [--fonts …] [--palette p.json] [--langs …]` | audits on existing assets | findings summary |
 
 ### 4.2 `build` pipeline (`pipeline.py`, per set; a failure is isolated: one component's crash is that set's `<comp>.error` gate, a set whose build raises gets `build.error`, a card that cannot be drawn gets `card.render-error`; the other sets and components continue)
 
-1. sync sets.json; validate identity.json + palette.json; check `keep` sources' sha256.
-2. fonts: `resolve_font` for every role at its pinned location → font audit.
-3. logo: wordmark / monogram outlines → symbol boolean resolve → lockups → colour versions → logo audit.
-4. palette: build if not built (§3.3) → `palette_audit.py --context identity`.
-5. defaults: match against `assets/ai-defaults.json` (fonts, OKLCH regions, `logo.tags`) → flags without a
+1. `draft_sync.sync`: sets.json + brief.json merged into each set's identity in memory, the components' sync hooks
+   run (the logo's writes the drafted drawings), then identity.json + palette.json validated; check `keep` sources'
+   sha256.
+2. the components' build hooks in their `build` rank order from the registry (§4.8): palette, type, logo.
+   - palette: build if not built (§3.3) → palette audit (`--context identity`); both run in process
+     (`palette_build.build_from_options`, `palette_audit.audit_file`), no child Python.
+   - fonts: `resolve_font` for every role at its pinned location → font audit.
+   - logo: wordmark / monogram outlines → symbol boolean resolve → lockups → colour versions → logo audit.
+3. defaults: match against `assets/ai-defaults.json` (fonts, OKLCH regions, `logo.tags`) → flags without a
    `defaults_used[].why` are warnings shown on the card and in the table.
-6. render the card through `render_png.render` with the probe (§4.7) → card gates (fonts loaded, overflow, text
+4. render the card through `render_png.render` with the probe (§4.7) → card gates (fonts loaded, overflow, text
    contrast, logo px).
-7. write `identity.audit` and `derived[]`.
+5. write `identity.audit` and `derived[]`.
 A set whose inputs hash matches `.cache/build/<SET>.json` is not built again; its card is drawn only when its own
 hash changed (once per build).
 After all sets: cohesion warnings (axis distance between sets, default-free set exists), then the board, `review.png`
@@ -421,6 +454,56 @@ differences between them are of the same kind.
   path from `DevToolsActivePort` and makes no HTTP request. `site_palette.py` closes its browser in a `finally`, so
   an interrupt does not leave Chrome running.
 
+### 4.8 Registries: `components.py`, `targets.py`
+
+An identity set is made of registered components, and the kit of registered targets. Everything that used to list
+logo, type and palette by hand (the contract, `init`, findings text, sync, build, card checks, the table, kit pages,
+`mix`) reads the registries.
+
+**`components.ComponentSpec`** (`register`, `unregister` (not for built-ins), `get`, `names(stage)`,
+`ordered(surface)`, `finding_components`):
+
+| Field | Meaning |
+|---|---|
+| `name` | `^[a-z][a-z0-9-]*$`; not `cohesion`, `card`, `kit` or `site` (`RESERVED`: finding components that are not registry components) |
+| `stage` | `set`: lives before the pick (sets.json, card, table, kit); `system`: after the pick (kit pages and targets only) |
+| `modes` | default `new`, `refresh`, `keep`, `none` |
+| `identity_keys`, `entry_keys` | the sets.json identity keys and entry keys it owns; `mix` copies them with the component |
+| `rank` | `{"build" \| "check" \| "kit": int}`; missing = after the ranked built-ins, in registration order |
+| `validate(data, need)` | its part of the identity contract |
+| `sync(entry, rec, write)` | runs in draft_sync after the merge, before the check |
+| `build(ctx: BuildCtx) -> findings` | its build step (`BuildCtx`: work, set_dir, ident, entry, brief, rec, palette) |
+| `present(k)`, `card_block`, `table_cell`, `table_cell_html`, `kit_pages(k, full)` | presentation |
+| `load(set_dir)` | system stage: the component's data for the kit, or None (then the component is left out) |
+
+Sync hooks run for set-stage components only; a system component gets its data through `load`.
+Built-ins: `logo` (build 30, check 20, kit 10; owns `logo` and the entry's symbol, small symbol, wordmark detail, app
+icon and misuse drawings), `type` (20, 10, 30; owns `type`) and `palette` (10, 30, 20; owns `palette_build` and the
+entry's `palette`). So the build order is palette, type, logo; the check order type, logo, palette; the kit order
+logo, palette, type.
+
+**`targets.TargetSpec`** (`register`, `unregister`, `get`, `names(phase)`, `owns(spec, rel)`):
+
+| Field | Meaning |
+|---|---|
+| `name` | `^[a-z][a-z0-9-]*$`; the name `--only`/`--skip` take |
+| `phase` | `kit`; `build` is reserved (no target runs in it yet) |
+| `outputs` | what it may write, relative to `kit/<SET>/`: a tree (`pages/`), a root file (`fonts.md`) or a root pattern (`*-guidelines.pdf`) |
+| `requires` | component names that must be present (a system component when `load` gave data) |
+| `build(k, kit_dir, ctx) -> dict` | its result keys, `findings`, and `failed: True` for a result that must never count as fresh |
+| `inputs_sha(set_dir, full, scale)` | its own inputs hash; None = the kit's |
+
+Built-ins, in run order: `pages` (`pages/`, `*-guidelines.pdf`), `fonts` (`fonts.md`), `tokens` (`tokens/`), `logo`
+(`logo/`). Each target's result keys must be unique across targets: the kit's result is the targets' parts merged,
+and a target record whose result disagrees with the manifest's top-level result is stale (§7.3), so two targets
+returning the same key would keep one of them rebuilding. Only files under a target's `outputs` are recorded: a file
+a target writes elsewhere is neither listed nor cleaned.
+
+**Adding a component:** a module with its hooks, its `register(ComponentSpec(...))` in `components.py`, and its text
+in `assets/i18n/en.json` and `tr.json`. A set-stage component added after work folders exist needs an
+`identitylib.UPCASTS` step for the old folders, which adds its `components.<name>` entry with mode `none`. A new
+target is a `register(TargetSpec(...))` in `targets.py` with its build hook.
+
 ## 5. AI defaults (`assets/ai-defaults.json` + `references/ai-defaults.md`)
 
 Section **A. model defaults** (measured with `tools/ai_defaults_experiment.py`, dated with model versions) and **B. category
@@ -477,15 +560,28 @@ rows) · 7 Typography (roles, weight columns: at most four, at least one per rol
 avatar, site header).
 Outputs (per set, `kit/<SET>/`): `pages/*.png`, `<brand>-guidelines.pdf`, `logo/` (variants SVG+PNG), `tokens/`
 (`export_tokens.py`, plus font CSS variables), `fonts.md` (sources, licences, links; no font files), `.manifest.json`
-(`brand-identity/kit-manifest@1`: the files the kit wrote, the hash of its inputs, the result). Only paths the kit can
-write are listed (under `pages/`, `tokens/`, `logo/`, the root `*-guidelines.pdf` and `fonts.md`), so a foreign file
-rewritten during the build is never recorded and never deleted.
-A rebuild with the same inputs hash and every listed file present is skipped. Otherwise it first deletes what the
-previous kit wrote: with a manifest, only the files it lists, contained by real path inside the kit folder (a
-symlinked tree pointing outside is never deleted through), then the folders that became empty; without one (a v1.1
-kit), the `pages/`, `tokens/`, `logo/` trees and the root `*-guidelines.pdf` and `fonts.md`. Other files are kept.
-A failed `export_tokens` or `logolib.variants` step is retried on the next `kit` run. To force a kit rebuild, delete
-its `.manifest.json`.
+(`brand-identity/kit-manifest@1`).
+The kit is built target by target (§4.8). The manifest keeps the union of the files, the whole kit's result and
+inputs hash (None unless every target was built from the same hash), and under `targets` one record per target: its
+inputs hash, the files it wrote, its part of the result and the i18n keys it fell back on. A target records only the
+files it changed under its own `outputs`, so a foreign file rewritten during the build is never recorded and never
+deleted.
+A target is fresh, and not built again, when its record holds the same inputs hash, every file it lists exists, its
+result is not `failed` (a failed `export_tokens` or `logolib.variants` step is retried on the next `kit` run), and
+the manifest's top-level result still holds its part. When every target is fresh nothing is written and the recorded
+result comes back. A stale target first deletes the files its record lists, contained by real path inside the kit
+folder (a symlinked tree pointing outside is never deleted through), then the folders that became empty. A manifest
+from v1.2 wave 1 (no `targets`) gives each target the listed files it owns and no hash, so each rebuilds once.
+Without a manifest (a v1.1 kit), a plain `kit` first deletes the targets' trees and root files (`pages/`, `tokens/`,
+`logo/`, the root `*-guidelines.pdf` and `fonts.md`). Other files are kept.
+`--only a,b` / `--skip a,b` (one or the other; unknown names and an empty list are refused with the list of kit
+targets, exit 2) rebuild the
+chosen targets even when fresh; the others are not touched, their files stay and their records carry over. A folder
+without a manifest is not cleaned up front: every target gets the files on disk it owns as its record, so a chosen
+target deletes exactly those before it rebuilds and an unchosen one at its next build. The result and `passed`
+always describe the whole kit. After such a run, an unchosen target whose record has no result or was built from
+other inputs is printed as `stale: <names> (run kit without --only/--skip)` instead of the gate pass line, and only the
+results that exist are printed. To force a full kit rebuild, delete its `.manifest.json`.
 `--full` adds grid, iconography, imagery, dark mode and accessibility pages. Pages for `none` components are omitted.
 
 **Misuse page.** `logo.misuse` = 4–6 items, each either `{"do": <generic>}` or `{"svg": <path>, "label": <text>}`.
@@ -504,6 +600,8 @@ warn. Kept logos may list brand-specific items; they get no warn. Layout: 4 item
 the tiles are not probed for logo contrast (they are wrong on purpose).
 
 ## 8. References (English cards; caps CI-checked; a Create run reads ≤ 24 KB)
+
+The caps (KB) live in `tools/reference_caps.json`; the smoke test reads them from there.
 
 | File | Cap | Source |
 |---|---|---|

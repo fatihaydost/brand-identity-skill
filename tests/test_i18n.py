@@ -23,6 +23,7 @@ I18N = os.path.join(SKILL, "assets", "i18n")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import components  # noqa: E402
 import i18nlib  # noqa: E402
 import identity_board as ib  # noqa: E402
 import identity_card as ic  # noqa: E402
@@ -135,6 +136,11 @@ ENGLISH_WORDS = re.compile(r"(?<![\w])(the|and|for|with|your|never|only|every|fr
 
 
 class TestCatalogue(unittest.TestCase):
+    def test_i18nlib_does_not_load_presentlib(self):
+        code = ("import sys; sys.path.insert(0, %r); import i18nlib; "
+                "assert i18nlib.Strings('tr').num(4.5) == '4,5'; assert 'presentlib' not in sys.modules" % SCRIPTS)
+        self.assertEqual(subprocess.run([sys.executable, "-c", code]).returncode, 0)
+
     def test_tr_matches_en_keys_and_placeholders(self):
         self.assertEqual(set(EN), set(TR))
         for k, v in EN.items():
@@ -159,7 +165,7 @@ class TestCatalogue(unittest.TestCase):
         t = i18nlib.Strings("tr")
         fams = finding_families()
         self.assertGreater(len(fams), 80)
-        catch_all = {f"finding.{c}" for c in i18nlib.COMPONENT_FAMILIES}
+        catch_all = {f"finding.{c}" for c in components.names(None)}
         missing = sorted({f"{s} ({fn})" for s, fn in fams if t.finding_key(s) in (None, *catch_all)})
         self.assertEqual(missing, [])
         # parameters: the sets and roles involved stay in the localised sentence

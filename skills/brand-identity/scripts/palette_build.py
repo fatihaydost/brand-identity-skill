@@ -1016,6 +1016,45 @@ def parse_extra(spec):
     return hx, parts[1], parts[2] if len(parts) > 2 else ""
 
 
+STRATEGIES = ("family", "analogous", "complement", "mono")
+
+
+def build_from_options(partial, opts=None):
+    """`palette_build.py --from partial.json <options>` in process: the full palette dict for a partial palette.
+    opts: identity.palette_build (strategy, accent, light_bg, dark_bg, neutral_tint, neutral_chroma, extra); an
+    absent or empty value is the CLI default. The input is not changed. Raises BuildError or colorlib.PaletteError."""
+    opts = opts or {}
+
+    def opt(key):
+        v = opts.get(key)
+        return None if v in (None, "") else v
+
+    part = cl.validate_palette(copy.deepcopy(partial), partial=True)
+    strategy, accent, tint = opt("strategy"), opt("accent"), opt("neutral_tint")
+    if strategy is not None and strategy not in STRATEGIES:
+        raise BuildError(f"strategy must be one of {', '.join(STRATEGIES)}, got {strategy!r}")
+    chroma = opt("neutral_chroma")
+    try:
+        chroma = 0.022 if chroma is None else float(chroma)
+    except (TypeError, ValueError):
+        raise BuildError(f"neutral_chroma must be a number within 0..0.045, got {chroma!r}") from None
+    if not 0 <= chroma <= 0.045:
+        raise BuildError(f"neutral_chroma must be within 0..0.045, got {chroma}")
+    if accent is not None:
+        try:
+            cl.parse_color(accent)
+        except ValueError as e:
+            raise BuildError(f"accent: {e}") from None
+    if tint not in (None, "primary", "accent", "none"):
+        try:
+            cl.parse_color(tint)
+        except ValueError:
+            raise BuildError(f"neutral_tint must be primary|accent|none or a colour, got {tint!r}") from None
+    extras = [parse_extra(x) for x in opts.get("extra") or []]
+    return build_palette(None, accent, strategy, tint, chroma, None, None, part, True, opt("light_bg"),
+                         opt("dark_bg"), extras, None)
+
+
 def main(argv=None):
     cl.setup_utf8_console()
     ap = argparse.ArgumentParser(
@@ -1024,7 +1063,7 @@ def main(argv=None):
     ap.add_argument("seeds", nargs="*", metavar="SEED",
                     help="primary colour, optionally followed by the accent colour (#hex, rgb(), hsl(), oklch())")
     ap.add_argument("--accent", help="accent colour (overrides a second SEED)")
-    ap.add_argument("--strategy", default=None, choices=("family", "analogous", "complement", "mono"),
+    ap.add_argument("--strategy", default=None, choices=STRATEGIES,
                     help="how to derive the accent when none is given (default: family; mono when a brand colour is the ground and leaves no accent)")
     ap.add_argument("--neutral-tint", default=None,
                     help="tint the neutral scale toward: primary | accent | none | a colour (default: the hue of a "

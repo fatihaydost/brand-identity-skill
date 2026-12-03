@@ -95,6 +95,17 @@ class TestSkillBudgets(unittest.TestCase):
             self.assertTrue(any(p.startswith("type.md") for p in problems))
             self.assertTrue(any(p.startswith("mystery.md") for p in problems))
 
+    def test_caps_come_from_the_data_file(self):
+        self.assertEqual(sm.load_reference_caps()["type.md"], 6)
+        with tempfile.TemporaryDirectory() as d:
+            caps_file = os.path.join(d, "caps.json")
+            write(caps_file, json.dumps({"new-card.md": 1}))
+            caps = sm.load_reference_caps(caps_file)
+            ref_dir = os.path.join(d, "references")
+            write(os.path.join(ref_dir, "new-card.md"), "x" * 1025)
+            self.assertEqual(sm.check_reference_caps(ref_dir, caps), ["new-card.md is 1025 bytes (cap 1024)"])
+            self.assertIn("is not listed in tools/reference_caps.json", sm.check_reference_caps(ref_dir, {})[0])
+
 
 class TestScriptHazards(unittest.TestCase):
     def test_script_hazards_flag_tls_off_and_pipe_to_shell(self):

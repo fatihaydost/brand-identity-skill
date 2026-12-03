@@ -19,11 +19,14 @@ sys.path.append(os.path.join(ROOT, "tools"))
 import bench_build  # noqa: E402
 import render_png  # noqa: E402
 import pipeline  # noqa: E402
+import identitylib  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_build_incremental import run_brand, write_draft  # noqa: E402
 from test_typelib import no_wght_font  # noqa: E402
 
 HAS_BROWSER = bool(render_png.find_browser())
+ARVO = os.path.join(ROOT, "tests", "fixtures", "fonts", "Arvo-Regular.ttf")
 
 
 def offline_sets(n=2):
@@ -127,6 +130,24 @@ class Build(unittest.TestCase):
         self.assertIn("cohesion.mixed", {f["id"] for f in ident["audit"]["findings"]})
 
 
+class MixDraftError(unittest.TestCase):
+    def test_a_draft_that_cannot_be_mapped_is_an_error_line(self):
+        import argparse
+        import contextlib
+        import io
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        draft = offline_sets(3)
+        draft["sets"][2]["identity"]["set"]["id"] = "../x"
+        write_draft(tmp, draft)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = pipeline.cli_mix(argparse.Namespace(work=tmp, parts=["A:logo", "A:type", "B:palette"],
+                                                       as_id="D"))
+        self.assertEqual(code, 2)
+        self.assertIn("error: ", err.getvalue())
+        self.assertIn("sets[2].identity.set.id", err.getvalue())
+
 class TypeWithoutWeightAxis(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bi-nowght-")
@@ -223,6 +244,11 @@ class Defaults(unittest.TestCase):
         self.assertIn("default.fraunces-display", ids)
         self.assertNotIn("default.inter-text", ids)
 
+    def test_default_reason_takes_an_entry_id_or_a_tag(self):
+        ident = {"defaults_used": [{"id": "logo-hexagon-nodes", "why": "w"}]}
+        self.assertEqual(identitylib.default_reason(ident, "hexagon-nodes")["why"], "w")
+        self.assertIsNone(identitylib.default_reason(ident, "radial-swirl"))
+
     def test_competitor_colour_too_close(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "site"))
@@ -243,6 +269,90 @@ class Defaults(unittest.TestCase):
         out = pipeline.cohesion_findings({"A": {"axes": {"warm_cool": 1, "quiet_loud": 0}, "hits": []},
                                           "B": {"axes": {"warm_cool": 0, "quiet_loud": 1}, "hits": ["x"]}})
         self.assertEqual([f["id"] for f in out], ["cohesion.sets-close"])
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class RefreshSourceFromBrief(unittest.TestCase):
+    """type=refresh without a source: the contract names the field once per set; a source given in the brief (by
+    `init --force` or by hand) reaches the identity before it is checked, so the next build passes."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        cache = os.path.join(self.tmp, "xdg-cache")
+        os.makedirs(cache)
+        self.env = {**os.environ, "XDG_CACHE_HOME": cache}
+        r = run_brand("init", "Ferrow", "--sets", "2", "--langs", "en", "--numbers", "--state", "type=refresh",
+                      env=self.env, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.work = os.path.join(self.tmp, "brand-identity", "ferrow")
+        write_draft(self.work, offline_sets())
+
+    def _brief(self, edit):
+        path = os.path.join(self.work, "brief.json")
+        with open(path, encoding="utf-8") as fh:
+            brief = json.load(fh)
+        edit(brief)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(brief, fh)
+
+    def test_missing_source_is_one_gate_per_set(self):
+        r = run_brand("build", self.work, env=self.env)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.count("components.type.source"), 2)        # one line for A, one for B
+        self.assertNotIn("identity.sync", r.stdout)
+
+    def test_source_added_with_init_force_builds_at_once(self):                # the flow of issue #9
+        run_brand("init", "Ferrow", "--sets", "2", "--langs", "en", "--numbers", "--force",
+                  "--source", f"type={ARVO}", env=self.env, cwd=self.tmp)
+        r = run_brand("build", self.work, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_source_written_into_brief_json_by_hand_builds_at_once(self):
+        self._brief(lambda b: b["sources"].__setitem__("type", ARVO))
+        r = run_brand("build", self.work, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_brief_that_is_not_json_fails_the_sets_not_the_command(self):
+        with open(os.path.join(self.work, "brief.json"), "w", encoding="utf-8") as fh:
+            fh.write("{")
+        r = run_brand("build", self.work, env=self.env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("identity.sync: brief:", r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "board.png")))
+
+
+
+class PaletteInProcess(unittest.TestCase):
+    """pipeline.build_palette builds and audits the palette in this process (no browser needed)."""
+
+    def setUp(self):
+        self.work = tempfile.mkdtemp(prefix="bi-palproc-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.set_dir = os.path.join(self.work, "sets", "A")
+        os.makedirs(self.set_dir)
+        with open(os.path.join(ROOT, "skills", "brand-identity", "templates", "sets.example.json"),
+                  encoding="utf-8") as fh:
+            self.partial = json.load(fh)["sets"][0]["palette"]
+        self.ident = {"palette": "palette.json", "components": {"palette": {"mode": "new"}}}
+
+    def test_no_child_process(self):
+        set_dir, ident, partial, work = self.set_dir, self.ident, self.partial, self.work
+        with mock.patch("subprocess.run", side_effect=AssertionError("child process")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("child process")):
+            pal, findings = pipeline.build_palette(set_dir, ident, partial, work)
+        self.assertTrue(pal["modes"]["dark"])
+        with open(os.path.join(set_dir, "palette.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["audit"]["schema"], "brand-identity/audit@1")
+        self.assertFalse(os.path.exists(os.path.join(set_dir, ".palette.partial.json")))
+
+    def test_a_bad_option_is_one_gate(self):
+        set_dir, ident, partial, work = self.set_dir, self.ident, self.partial, self.work
+        ident["palette_build"] = {"neutral_chroma": 0.9}
+        pal, findings = pipeline.build_palette(set_dir, ident, partial, work)
+        self.assertIsNone(pal)
+        self.assertEqual([f["id"] for f in findings], ["palette.build"])
 
 
 if __name__ == "__main__":

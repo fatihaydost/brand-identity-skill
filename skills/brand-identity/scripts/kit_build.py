@@ -10,15 +10,18 @@ Pages (1920x1080, reference frame: meta strip `→ [ n.m ] SECTION`, `BRAND GUID
   omitted (a `none` logo with an existing asset is still documented).
 Outputs in <work>/kit/<SET>/: pages/NN-*.png, <brand>-guidelines.pdf, logo/ (logolib.variants when installed),
 tokens/ (export_tokens.py + fonts.css), fonts.md (sources, licences, links; never font files), and .manifest.json
-(the files the kit wrote and the hash of its inputs). A rebuild deletes only the files its manifest lists (no
-manifest: the pages/, tokens/ and logo/ trees, *-guidelines.pdf and fonts.md); a kit whose inputs did not change is
-not built again (delete .manifest.json to force it).
+(per target of scripts/targets.py: the files it wrote, the hash of its inputs, its result). Each target is built on
+its own: one whose inputs did not change and whose files all exist is not built again, a stale one first deletes
+only the files its record lists (no manifest: the targets' trees and root files); delete .manifest.json to force a
+full build. --only / --skip rebuild the chosen targets even when fresh and leave the others' files and records as
+they are.
 Gates: every face loaded and used by its role, no text overflow, text contrast, logo >= min size, PDF fonts
 embedded (FontFile2/3, no Type3), expected page count, no external requests in the HTML.
 
 Usage:
   python3 scripts/kit_build.py brand-identity/ferrow/sets/A
   python3 scripts/kit_build.py brand-identity/ferrow/sets/A --full
+  python3 scripts/kit_build.py brand-identity/ferrow/sets/A --only tokens,logo
 """
 import argparse
 import html as _html
@@ -27,7 +30,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -39,23 +41,17 @@ if __name__ == "__main__":
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import colorlib  # noqa: E402
+import components  # noqa: E402
 import freshness  # noqa: E402
 import identitylib  # noqa: E402
 import presentlib as pl  # noqa: E402
 import render_png  # noqa: E402
+import targets  # noqa: E402
 
 e = pl.e
 W, H = 1920, 1080
 VERSION = "1.0"
 MANIFEST = ".manifest.json"
-_TREES = ("pages", "tokens", "logo")  # the kit's own folders; with the root's PDF and fonts.md, all it writes
-
-
-def _kit_written(rel):
-    """True for a kit-relative path the kit itself can write: under pages/, tokens/, logo/, or the root's
-    *-guidelines.pdf and fonts.md."""
-    top, _, rest = rel.partition("/")
-    return top in _TREES if rest else (top.endswith("-guidelines.pdf") or top == "fonts.md")
 MANIFEST_SCHEMA = "brand-identity/kit-manifest@1"
 WEIGHT_NAMES = {100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold",
                 700: "Bold", 800: "ExtraBold", 900: "Black"}
@@ -83,15 +79,17 @@ class Kit:
         self.clear = lg.get("clear_space") or {"unit": "cap-height", "multiple": 1, "inferred": True}
         self.tr = pl.strings(self.info)  # tool text in the document language (i18nlib)
         self.findings = []  # page builders add kit findings here (misuse page)
+        self.system = {}  # system-stage component -> its data (load hook); a component without data is left out
+        for name in components.names("system"):
+            spec = components.get(name)
+            data = spec.load(self.info["dir"]) if spec.load else None
+            if data is not None:
+                self.system[name] = data
 
     def has(self, comp):
-        if comp == "logo":
-            return bool(self.logos.get("primary") or self.logos.get("image"))
-        if comp == "type":
-            return pl.mode_of(self.ident, "type") != "none" and bool(self.ty.get("display") or self.ty.get("text"))
-        if comp == "palette":
-            return self.pal is not None
-        return True
+        """Whether the set has the component to document (its present hook; True without one)."""
+        spec = components.get(comp)
+        return spec.present(self) if spec.present else True
 
     def mark(self, key="primary", mono=None, mode="light", height=None, attrs="", bg=None, probe=True, one=False):
         """A logo box. Full colour on `bg` uses logolib's on-* version for that ground when there is one; `mono`
@@ -119,6 +117,18 @@ class Kit:
     def logo_parts(self, key="primary", mode="light"):
         svg = self.logos.get(key) or self.logos.get("primary") or ""
         return [h for h in (pl.role_hex(self.pal, r, mode) for r in pl.logo_colors(svg)) if h]
+
+
+def has_logo(k):
+    return bool(k.logos.get("primary") or k.logos.get("image"))
+
+
+def has_type(k):
+    return pl.mode_of(k.ident, "type") != "none" and bool(k.ty.get("display") or k.ty.get("text"))
+
+
+def has_palette(k):
+    return k.pal is not None
 
 
 ICON_FULL_PX = 64  # from this size up a mark box shows the full symbol; the small cut is for 16-48 px
@@ -830,21 +840,35 @@ def page_access(k):
 
 # ----------------------------------------------------------------------------- assembly
 
+def logo_pages(k, full):
+    return [("logo", page_logo), ("logo", page_variations), ("logo", page_on_colour)]
+
+
+def palette_pages(k, full):
+    return [("colour", page_colours)] + ([("more", page_dark), ("more", page_access)] if full else [])
+
+
+def type_pages(k, full):
+    return [("type", page_type)]
+
+
 def plan(k, full=False):
-    """[(group, builder)] in order; pages of `none` components are left out."""
+    """[(group, builder)] in order: cover, idea, the set components' pages in their kit order (only those the set
+    has), applications; --full adds grid, the components' "more" pages, iconography and imagery; then the pages of
+    the system components that have data (registration order)."""
+    comp_pages = [p for s in components.ordered("kit") if s.kit_pages and k.has(s.name)
+                  for p in s.kit_pages(k, full)]
     pages = [("cover", page_cover), ("idea", page_idea)]
-    if k.has("logo"):
-        pages += [("logo", page_logo), ("logo", page_variations), ("logo", page_on_colour)]
-    if k.has("palette"):
-        pages += [("colour", page_colours)]
-    if k.has("type"):
-        pages += [("type", page_type)]
+    pages += [p for p in comp_pages if p[0] != "more"]
     pages += [("apps", page_applications)]
     if full:
         pages += [("more", page_grid)]
-        if k.has("palette"):
-            pages += [("more", page_dark), ("more", page_access)]
+        pages += [p for p in comp_pages if p[0] == "more"]
         pages += [("more", page_icons), ("more", page_imagery)]
+    for name in components.names("system"):
+        spec = components.get(name)
+        if name in k.system and spec.kit_pages:
+            pages += spec.kit_pages(k, full)
     return pages
 
 
@@ -940,18 +964,13 @@ def _tokens(k, kit):
     written = []
     if k.pal:
         pfile = os.path.join(k.info["dir"], k.ident.get("palette") or "palette.json")
-        r = subprocess.run([sys.executable, os.path.join(HERE, "export_tokens.py"), pfile, "--out", tdir, "--json"],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        if r.returncode == 0:
-            try:
-                written += json.loads(r.stdout or "[]")
-            except ValueError:
-                written += [x for x in r.stdout.split() if x]
-        else:
-            written.append(f"export_tokens failed: {r.stderr.strip()[:200]}")
+        import export_tokens
+        try:
+            written += export_tokens.export(colorlib.load_palette(pfile), tdir, export_tokens.FORMATS)
+        except Exception as exc:  # noqa: BLE001 - reported in the kit's token list, the pages still build
+            written.append(f"export_tokens failed: {exc}")
         sw = os.path.join(tdir, "swatches.html")
         if os.path.isfile(sw):  # the swatch sheet is for people: rewrite it in the document language
-            import export_tokens
             with open(sw, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(export_tokens.to_swatches(colorlib.load_palette(pfile), k.tr))
     if pl.type_faces(k.ident):
@@ -1021,31 +1040,37 @@ _RESULT_PATHS = ("pages", "pdf", "fonts_md", "tokens")
 
 def _result_to(fn, kit, result):
     out = dict(result)
-    for key in _RESULT_PATHS:
-        v = out.get(key)
+    for key in [p for p in _RESULT_PATHS if p in out]:  # a target's part holds only its own keys
+        v = out[key]
         out[key] = [fn(kit, x) for x in v] if isinstance(v, list) else fn(kit, v)
     return out
 
 
-def _clean(kit, manifest):
-    """Delete what the previous build wrote: the manifest's files (none outside the kit), then the emptied pages/,
-    tokens/, logo/ folders. Without a manifest (a v1.1 kit): the pages/, tokens/ and logo/ trees and the root's
-    *-guidelines.pdf and fonts.md. Nothing else is deleted."""
-    if manifest is None:
-        for d in _TREES:
+def _trees():
+    """The kit targets' folders (their tree outputs, without the slash)."""
+    return tuple(o[:-1] for n in targets.names("kit") for o in targets.get(n).outputs if o.endswith("/"))
+
+
+def _clean(kit, files):
+    """Delete what a previous build wrote: the listed files (none outside the kit), then the folders they emptied
+    inside the targets' trees. files None (a v1.1 kit, no manifest): the targets' trees and the root files a target
+    owns. Nothing else is deleted."""
+    if files is None:
+        for d in _trees():
             shutil.rmtree(os.path.join(kit, d), ignore_errors=True)
+        specs = [targets.get(n) for n in targets.names("kit")]
         for name in os.listdir(kit):
             p = os.path.join(kit, name)
-            if _kit_written(name) and os.path.isfile(p):
+            if any(targets.owns(s, name) for s in specs) and os.path.isfile(p):
                 os.remove(p)
         return
     emptied = set()
-    for rel in manifest["files"]:
+    for rel in files:
         p = _inside(kit, rel)
         if p and os.path.isfile(p):
             os.remove(p)
             emptied.add(os.path.dirname(p))
-    tops = {os.path.join(kit, d) for d in _TREES if not os.path.islink(os.path.join(kit, d))}
+    tops = {os.path.join(kit, d) for d in _trees() if not os.path.islink(os.path.join(kit, d))}
     for d in sorted(emptied, key=len, reverse=True):  # a folder that held a listed file, then its parents
         while d != kit and any(d == t or d.startswith(t + os.sep) for t in tops):
             try:
@@ -1067,54 +1092,62 @@ def _snapshot(kit):
     return out
 
 
-def _fresh(kit, manifest, h):
-    """The manifest records inputs hashing to `h`, every file it lists exists, and no step failed (a failed
-    export_tokens or logolib.variants is tried again)."""
-    if not (h and manifest and manifest.get("inputs_sha256") == h):
-        return False
-    files = manifest["files"]
-    if not all(_inside(kit, r) and os.path.isfile(_inside(kit, r)) for r in files):
-        return False
-    res = manifest["result"]
-    tokens = res.get("tokens") if isinstance(res.get("tokens"), list) else []
-    if any(t not in files for t in tokens):
-        return False
-    return not str(res.get("logo") or "").startswith("skipped: logolib.variants failed")
+def _json(data):
+    return json.loads(json.dumps(data, default=str))
 
 
-def build(set_dir, full=False, scale=1.0, date_str=None):
-    """Build the kit for one set. Returns {kit, html, pages, pdf, pdf_fonts, fonts_md, tokens, logo, findings, passed,
-    skipped}. When kit/<SET>/.manifest.json records the same inputs hash and every file it lists exists, nothing is
-    written and the recorded result comes back (skipped True)."""
-    k = Kit(set_dir)
-    work = k.info["work"]
-    kit = os.path.join(work, "kit", k.ident["set"]["id"])  # one folder per set: no files leak between kits
-    html_path = os.path.join(work, ".cache", f"kit-{k.ident['set']['id']}.html")
-    try:
-        h = inputs_sha(set_dir, full, scale)
-    except Exception:  # noqa: BLE001 - unknown inputs: the kit is built and never counted as fresh
-        h = None
-    manifest = _read_manifest(kit) if os.path.isdir(kit) else None
-    if _fresh(kit, manifest, h):
-        res = _result_to(_abs, kit, manifest["result"])
-        return {"kit": kit, "html": html_path, **res, "skipped": True}
-    if os.path.isdir(kit):
-        _clean(kit, manifest)
+def _records(manifest):
+    """The manifest's record per target. A manifest without valid records (v1.2 wave 1) gives each kit target the
+    listed files it owns and no inputs hash: every target is stale once and deletes only its own files."""
+    if manifest is None:
+        return {}
+    recs = manifest.get("targets")
+    if isinstance(recs, dict) and all(isinstance(r, dict) and isinstance(r.get("files"), list)
+                                      and isinstance(r.get("result"), dict) for r in recs.values()):
+        return dict(recs)
+    return {n: {"inputs_sha256": None, "files": [f for f in manifest["files"]
+                                                 if isinstance(f, str) and targets.owns(targets.get(n), f)],
+                "result": {}, "i18n_missing": []} for n in targets.names("kit")}
+
+
+def _fresh(kit, manifest, rec, sha):
+    """A target's record is fresh: it records inputs hashing to `sha`, every file it lists exists, it did not fail
+    (a failed export_tokens or logolib.variants is tried again), and the manifest's result, which a skipped build
+    returns, still holds its part."""
+    if not (sha and rec and rec.get("inputs_sha256") == sha):
+        return False
+    if not all(_inside(kit, r) and os.path.isfile(_inside(kit, r)) for r in rec["files"]):
+        return False
+    res = rec["result"]
+    if res.get("failed"):
+        return False
+    top = manifest["result"]
+    return all(top.get(key) == v for key, v in res.items() if key != "findings")
+
+
+def _requires_met(k, spec):
+    """Every component the target requires is present: a system component when it has data (Kit.system), any
+    other when Kit.has says so."""
+    system = components.names("system")
+    return all((name in k.system) if name in system else k.has(name) for name in spec.requires)
+
+
+def target_pages(k, kit, ctx):
+    """The pages target: the page PNGs and the guidelines PDF, with the render, PDF-font and page gates."""
+    html_path = ctx["html_path"]
     pages_dir = os.path.join(kit, "pages")
     os.makedirs(pages_dir, exist_ok=True)
-    before = _snapshot(kit)
     os.makedirs(os.path.dirname(html_path), exist_ok=True)
-    html, n = build_html(k, full, os.path.dirname(html_path), date_str)
+    html, n = build_html(k, ctx["full"], os.path.dirname(html_path), ctx["date_str"])
     with open(html_path, "w", encoding="utf-8") as fh:
         fh.write(html)
     pdf = os.path.join(kit, f"{pl.slug(k.brand['name'])}-guidelines.pdf")
-    res = render_png.render(html_path, pages_dir, W, H, pdf=pdf, pages=True, probe=True, scale=scale)
+    res = render_png.render(html_path, pages_dir, W, H, pdf=pdf, pages=True, probe=True, scale=ctx["scale"])
     roles = {}
     for f in k.faces:
         roles.setdefault(f["role"], f["family"])
     findings = render_png.probe_findings(res, pl.expected_fonts(k.faces), roles, k.min_px, component="kit")
     findings += render_png.pdf_font_findings(res["pdf_fonts"], {f["family"] for f in k.faces if f["path"]})
-    findings += k.findings
     if len(res.get("pages") or []) != n:
         findings.append(identitylib.finding("kit-page-count", "kit", "gate",
                                             f"{len(res.get('pages') or [])} page PNGs for {n} pages",
@@ -1128,43 +1161,193 @@ def build(set_dir, full=False, scale=1.0, date_str=None):
         if not f["path"]:
             findings.append(identitylib.finding("font-file-missing", "kit", "gate",
                                                 f"no font file for {f['family']} {f['weight']}", measured=f["note"]))
+    findings += k.findings
+    return {"pages": res.get("pages") or [], "pdf": res.get("pdf"), "pdf_fonts": res.get("pdf_fonts"),
+            "findings": findings}
+
+
+def target_fonts(k, kit, ctx):
+    """The fonts target: fonts.md (sources, licences, links)."""
     fmd = os.path.join(kit, "fonts.md")
     with open(fmd, "w", encoding="utf-8") as fh:
         fh.write(fonts_md(k))
+    return {"fonts_md": fmd, "findings": []}
+
+
+def target_tokens(k, kit, ctx):
+    """The tokens target: export_tokens' files and fonts.css; a failed export is never fresh."""
     tokens = _tokens(k, kit)
-    findings += k.tr.findings("kit")  # after every page, fonts.md and swatches.html asked for their text
+    out = {"tokens": tokens, "findings": []}
+    if any(str(t).startswith("export_tokens failed") for t in tokens):
+        out["failed"] = True
+    return out
+
+
+def target_logo(k, kit, ctx):
+    """The logo target: logolib's variant files; a failed logolib.variants is never fresh."""
     logo = _logo_files(k, kit)
-    gates = [f for f in findings if f["severity"] == "gate"]
-    result = {"pages": res.get("pages") or [], "pdf": res.get("pdf"), "fonts_md": fmd, "tokens": tokens,
-              "logo": logo, "findings": findings, "passed": not gates, "pdf_fonts": res.get("pdf_fonts")}
-    after = _snapshot(kit)
-    # only paths the kit can write: a foreign file rewritten during the build (a sync client, an editor) stays out
-    written = sorted(r for r, st in after.items() if _kit_written(r) and before.get(r) != st)
+    out = {"logo": logo, "findings": []}
+    if str(logo).startswith("skipped: logolib.variants failed"):
+        out["failed"] = True
+    return out
+
+
+_RESULT_DEFAULTS = {"pages": [], "pdf": None, "pdf_fonts": None, "fonts_md": None, "tokens": [], "logo": None}
+
+
+def selection(only=None, skip=None):
+    """The kit targets a build with only/skip (lists of target names) rebuilds, in registration order; None when
+    neither is given. ValueError: both given, an empty list or an unknown name (the message lists the kit
+    targets)."""
+    kit_names = targets.names("kit")
+    if only is None and skip is None:
+        return None
+    valid = ", ".join(kit_names)
+    if only is not None and skip is not None:
+        raise ValueError(f"give only or skip, not both (kit targets: {valid})")
+    chosen = list(only if only is not None else skip)
+    if not chosen:
+        raise ValueError(f"name at least one kit target; the kit targets are: {valid}")
+    bad = [n for n in chosen if n not in kit_names]
+    if bad:
+        raise ValueError(f"unknown kit target(s) {', '.join(map(str, bad))}; the kit targets are: {valid}")
+    return tuple(n for n in kit_names if (n in chosen) == (only is not None))
+
+
+def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
+    """Build the kit for one set, target by target (scripts/targets.py, kit phase). Returns {kit, html, pages, pdf,
+    pdf_fonts, fonts_md, tokens, logo, findings, passed, skipped}. A target whose record in kit/<SET>/.manifest.json
+    is fresh is not built again; when every target is fresh nothing is written and the recorded result comes back
+    (skipped True). only/skip (lists of target names, see selection) rebuild the chosen targets even when fresh;
+    the others are not touched (their files stay, their records carry over) and a folder without a manifest is not
+    cleaned. The result and passed always describe the whole kit; stale (a built kit) lists the unselected targets
+    whose record has no result or another inputs hash than the current one."""
+    chosen = selection(only, skip)
+    k = Kit(set_dir)
+    work = k.info["work"]
+    kit = os.path.join(work, "kit", k.ident["set"]["id"])  # one folder per set: no files leak between kits
+    html_path = os.path.join(work, ".cache", f"kit-{k.ident['set']['id']}.html")
+    try:
+        h = inputs_sha(set_dir, full, scale)
+    except Exception:  # noqa: BLE001 - unknown inputs: the kit is built and never counted as fresh
+        h = None
+    manifest = _read_manifest(kit) if os.path.isdir(kit) else None
+    if manifest is None and os.path.isdir(kit) and chosen is None:
+        _clean(kit, None)
+    records = _records(manifest)
+    if manifest is None and os.path.isdir(kit) and chosen is not None:
+        # no manifest and nothing cleaned up front: every target gets the files on disk it owns and no inputs hash,
+        # so a selected one deletes exactly those before its rebuild and an unselected one at the next build
+        on_disk = sorted(_snapshot(kit))
+        for name in targets.names("kit"):
+            owned = [r for r in on_disk if targets.owns(targets.get(name), r)]
+            records[name] = {"inputs_sha256": None, "files": owned, "result": {}, "i18n_missing": []}
+    ctx = {"full": full, "scale": scale, "date_str": date_str, "html_path": html_path}
+    kit_names = targets.names("kit")
+    parts, ran, stale = {}, False, []  # target -> its result part (absolute paths)
+    for name in kit_names:
+        spec = targets.get(name)
+        try:
+            sha = spec.inputs_sha(set_dir, full, scale) if spec.inputs_sha else h
+        except Exception:  # noqa: BLE001 - unknown inputs: built and never fresh
+            sha = None
+        rec = records.get(name)
+        if chosen is not None and name not in chosen:  # not selected: its files and record stay as they are
+            parts[name] = _result_to(_abs, kit, rec["result"]) if rec else {}
+            if not (rec and rec["result"] and sha and rec.get("inputs_sha256") == sha):
+                stale.append(name)
+            continue
+        if chosen is None and _fresh(kit, manifest, rec, sha):
+            parts[name] = _result_to(_abs, kit, rec["result"])
+            continue
+        ran = True
+        if rec:
+            _clean(kit, rec["files"])
+        earlier, k.tr.missing = k.tr.missing, []  # the keys this target falls back on
+        files = []
+        if spec.build and _requires_met(k, spec):
+            os.makedirs(kit, exist_ok=True)
+            before = _snapshot(kit)
+            part = spec.build(k, kit, ctx)
+            after = _snapshot(kit)
+            # only paths the target owns: a foreign file rewritten during the build (a sync client, an editor) stays out
+            files = sorted(r for r, st in after.items() if targets.owns(spec, r) and before.get(r) != st)
+        else:
+            part = {"findings": []}
+        mine = k.tr.missing
+        k.tr.missing = earlier + [key for key in mine if key not in earlier]
+        parts[name] = part
+        records[name] = {"inputs_sha256": sha, "files": files, "result": _json(_result_to(_rel, kit, part)),
+                         "i18n_missing": list(mine)}
+    if not ran and chosen is None:
+        res = _result_to(_abs, kit, manifest["result"])
+        return {"kit": kit, "html": html_path, **res, "skipped": True}
+    result, findings, missing = dict(_RESULT_DEFAULTS), [], []
+    for name in kit_names:  # an unselected target without a record adds nothing
+        result.update({key: v for key, v in parts[name].items() if key not in ("findings", "failed")})
+        findings += parts[name].get("findings") or []
+    ordered = {**{n: records[n] for n in kit_names if n in records},
+               **{n: r for n, r in records.items() if n not in kit_names}}
+    for rec in ordered.values():
+        missing += [key for key in rec.get("i18n_missing") or [] if key not in missing]
+    k.tr.missing = missing
+    findings += k.tr.findings("kit")  # one i18n.missing warn for every target's fallbacks
+    result["findings"] = findings
+    result["passed"] = not any(f.get("severity") == "gate" for f in findings)
+    top_h = h if all(n in ordered and ordered[n]["inputs_sha256"] == h for n in kit_names) else None
+    files = sorted({f for rec in ordered.values() for f in rec["files"]})
     freshness.write_if_changed(os.path.join(kit, MANIFEST), {  # inputs_sha256 None (unknown inputs): never fresh
-        "schema": MANIFEST_SCHEMA, "inputs_sha256": h, "full": bool(full), "files": written,
-        "result": json.loads(json.dumps(_result_to(_rel, kit, result), default=str))})
-    return {"kit": kit, "html": html_path, **result, "skipped": False}
+        "schema": MANIFEST_SCHEMA, "inputs_sha256": top_h, "full": bool(full), "files": files,
+        "result": _json(_result_to(_rel, kit, result)), "targets": ordered})
+    return {"kit": kit, "html": html_path, **result, "skipped": False, "stale": stale}
+
+
+def _names_arg(value):
+    """A comma-separated --only/--skip value as a list of names; None stays None."""
+    return None if value is None else [n.strip() for n in value.split(",") if n.strip()]
+
+
+def add_selection_args(ap):
+    """--only / --skip (mutually exclusive) on a kit parser; the help lists the kit targets."""
+    valid = ", ".join(targets.names("kit"))
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--only", metavar="A,B", help=f"rebuild only these kit targets ({valid})")
+    group.add_argument("--skip", metavar="A,B", help=f"rebuild every kit target but these ({valid})")
 
 
 def cli_kit(args):
-    """brand.py kit SET_DIR [--full] handler. Prints pages + PDF path + gates (<= 1.2 KB)."""
+    """brand.py kit SET_DIR [--full] [--only a,b | --skip a,b] handler. Prints pages + PDF path + gates
+    (<= 1.2 KB). A bad selection exits 2."""
     identitylib.utf8_console()
+    only, skip = _names_arg(getattr(args, "only", None)), _names_arg(getattr(args, "skip", None))
     try:
-        r = build(args.set_dir, full=getattr(args, "full", False))
+        chosen = selection(only, skip)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        r = build(args.set_dir, full=getattr(args, "full", False), only=only, skip=skip)
     except (identitylib.IdentityError, FileNotFoundError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     gates = [f for f in r["findings"] if f["severity"] == "gate"]
-    if r.get("skipped"):
+    if chosen is not None:
+        print(f"kit: {r['kit']} (rebuilt: {', '.join(chosen)})")
+    elif r.get("skipped"):
         print(f"kit: {r['kit']} ({len(r['pages'])} pages, up to date)")
     else:
         print(f"kit: {r['kit']} ({len(r['pages'])} pages)")
-    print(f"pdf: {r['pdf']}")
-    print(f"fonts: {r['fonts_md']}  tokens: {len(r['tokens'])} file(s)  logo: {r['logo']}")
-    if gates:
-        for g in gates[:5]:
-            print(f"✘ {g['id']}: {g['message']}"[:220])
-    else:
+    if r["pdf"]:
+        print(f"pdf: {r['pdf']}")
+    made = [f"fonts: {r['fonts_md']}" if r["fonts_md"] else "", f"tokens: {len(r['tokens'])} file(s)" if r["tokens"]
+            else "", f"logo: {r['logo']}" if r["logo"] else ""]
+    if any(made):
+        print("  ".join(m for m in made if m))
+    for g in gates[:5]:
+        print(f"✘ {g['id']}: {g['message']}"[:220])
+    if r.get("stale"):  # a selected run: these targets have no result or one from other inputs
+        print(f"stale: {', '.join(r['stale'])} (run kit without --only/--skip)")
+    elif not gates:
         print("gates: ✔ fonts loaded + embedded, no overflow, text contrast, logo sizes")
     for w in [f for f in r["findings"] if f["severity"] == "warn" and str(f["id"]).startswith(("i18n.", "kit.misuse"))]:
         print(f"warn {w['id']}: {w['message']}"[:220] + (f" → {w['suggested_fix']}"[:200] if w.get("suggested_fix") else ""))
@@ -1182,6 +1365,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("set_dir")
     ap.add_argument("--full", action="store_true", help="add grid, iconography, imagery, dark mode, accessibility")
+    add_selection_args(ap)
     ap.add_argument("--json", action="store_true")
     return cli_kit(ap.parse_args(argv))
 

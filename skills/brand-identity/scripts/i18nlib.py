@@ -17,14 +17,34 @@ import json
 import os
 import re
 
+import components
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 I18N_DIR = os.path.join(os.path.dirname(HERE), "assets", "i18n")
 WORK_FILE = "i18n.json"
 _CACHE = {}
-COMPONENT_FAMILIES = ("logo", "palette", "type")  # catch-all finding keys, used only when nothing narrower matches
 _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 
-__all__ = ["Strings", "doc_lang", "for_brand", "catalogue", "base_lang", "I18N_DIR", "WORK_FILE"]
+__all__ = ["Strings", "doc_lang", "for_brand", "catalogue", "base_lang", "format_number", "NUM_GROUPS", "I18N_DIR",
+           "WORK_FILE"]
+
+NUM_GROUPS = {  # (thousands separator, decimal mark) for the figures sample
+    "dot_comma": ({"tr", "de", "pt", "es", "it", "nl", "id", "da", "ro", "el", "hr", "sl", "sr", "is", "vi"}, ".", ","),
+    "space_comma": ({"fr", "pl", "cs", "sk", "ru", "uk", "sv", "fi", "nb", "no", "nn", "hu", "bg", "lt", "lv", "et",
+                     "be", "kk"}, "\u202f", ","),
+}
+
+
+def format_number(value, lang, decimals=2):
+    """value formatted for a language: en 3,815.07 · tr/de/pt 3.815,07 · fr/pl 3 815,07 (narrow no-break space)."""
+    base = (lang or "en").split("-")[0].split("_")[0].lower()
+    sep, dec = ",", "."
+    for langs, s_, d_ in NUM_GROUPS.values():
+        if base in langs:
+            sep, dec = s_, d_
+            break
+    txt = f"{value:,.{decimals}f}"
+    return txt.replace(",", "\x00").replace(".", dec).replace("\x00", sep)
 
 
 def base_lang(code):
@@ -111,8 +131,7 @@ class Strings:
 
     def num(self, value, decimals=1):
         """A number with the document language's decimal mark (tr 4,5 · en 4.5)."""
-        import presentlib
-        return presentlib.format_number(value, self.lang, decimals)
+        return format_number(value, self.lang, decimals)
 
     def ratio(self, value, decimals=1):
         """A contrast ratio: 14.2:1 (en), 14,2:1 (tr)."""
@@ -127,13 +146,14 @@ class Strings:
         variants = [(".".join(segs[i:]), i, 1) for i in range(len(segs))]  # (variant, segments dropped, suffix)
         variants += [(segs[0] + "." + ".".join(segs[i:]), i - 1, 0) for i in range(2, len(segs))]
         best, rank = None, None
+        families = components.names(None)  # a bare component name is a catch-all key
         for v, dropped, suffix in variants:
             parts, seps = re.split(r"[.-]", v), re.findall(r"[.-]", v)
             for n in range(len(parts), 0, -1):
                 c = "".join(p + (seps[i] if i < n - 1 else "") for i, p in enumerate(parts[:n]))
                 # a bare component (palette, logo, type) is the last resort; then the fewest dropped segments,
                 # a plain suffix before a component + suffix, then the longest match
-                r = (c not in COMPONENT_FAMILIES, -dropped, suffix, len(c))
+                r = (c not in families, -dropped, suffix, len(c))
                 if f"finding.{c}" in self.en and (rank is None or r > rank):
                     best, rank = c, r
         return f"finding.{best}" if best else None

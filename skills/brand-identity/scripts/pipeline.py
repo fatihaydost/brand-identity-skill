@@ -6,19 +6,21 @@ This module is the only writer of identity.json; the component modules return va
 """
 import argparse
 import contextlib
+import copy
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import colorlib  # noqa: E402
+import components  # noqa: E402
+import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
 from identitylib import finding  # noqa: E402
 
@@ -70,27 +72,8 @@ def _optional(name):
 
 # ---------------------------------------------------------------- palette
 
-def _palette_args(opts):
-    """identity.palette_build -> palette_build.py arguments."""
-    args = []
-    for key, flag in (("strategy", "--strategy"), ("accent", "--accent"), ("light_bg", "--light-bg"),
-                      ("dark_bg", "--dark-bg"), ("neutral_tint", "--neutral-tint"),
-                      ("neutral_chroma", "--neutral-chroma")):
-        if (opts or {}).get(key) not in (None, ""):
-            args += [flag, str(opts[key])]
-    for extra in (opts or {}).get("extra") or []:
-        args += ["--extra", str(extra)]
-    return args
-
-
 def _built(pal):
     return bool(pal and pal.get("scales") and (pal.get("modes") or {}).get("light") and pal["modes"].get("dark"))
-
-
-def _run(script, args):
-    r = subprocess.run([sys.executable, os.path.join(HERE, script), *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-    return r.returncode, (r.stdout + r.stderr).strip()
 
 
 def build_palette(set_dir, ident, draft_palette, work):
@@ -137,15 +120,19 @@ def build_palette(set_dir, ident, draft_palette, work):
         if _built(partial):
             _write_json(out, partial)
         else:
-            tmp = os.path.join(set_dir, ".palette.partial.json")
-            _write_json(tmp, partial)
-            code, msg = _run("palette_build.py", ["--from", tmp, "-o", out, "-q",
-                                                  *_palette_args(ident.get("palette_build"))])
-            os.remove(tmp)
-            if code != 0:
-                return None, [finding("palette.build", "palette", "gate", msg.splitlines()[-1] if msg else
-                                      "palette_build failed")]
-    code, msg = _run("palette_audit.py", [out, "--context", "identity", "--write", "--format", "summary"])
+            import palette_build
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):  # build warnings are not shown to the user
+                    built = palette_build.build_from_options(partial, ident.get("palette_build"))
+            except (palette_build.BuildError, colorlib.PaletteError) as exc:
+                return None, [finding("palette.build", "palette", "gate", str(exc))]
+            _write_json(out, built)
+    import palette_audit
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            palette_audit.audit_file(out, "identity")
+    except colorlib.PaletteError:
+        pass  # an unreadable palette gets no audit, as before; the card's own checks still run
     pal = _json(out)
     for f in ((pal or {}).get("audit") or {}).get("findings") or []:
         sev = f.get("severity") if f.get("severity") in identitylib.SEVERITIES else "info"
@@ -256,21 +243,8 @@ def defaults_matches(ident, pal):
     return hits
 
 
-def _default_aliases():
-    """entry id -> names a model may use for it in defaults_used (the id, its logo tags, 'logo-' + tag)."""
-    out = {}
-    for e in _defaults().get("entries") or []:
-        names = {e["id"]}
-        for t in (e.get("match") or {}).get("logo_tags") or []:
-            names |= {t, f"logo-{t}"}
-        out[e["id"]] = names
-    return out
-
-
 def defaults_findings(ident, hits):
-    given = {d.get("id") for d in ident.get("defaults_used") or [] if d.get("why")}
-    aliases = _default_aliases()
-    why = {h for h in hits if aliases.get(h, {h}) & given}
+    why = {h for h in hits if str((identitylib.default_reason(ident, h) or {}).get("why") or "").strip()}
     return [finding(f"default.{h}", "cohesion", "warn",
                     f"matches the AI-defaults list ({h}) without a brief-grounded reason",
                     suggested_fix="justify it in defaults_used[] from the brief, or change it")
@@ -357,32 +331,24 @@ def _audit(ident, findings, hits):
                       "findings": findings, "defaults": {"matched": hits or []}}
 
 
+def _contract_gate(message):
+    return finding("identity.contract", "cohesion", "gate", message)
+
+
 def _save(state, findings):
-    """Audit the identity with `findings` and validate it (a contract error joins the audit as a gate), then write
-    identity.json only when its content differs from the file on disk. Returns the findings."""
+    """Audit the identity with `findings` and validate it (each contract problem not yet among the findings joins
+    the audit as a gate), then write identity.json only when its content differs from the file on disk. Returns
+    the findings."""
     ident = state["ident"]
     _audit(ident, findings, state.get("hits"))
-    try:
-        identitylib.validate_identity(ident)
-    except identitylib.IdentityError as e:  # keep the draft visible on the FAILED card; the gate says why
-        findings = findings + [finding("identity.contract", "cohesion", "gate", str(e))]
+    known = {f["message"] for f in findings if f["id"] == "identity.contract"}
+    new = [str(p) for p in identitylib.identity_problems(ident) if str(p) not in known]
+    if new:  # keep the draft visible on the FAILED card; the gates say why
+        findings = findings + [_contract_gate(m) for m in new]
         _audit(ident, findings, state.get("hits"))
     if _json(state["path"]) != json.loads(json.dumps(ident)):
         _write_json(state["path"], ident)
     return findings
-
-
-def _brand_from_brief(ident, brief):
-    """brief.json is the authority for brand-level fields (and keep/refresh sources); copy them in on every build."""
-    for c, src in (brief.get("sources") or {}).items():
-        comp = (ident.get("components") or {}).get(c)
-        if isinstance(comp, dict) and not comp.get("source"):
-            comp["source"] = src
-    b = ident.setdefault("brand", {})
-    for src, dst in (("brand", "name"), ("tagline", "tagline"), ("languages", "languages"), ("doc_lang", "doc_lang"),
-                     ("sector", "sector"), ("numbers", "numbers"), ("copy", "copy")):
-        if brief.get(src) not in (None, "", [], {}):
-            b[dst] = brief[src]
 
 
 def error_finding(id, component, exc):
@@ -391,34 +357,48 @@ def error_finding(id, component, exc):
                    suggested_fix="see the message; other sets were built")
 
 
-def build_set(work, rec, entry, brief=None):
-    import logo_audit
-    set_dir, ident = rec["set_dir"], rec["identity"]
-    _brand_from_brief(ident, brief or {})
-    logo = (ident.get("components") or {}).get("logo") or {}
-    site_logo = os.path.join(work, "site", "logo.svg")
-    if logo.get("mode") in ("keep", "refresh", "none") and not logo.get("source") and os.path.isfile(site_logo):
-        logo["source"] = "site/logo.svg"  # saved by `site extract`; the user's own mark
-    ipath = os.path.join(set_dir, "identity.json")
-    findings = [finding("identity.sync", "cohesion", "gate", e) for e in rec.get("errors") or []
-                if not e.startswith("palette")]
-    findings += _keep_checks(ident, work)
-    try:
-        pal, pf = build_palette(set_dir, ident, (entry or {}).get("palette"), work)
-    except Exception as exc:  # noqa: BLE001 - one component's crash is that component's gate
-        pal, pf = None, [error_finding("palette.error", "palette", exc)]
-    findings += pf
-    try:
-        findings += build_type(set_dir, ident)
-    except Exception as exc:  # noqa: BLE001
-        findings.append(error_finding("type.error", "type", exc))
+def build_palette_component(ctx):
+    """The palette's build hook: palette.json built and audited; fills ctx.palette and the record's palette."""
+    pal, findings = build_palette(ctx.set_dir, ctx.ident, (ctx.entry or {}).get("palette"), ctx.work)
+    ctx.palette = pal
     if pal is not None:
-        rec["palette"] = pal
-    try:
-        _manifest, lf = logo_audit.build_set(rec)
-        findings += [f for f in lf if f["id"] != "logo.sync"]  # sync errors are already gates above
-    except Exception as exc:  # noqa: BLE001
-        findings.append(error_finding("logo.error", "logo", exc))
+        ctx.rec["palette"] = pal
+    return findings
+
+
+def build_type_component(ctx):
+    """The type's build hook: type/fonts.json and the font audits."""
+    return build_type(ctx.set_dir, ctx.ident)
+
+
+def build_logo_component(ctx):
+    """The logo's build hook: logo/build/ and the logo audit, coloured with the record's palette."""
+    import logo_audit
+    _manifest, findings = logo_audit.build_set(ctx.rec)
+    return [f for f in findings if f["id"] != "logo.sync"]  # sync errors are already gates in build_set
+
+
+def build_set(work, rec, entry, brief=None):
+    """Build one synced set record (draft_sync.sync: the brief is already merged into rec["identity"]): the
+    components' build hooks in their build order, then the defaults and competitor checks."""
+    set_dir, ident = rec["set_dir"], rec["identity"]
+    ipath = os.path.join(set_dir, "identity.json")
+    findings = []
+    for e in rec.get("errors") or []:
+        if e.startswith("identity: "):
+            findings.append(_contract_gate(e[len("identity: "):]))
+        elif not e.startswith("palette"):
+            findings.append(finding("identity.sync", "cohesion", "gate", e))
+    findings += _keep_checks(ident, work)
+    ctx = components.BuildCtx(work=work, set_dir=set_dir, ident=ident, entry=entry, brief=brief or {}, rec=rec)
+    for spec in components.ordered("build"):
+        if spec.build is None:
+            continue
+        try:
+            findings += spec.build(ctx)
+        except Exception as exc:  # noqa: BLE001 - one component's crash is that component's gate
+            findings.append(error_finding(f"{spec.name}.error", spec.name, exc))
+    pal = ctx.palette
     hits = defaults_matches(ident, pal)
     findings += defaults_findings(ident, hits)
     findings += competitor_findings(work, ident, pal)
@@ -453,7 +433,8 @@ def _card(state, cross, skipped, force=False):
         except Exception as exc:  # noqa: BLE001
             card = [error_finding("card.render-error", "card", exc)]
     h = identity_card.card_sha(state["dir"])  # the card actually on disk; None after a failed render
-    req = [c for c in identitylib.COMPONENTS if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
+    req = [c for c in components.names("set")
+           if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
     ident["derived"] = [{"file": "card.png", "requires": req, "inputs_sha256": h}]
     final = _save(state, base + [f for f in card if f["severity"] != "info"])
     return final, card, h
@@ -463,7 +444,7 @@ def _failed_state(rec, exc):
     """State of a set whose build raised: one build.error gate on the first component the card shows."""
     ident = rec["identity"]
     comps = ident.get("components") or {}
-    comp = next((c for c in ("logo", "type", "palette") if (comps.get(c) or {}).get("mode") in ("new", "refresh")),
+    comp = next((c for c in components.names("set") if (comps.get(c) or {}).get("mode") in ("new", "refresh")),
                 "cohesion")
     return {"id": rec["id"], "dir": rec["set_dir"], "path": os.path.join(rec["set_dir"], "identity.json"),
             "ident": ident, "findings": [error_finding("build.error", comp, exc)], "hits": [],
@@ -495,7 +476,7 @@ def _set_hash(work, set_dir, entry, brief):
                       for d, _dirs, names in os.walk(logo_dir) for n in names)
         comps = ident.get("components") if isinstance(ident.get("components"), dict) else {}
         sources = []
-        for c in identitylib.COMPONENTS:
+        for c in components.names("set"):
             src = (comps.get(c) or {}).get("source") if isinstance(comps.get(c), dict) else None
             sources.append(src if not src or os.path.isabs(src) else os.path.join(work, src))
         ty = ident.get("type") if isinstance(ident.get("type"), dict) else {}
@@ -564,18 +545,17 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
     """extra: {set id: [finding]} added to that set's findings before the audit (disk and card).
     A set whose inputs hash (set_inputs_sha) matches its build record is not built again; force builds every set and
     draws every card, the board and the review."""
-    import logolib
-    draft = _json(os.path.join(work, "sets.json"), {}) or {}
+    records = draft_sync.sync(work, sets)  # raises draft_sync.DraftError when sets.json cannot be read
     entries = {}
-    for i, e in enumerate(draft.get("sets") or []):
-        sid = (((e or {}).get("identity") or {}).get("set") or {}).get("id") or chr(ord("A") + i)
-        entries[sid] = e
-    brief = _json(os.path.join(work, "brief.json"), {}) or {}
-    records = logolib.sync_symbols(work, sets)
+    for i, e in enumerate(draft_sync.read_draft(work)["sets"]):
+        entries.setdefault(identitylib.set_id_of(e, i), e)  # a repeated id has no record: the first entry wins
+    brief, _errors = draft_sync.read_brief(work)  # the errors are already on every record
     states = {}
     for rec in records:
         sid, entry = rec["id"], entries.get(rec["id"])
-        cached = None if force else _cached_build(work, sid, _set_hash(work, rec["set_dir"], entry, brief))
+        # an error from another entry or the top level of sets.json is not in the set's hash: build it and gate
+        blocking = any(not e.startswith("palette: ") for e in rec.get("errors") or [])
+        cached = None if force or blocking else _cached_build(work, sid, _set_hash(work, rec["set_dir"], entry, brief))
         if cached is not None:
             ident = rec["identity"]
             st = {"id": sid, "dir": rec["set_dir"], "path": os.path.join(rec["set_dir"], "identity.json"),
@@ -681,7 +661,11 @@ def cli_build(args):
         return 2
     import identity_card
     n0 = len(identity_card.RENDERS)
-    states, board, site_line = run_build(work, sets, force=getattr(args, "force", False))
+    try:
+        states, board, site_line = run_build(work, sets, force=getattr(args, "force", False))
+    except draft_sync.DraftError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if getattr(args, "json", False):
         out = {sid: {"findings": st.get("final"), "defaults": st["hits"], "built": st["built"]}
                for sid, st in states.items()}
@@ -698,6 +682,29 @@ def cli_build(args):
 
 
 # ---------------------------------------------------------------- mix
+
+def mix_entry(by_id, parts, new_id):
+    """A new sets.json entry from named parts ({component: set id}; by_id: {set id: entry}). The base is a copy of
+    the entry that gives the first part in registration order; each part brings its component's identity keys and
+    entry keys from its set (a key the set lacks is dropped). Pure: the inputs are not changed."""
+    first = next(c for c in components.names() if c in parts)
+    base = copy.deepcopy(by_id[parts[first]])
+    ident = base.setdefault("identity", {})
+    for comp, sid in parts.items():
+        spec, src = components.get(comp), by_id[sid]
+        for owner, source, keys in ((ident, src.get("identity") or {}, spec.identity_keys),
+                                    (base, src, spec.entry_keys)):
+            for k in keys:
+                if k in source:
+                    owner[k] = copy.deepcopy(source[k])
+                else:
+                    owner.pop(k, None)
+    names = ", ".join(f"{c} from {s}" for c, s in parts.items())
+    ident["set"] = dict(ident.get("set") or {}, id=new_id, recommended=False,
+                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)",
+                        differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
+    return base
+
 
 def cli_mix(args):
     """New set from named parts: A:logo A:type B:palette --as D. The logo is re-coloured with D's palette."""
@@ -719,31 +726,22 @@ def cli_mix(args):
     parts = {}
     for p in args.parts:
         sid, _, comp = p.partition(":")
-        if sid.upper() not in by_id or comp not in identitylib.COMPONENTS:
-            print(f"error: {p!r}: use SET:logo|type|palette with an existing set", file=sys.stderr)
+        if sid.upper() not in by_id or comp not in components.names("set"):
+            print(f"error: {p!r}: use SET:{'|'.join(components.names('set'))} with an existing set",
+                  file=sys.stderr)
             return 2
         parts[comp] = sid.upper()
-    base = json.loads(json.dumps(by_id[parts.get("logo") or parts.get("type") or parts.get("palette")]))
-    ident = base["identity"]
-    for comp, sid in parts.items():
-        src = by_id[sid]
-        if comp == "logo":
-            ident["logo"] = json.loads(json.dumps(src["identity"].get("logo")))
-            base["symbol_svg"], base["symbol_small_svg"] = src.get("symbol_svg"), src.get("symbol_small_svg")
-        elif comp == "type":
-            ident["type"] = json.loads(json.dumps(src["identity"].get("type")))
-        else:
-            base["palette"] = json.loads(json.dumps(src.get("palette")))
-            ident["palette_build"] = json.loads(json.dumps(src["identity"].get("palette_build") or {}))
+    base = mix_entry(by_id, parts, new_id)
     names = ", ".join(f"{c} from {s}" for c, s in parts.items())
-    ident["set"] = dict(ident.get("set") or {}, id=new_id, recommended=False,
-                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)",
-                        differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
     draft["sets"].append(base)
     _write_json(path, draft)
     mixed = finding("cohesion.mixed", "cohesion", "warn",
                     f"set {new_id} mixes parts ({names}); the mechanism may no longer hold")
-    states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
+    try:
+        states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
+    except draft_sync.DraftError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     text, failed = _summary(states, board, site_line)
     print(text)
     return 1 if failed else 0
@@ -789,8 +787,15 @@ def cli_critique(args):
             except Exception as e:  # noqa: BLE001
                 findings.append(finding("type.audit", "type", "gate", f"{fam}: {e}"))
     if args.palette:
-        code, msg = _run("palette_audit.py", [args.palette, "--format", "summary"])
-        findings.append(finding("palette.audit", "palette", "gate" if code else "info", msg[:600]))
+        import palette_audit
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                pal = colorlib.load_palette(args.palette, partial=True)
+                audit = palette_audit.audit_palette(pal, grounds=[])
+            msg, sev = palette_audit.summary_text(pal, audit).strip(), "info" if audit["passed"] else "gate"
+        except colorlib.PaletteError as exc:
+            msg, sev = f"error: {exc}", "gate"
+        findings.append(finding("palette.audit", "palette", sev, msg[:600]))
     if args.logo:
         import logolib
         with open(args.logo, encoding="utf-8") as fh:

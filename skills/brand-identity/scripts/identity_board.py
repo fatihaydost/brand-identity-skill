@@ -28,6 +28,7 @@ if __name__ == "__main__":
     import pydeps  # noqa: E402
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
+import components  # noqa: E402
 import freshness  # noqa: E402
 import identity_card  # noqa: E402
 import identitylib  # noqa: E402
@@ -35,7 +36,6 @@ import presentlib as pl  # noqa: E402
 import render_png  # noqa: E402
 
 e = pl.e
-COMP_KEY = {"logo": "board.col.logo", "type": "board.col.type", "palette": "board.col.palette"}
 
 
 def _num_word(t, n):
@@ -65,37 +65,55 @@ def table_components(infos):
 
 
 def cell_component(info, comp, t=None):
+    """The table cell of a component (its table_cell hook; "" without one)."""
     t = t or pl.strings(info)
-    ident, pal = info["identity"], info["palette"]
-    if comp == "logo":
-        lg = ident.get("logo") or {}
-        kind = t.word("logo_type", lg.get("type") or "", (lg.get("type") or "").replace("+", " + "))
-        return f"{kind}: {lg.get('concept') or ''}".strip(": ")
-    if comp == "type":
-        ty = ident.get("type") or {}
-        d, tx = ty.get("display") or {}, ty.get("text") or {}
-        dw = "/".join(str(w) for w in d.get("weights") or [])
-        tw = "/".join(str(w) for w in tx.get("weights") or [])
-        m = ty.get("mono") or {}
-        mono = (f" + {t('board.mono')} {m.get('family', '?')} {'/'.join(str(w) for w in m.get('weights') or [])}"
-                if m.get("family") else "")
-        pm = ty.get("pairing_mode") or ""
-        return (f"{d.get('family', '?')} {dw} + {tx.get('family', '?')} {tw}{mono} "
-                f"({t.word('pairing', pm, pm.replace('-', ' '))})")
-    if comp == "palette":
-        if not pal:
-            return t("board.not_built")
-        lt = pal["modes"]["light"]
-        feels = ", ".join(pal.get("feels") or [])
-        hexes = []
-        for role in ("primary", "accent"):
-            bc = pl.brand_colour(pal, role, lt.get(role))
-            if bc:
-                hexes.append(f"{bc['name'] + ' ' if bc['name'] else ''}{bc['hex']}")
-            elif lt.get(role):
-                hexes.append(lt[role])
-        return f"{pal.get('name') or ''}: {' + '.join(hexes)}" + (f"; {feels}" if feels else "")
-    return ""
+    spec = components.get(comp)
+    return spec.table_cell(info, t) if spec.table_cell else ""
+
+
+def cell_logo(info, t):
+    lg = info["identity"].get("logo") or {}
+    kind = t.word("logo_type", lg.get("type") or "", (lg.get("type") or "").replace("+", " + "))
+    return f"{kind}: {lg.get('concept') or ''}".strip(": ")
+
+
+def cell_type(info, t):
+    ty = info["identity"].get("type") or {}
+    d, tx = ty.get("display") or {}, ty.get("text") or {}
+    dw = "/".join(str(w) for w in d.get("weights") or [])
+    tw = "/".join(str(w) for w in tx.get("weights") or [])
+    m = ty.get("mono") or {}
+    mono = (f" + {t('board.mono')} {m.get('family', '?')} {'/'.join(str(w) for w in m.get('weights') or [])}"
+            if m.get("family") else "")
+    pm = ty.get("pairing_mode") or ""
+    return (f"{d.get('family', '?')} {dw} + {tx.get('family', '?')} {tw}{mono} "
+            f"({t.word('pairing', pm, pm.replace('-', ' '))})")
+
+
+def cell_palette(info, t):
+    pal = info["palette"]
+    if not pal:
+        return t("board.not_built")
+    lt = pal["modes"]["light"]
+    feels = ", ".join(pal.get("feels") or [])
+    hexes = []
+    for role in ("primary", "accent"):
+        bc = pl.brand_colour(pal, role, lt.get(role))
+        if bc:
+            hexes.append(f"{bc['name'] + ' ' if bc['name'] else ''}{bc['hex']}")
+        elif lt.get(role):
+            hexes.append(lt[role])
+    return f"{pal.get('name') or ''}: {' + '.join(hexes)}" + (f"; {feels}" if feels else "")
+
+
+def cell_palette_html(info, t):
+    """The palette cell with swatches of primary, accent and text in front (HTML table)."""
+    txt = e(cell_palette(info, t))
+    if not info["palette"]:
+        return txt
+    lt = info["palette"]["modes"]["light"]
+    sw = "".join(f'<i class="sw" style="background:{lt[k]}"></i>' for k in ("primary", "accent", "text") if lt.get(k))
+    return sw + " " + txt
 
 
 def risks(info, card_findings, t=None):
@@ -134,7 +152,7 @@ def _md(s):
 
 
 def _head(t, comps):
-    return ([t("board.col.set"), t("board.col.mechanism")] + [t(COMP_KEY[c]) for c in comps]
+    return ([t("board.col.set"), t("board.col.mechanism")] + [t(f"board.col.{c}") for c in comps]
             + [t("board.col.differs"), t("board.col.risks")])
 
 
@@ -167,12 +185,8 @@ def table_html(infos, results, t=None):
         tds = [f"<td>{e(st['id'])} · {e(st.get('name') or '')}</td>",
                f'<td style="width:24%">{e(st.get("mechanism") or "")}</td>']
         for c in comps:
-            txt = e(cell_component(info, c, t))
-            if c == "palette" and info["palette"]:
-                lt = info["palette"]["modes"]["light"]
-                sw = "".join(f'<i class="sw" style="background:{lt[k]}"></i>' for k in ("primary", "accent", "text")
-                             if lt.get(k))
-                txt = sw + " " + txt
+            spec = components.get(c)
+            txt = spec.table_cell_html(info, t) if spec.table_cell_html else e(cell_component(info, c, t))
             tds.append(f"<td>{txt}</td>")
         tds.append(f"<td>{e(st.get('differs_by') or '')}</td>")
         rk = "<br>".join(f'<span class="{"g" if k == "gate" else ""}">{e(x)}</span>'

@@ -463,6 +463,36 @@ class Exit(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class DraftErrorsAfterACachedBuild(unittest.TestCase):
+    """An error that comes from another entry or the top level of sets.json is not in a set's inputs hash; a set
+    whose record carries one is built and gated, not taken from its build record."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work, self.env, self.draft = make_work(self.tmp, 2)
+        first = run_brand("build", self.work, env=self.env)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+
+    def test_a_duplicate_set_id_gates_after_a_build(self):
+        copy_a = json.loads(json.dumps(self.draft["sets"][0]))
+        copy_a["identity"]["set"]["name"] += " II"
+        self.assertEqual(copy_a["identity"]["set"]["id"], "A")
+        self.draft["sets"].append(copy_a)
+        write_draft(self.work, self.draft)
+        r = run_brand("build", self.work, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("is used by sets[0] too", r.stdout)
+
+    def test_a_wrong_sets_schema_gates_after_a_build(self):
+        self.draft["schema"] = "brand-identity/sets@0"
+        write_draft(self.work, self.draft)
+        r = run_brand("build", self.work, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("sets: schema: must be 'brand-identity/sets@1'", r.stdout)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
 class MalformedRecord(unittest.TestCase):
     def test_malformed_build_record_counts_as_stale(self):
         tmp = tempfile.mkdtemp()

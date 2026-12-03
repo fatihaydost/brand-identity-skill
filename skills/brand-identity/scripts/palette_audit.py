@@ -649,6 +649,25 @@ def audit_palette(pal, partial=False, grounds=None, context="standalone"):
     return audit
 
 
+def audit_file(path, context="standalone", grounds=None):
+    """`palette_audit.py PATH --context CONTEXT --write` in process: load, audit, store the audit object under
+    "audit" in the file. Returns the audit object. Raises colorlib.PaletteError on an unreadable palette."""
+    pal = cl.load_palette(path, partial=True)
+    audit = audit_palette(pal, grounds=grounds or [], context=context)
+    write_audit(path, audit)
+    return audit
+
+
+def write_audit(path, audit):
+    """Store the audit object under "audit" in the palette file, keeping the rest of its JSON as it is."""
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+    raw["audit"] = audit
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(raw, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+
+
 def slug_id(name):
     return "".join(ch if ch.isalnum() else "-" for ch in str(name).lower()).strip("-") or "ground"
 
@@ -838,12 +857,7 @@ def main(argv=None):
         return 2
     audit = audit_palette(pal, partial=bool(args.colors) or args.partial, grounds=grounds, context=args.context)
     if args.write:
-        with open(args.palette, encoding="utf-8") as fh:
-            raw = json.load(fh)
-        raw["audit"] = audit
-        with open(args.palette, "w", encoding="utf-8") as fh:
-            json.dump(raw, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
+        write_audit(args.palette, audit)
         log(f"audit written to {args.palette}")
     fmt = "json" if args.json else "md" if args.full else args.format or "summary"
     if fmt == "json":

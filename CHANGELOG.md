@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Contract errors in one run:** `build` and `logos` report every contract problem of identity.json, sets.json
+  and brief.json at once, one line per problem, instead of stopping at the first one.
+- **`brief.json` is checked and applied:** the brief is validated, and a component mode or source edited by hand in
+  brief.json is applied to every set in the next build (issue #9, item 1).
+- **Keys removed from `sets.json`:** a key deleted from a set's draft no longer stays in its identity.json.
+- **One gate per error:** the same contract problem is no longer printed as two gates (`identity.contract` and
+  `identity.sync`).
+- **Kit per target:** `kit --only a,b` and `kit --skip a,b` rebuild just the chosen kit targets (`pages`, `fonts`,
+  `tokens`, `logo`), and say which of the others are stale. A plain `kit` rebuilds alone a target whose file is
+  missing or whose step failed; any input change still rebuilds every target, since they share one inputs hash.
+- **Set ids:** an explicit set id in `sets.json` that is not one capital letter A-Z stops `logos`, `build` and `mix`
+  (exit 2, the entry named) before anything is written; such an id used to name a folder, even outside the work
+  folder. Two sets with the same id are a gate in every build, also after a build that was up to date.
+- **`mix`:** taking a set's logo also takes its wordmark detail, app icon and misuse drawings.
+- **Cliché reasons:** a `defaults_used` reason counts only when it names the flagged default by its full id or one of
+  its aliases; a name that merely contains it (`my-hexagon-nodes-idea`) no longer silences the warning.
+- **Kept components:** a tool crash while building a kept component now marks the card FAILED with its error gate
+  instead of being hidden.
+- **Broken `brief.json`:** a brief that is not valid JSON is a gate on each set with the file, line and column,
+  instead of a traceback.
 - **CI:** every PR runs a fast gate (Ubuntu, Python 3.13: unit tests without a browser, the smoke test with
   `claude plugin validate --strict`, the eval case check), then a platform proof in four cells (Ubuntu with Python
   3.10 and 3.13, macOS and Windows with 3.13): all unit tests with Chrome, run in parallel with pytest-xdist, and an

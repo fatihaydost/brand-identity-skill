@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -750,6 +751,38 @@ class TestCLI(unittest.TestCase):
         self.assertIn("seed", r.stderr)
         r = self.run_cli("#1f5f7a", "--neutral-chroma", "0.2")
         self.assertEqual(r.returncode, 2)
+
+
+
+class TestBuildFromOptions(unittest.TestCase):
+    """build_from_options: the in-process form of `palette_build.py --from partial.json <options>`."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "skills", "brand-identity", "templates", "sets.example.json"),
+                  encoding="utf-8") as fh:
+            self.partial = json.load(fh)["sets"][0]["palette"]
+        self.tmp = tempfile.mkdtemp(prefix="bi-pbopts-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_build_from_options_matches_the_cli(self):
+        partial = self.partial
+        untouched_copy = json.loads(json.dumps(partial))
+        p, ref = os.path.join(self.tmp, "partial.json"), os.path.join(self.tmp, "ref.json")
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(partial, fh)
+        opts = {"dark_bg": "neutral-900", "extra": ["#7b4b2a:Cocoa"]}
+        subprocess.run([sys.executable, os.path.join(SCRIPTS, "palette_build.py"), "--from", p, "-o", ref, "-q",
+                        "--dark-bg", "neutral-900", "--extra", "#7b4b2a:Cocoa"],
+                       check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        with contextlib.redirect_stderr(io.StringIO()):
+            built = pb.build_from_options(partial, opts)
+        with open(ref, encoding="utf-8") as fh:
+            self.assertEqual(built, json.load(fh))
+        self.assertEqual(partial, untouched_copy)
+
+    def test_build_from_options_names_a_bad_option(self):
+        with self.assertRaisesRegex(pb.BuildError, "neutral.chroma"):
+            pb.build_from_options(self.partial, {"neutral_chroma": 0.9})
 
 
 if __name__ == "__main__":

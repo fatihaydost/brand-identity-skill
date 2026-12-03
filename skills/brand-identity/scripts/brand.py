@@ -33,7 +33,9 @@ import pydeps  # noqa: E402
 if __name__ == "__main__":
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
+import components  # noqa: E402
 import identitylib  # noqa: E402
+import targets  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
 
@@ -166,7 +168,8 @@ def _sentences(values):
 
 
 def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc_lang=None):
-    comps = {c: _component(states.get(c, "new"), (sources or {}).get(c)) for c in identitylib.COMPONENTS}
+    comps = {c: identitylib.component_entry(states.get(c, "new"), (sources or {}).get(c))
+             for c in components.names("set")}
     return {
         "schema": identitylib.SCHEMA,
         "brand": {"name": brand, "tagline": "", "languages": languages, "doc_lang": doc_lang or languages[0],
@@ -178,12 +181,6 @@ def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc
         "type": None, "logo": None, "palette": "palette.json",
         "defaults_used": [], "rationale": [], "derived": [], "audit": None,
     }
-
-
-def _component(mode, source):
-    """One components entry as a fresh init writes it: keep -> fixed, none -> not_applicable, else proposed."""
-    return {"mode": mode, "status": "fixed" if mode == "keep" else
-            ("not_applicable" if mode == "none" else "proposed"), "source": source, "sha256": None}
 
 
 def _sync_components(path, states, sources):
@@ -201,12 +198,12 @@ def _sync_components(path, states, sources):
         return [f"warn: {path} not updated: expected a JSON object"]
     comps = data.get("components") if isinstance(data.get("components"), dict) else {}
     lines = []
-    for c in identitylib.COMPONENTS:
+    for c in components.names("set"):
         mode, source = states.get(c, "new"), sources.get(c)
         old = comps.get(c) if isinstance(comps.get(c), dict) else {}
         if old.get("mode") == mode and old.get("source") == source:
             continue
-        comps[c] = _component(mode, source)
+        comps[c] = identitylib.component_entry(mode, source)
         if old.get("mode") != mode:
             lines.append(f"{c} {old.get('mode')} -> {mode}")
         if old.get("source") != source:
@@ -234,12 +231,13 @@ def _read_brief(path):
 def cmd_init(args):
     if not 1 <= args.sets <= 4:
         _fail("--sets must be 1..4 (3 is the default; 4 is outside the token budget)")
+    names = components.names("set")
     states = {}
     for item in args.state or []:
         comp, _, mode = item.partition("=")
-        if comp not in identitylib.COMPONENTS or mode not in identitylib.MODES:
-            _fail(f"--state {item!r}: use component=mode with component in {identitylib.COMPONENTS} "
-                  f"and mode in {identitylib.MODES}")
+        if comp not in names or mode not in components.get(comp).modes:
+            modes = components.get(comp).modes if comp in names else identitylib.MODES
+            _fail(f"--state {item!r}: use component=mode with component in {names} and mode in {modes}")
         states[comp] = mode
     work = os.path.abspath(os.path.join(args.root, slugify(args.name)))
     old_brief = _read_brief(os.path.join(work, "brief.json"))
@@ -251,23 +249,22 @@ def cmd_init(args):
     try:
         identitylib.validate_identity({"schema": identitylib.SCHEMA, "brand": {"name": args.name, "doc_lang": doc_lang},
                                        "set": {"id": "A"}, "components": {c: {"mode": "new", "status": "proposed"}
-                                                                          for c in identitylib.COMPONENTS}}, partial=True)
+                                                                          for c in names}}, partial=True)
     except identitylib.IdentityError as exc:
         _fail(f"--doc-lang {doc_lang!r}: {exc}")
     os.makedirs(os.path.join(work, ".cache"), exist_ok=True)
     named_sources = {}
     for item in args.source or []:
         comp, _, val = item.partition("=")
-        if comp not in identitylib.COMPONENTS or not val:
-            _fail(f"--source {item!r}: use logo=path, type=path or palette=path|#hex,#hex")
+        if comp not in names or not val:
+            _fail(f"--source {item!r}: use component=path with component in {names} (palette=#hex,#hex too)")
         named_sources[comp] = _source_path(comp, val, work)
     # Components not named on this command line keep their state and source from the existing brief.
     old_comps = old_brief.get("components") if isinstance(old_brief.get("components"), dict) else {}
     old_sources = old_brief.get("sources") if isinstance(old_brief.get("sources"), dict) else {}
-    states = {**{c: m for c, m in old_comps.items() if c in identitylib.COMPONENTS and m in identitylib.MODES},
-              **states}
-    sources = {**{c: v for c, v in old_sources.items() if c in identitylib.COMPONENTS and v}, **named_sources}
-    comps = {c: states.get(c, "new") for c in identitylib.COMPONENTS}
+    states = {**{c: m for c, m in old_comps.items() if c in names and m in components.get(c).modes}, **states}
+    sources = {**{c: v for c, v in old_sources.items() if c in names and v}, **named_sources}
+    comps = {c: states.get(c, "new") for c in names}
     sentence = _sentences(args.sentence)
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]  # noqa: E731
     brief = {"schema": identitylib.BRIEF_SCHEMA, "brand": args.name, "tagline": args.tagline or "",
@@ -343,13 +340,14 @@ def build_parser():
     p.add_argument("--competitors", help="comma list of names or URLs")
     p.add_argument("--sentence", action="append",
                    help="real brand copy for specimens and mocks; per language: --sentence en='...' --sentence pt='...'")
+    names = "|".join(components.names("set"))
     p.add_argument("--source", action="append", metavar="COMPONENT=PATH",
-                   help="existing asset for keep/refresh/none: logo=file.svg, type=font file, "
-                        "palette=palette.json or palette=#hex,#hex")
+                   help=f"existing asset for keep/refresh/none, COMPONENT one of {names}: logo=file.svg, "
+                        "type=font file, palette=palette.json or palette=#hex,#hex")
     p.add_argument("--nav", help="comma list of 3-4 menu words for the site-header mock, e.g. 'Menu,Visit,Story'")
     p.add_argument("--cta", help="call-to-action label for the mock, e.g. 'Book a table'")
     p.add_argument("--state", action="append", metavar="COMPONENT=MODE",
-                   help="logo|type|palette = new|refresh|keep|none (repeatable; default new)")
+                   help=f"{names} = new|refresh|keep|none (repeatable; default new)")
     p.add_argument("--root", default="brand-identity")
     p.add_argument("--force", action="store_true",
                    help="rewrite brief.json and the component modes of every set in an existing work folder")
@@ -405,6 +403,10 @@ def build_parser():
     p = sub.add_parser("kit", help="brand guidelines kit for the chosen set")
     p.add_argument("set_dir")
     p.add_argument("--full", action="store_true")
+    kit_targets = ", ".join(targets.names("kit"))
+    sel = p.add_mutually_exclusive_group()
+    sel.add_argument("--only", metavar="A,B", help=f"rebuild only these kit targets ({kit_targets})")
+    sel.add_argument("--skip", metavar="A,B", help=f"rebuild every kit target but these ({kit_targets})")
     p.set_defaults(func=_delegate("kit_build", "cli_kit", "brand.py kit"))
 
     p = sub.add_parser("critique", help="audit an existing identity")

@@ -7,7 +7,7 @@ What it checks, in order:
   * manifests: every agent manifest names the plugin and carries one shared version; agents/openai.yaml exists;
   * the agents' own validators (claude / agy plugin validate --strict) when their CLIs are on PATH;
   * SKILL.md: frontmatter, size <= 8 KB, description <= 600 characters, every named path exists;
-  * references: docs/architecture.md section 8 byte caps, for the cards that exist;
+  * references: byte caps from tools/reference_caps.json, for the cards that exist;
   * no removed flags or files in the skill;
   * every script that has a command line answers --help; every tool does too;
   * the example palette and identity validate;

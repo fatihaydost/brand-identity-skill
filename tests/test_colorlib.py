@@ -263,6 +263,18 @@ class TestPaletteContract(unittest.TestCase):
         self._expect(lambda d: d["brand"][0].update(source="guessed"), "brand[0].source")
         self._expect(lambda d: d["rationale"].append({"claim": "x", "evidence": "vibes"}), "rationale[3].evidence")
 
+    def test_evidence_list_is_shared(self):
+        for ev in ("measured", "judgement"):
+            with self.subTest(evidence=ev):
+                data = copy.deepcopy(self.good)
+                data["rationale"][0]["evidence"] = ev
+                cl.validate_palette(data)
+        data = copy.deepcopy(self.good)
+        data["rationale"][0]["evidence"] = "vibes"
+        with self.assertRaises(cl.PaletteError) as cm:
+            cl.validate_palette(data)
+        self.assertIn("rationale[0].evidence", str(cm.exception))
+
     def test_extended_and_feels_contract(self):
         self.assertEqual(len(self.good["extended"]), 3)
         self._expect(lambda d: d["extended"][1].update(id="ext-7"), "extended[1].id")

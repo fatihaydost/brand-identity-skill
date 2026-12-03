@@ -40,6 +40,7 @@ if __name__ == "__main__":
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import colorlib  # noqa: E402
+import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
 import logolib  # noqa: E402
 from identitylib import finding  # noqa: E402
@@ -204,14 +205,6 @@ def cliches(report):
             if max(gaps) - min(gaps) <= 3.0:
                 hits.append(("radial-swirl", f"{n} rotated copies around ({cx:g}, {cy:g})"))
     return hits
-
-
-def _default_entry(identity, tag):
-    for item in identity.get("defaults_used") or []:
-        iid = str(item.get("id", ""))
-        if iid == tag or tag in iid:
-            return item
-    return None
 
 
 # ---------------------------------------------------------------- the audit
@@ -578,7 +571,7 @@ def audit(identity, palette, build_dir):
                           "apart (tolerance to calibrate)", fix="make repeated parts share one exact value"))
         # 12. category cliches (warn; gate if declared in defaults_used without a why)
         for tag, evidence in cliches(rep):
-            entry = _default_entry(identity, tag)
+            entry = identitylib.default_reason(identity, tag)
             if entry is None:
                 out.append(_f("logo.cliche", "warn", f"{tag}: {evidence}", measured=tag,
                               threshold="detector heuristic, uncalibrated",
@@ -674,7 +667,7 @@ def kept_logo(identity, palette, set_dir):
 
 
 def build_set(rec):
-    """Build and audit one synced set record (from logolib.sync_symbols). Returns (manifest or None, findings)."""
+    """Build and audit one synced set record (from draft_sync.sync). Returns (manifest or None, findings)."""
     findings = [_f("logo.sync", "warn", e) for e in rec.get("errors", [])]
     identity, palette = rec["identity"], rec["palette"]
     build_dir = os.path.join(rec["set_dir"], "logo", "build")
@@ -913,8 +906,8 @@ def cli_logos(args):
     work = os.path.abspath(args.work)
     sets = [s for s in (getattr(args, "sets", None) or "").split(",") if s.strip()] or None
     try:
-        records = logolib.sync_symbols(work, sets)
-    except logolib.LogoError as e:
+        records = draft_sync.sync(work, sets)
+    except draft_sync.DraftError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     if not records:
@@ -926,7 +919,7 @@ def cli_logos(args):
     if sets:  # the sheet always shows every set; the others from their last build
         built = {r["id"]: r for r in records}
         sheet_records = []
-        for rec in logolib.sync_symbols(work, None, write=False):
+        for rec in draft_sync.sync(work, None, write=False):
             if rec["id"] in built:
                 sheet_records.append(built[rec["id"]])
                 continue
