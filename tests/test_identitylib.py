@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -270,6 +271,85 @@ class MultiError(unittest.TestCase):
         for line in lines[1:]:
             self.assertTrue(line.startswith("  "), line)
         self.assertEqual(len(cm.exception.problems), 4)
+
+
+V1_BRIEF = {"schema": "brand-identity/brief@1", "brand": "Ferrow", "tagline": "", "site": None, "languages": ["en"],
+            "doc_lang": "en", "numbers": True, "components": {"logo": "new", "type": "new", "palette": "new"},
+            "sources": {}, "sets": 3, "sector": "", "audience": "", "attributes": [], "competitors": [], "axes": [],
+            "copy": {"sentence": "", "nav": [], "cta": ""}}     # what v1.0.0-v1.1.1 `init` wrote
+
+
+class EvidenceList(unittest.TestCase):
+    def test_popular_unsupported_is_valid_in_an_identity(self):
+        d = example()
+        d["rationale"] = [{"claim": "c", "evidence": "popular-unsupported"}]
+        self.assertEqual(identitylib.identity_problems(d), [])
+
+
+class BriefContract(unittest.TestCase):
+    def test_a_published_brief_is_valid(self):
+        self.assertEqual(identitylib.brief_problems(V1_BRIEF), [])
+        self.assertEqual(identitylib.brief_problems({"schema": V1_BRIEF["schema"], "brand": "Ferrow"}), [])
+
+    def test_every_problem_is_listed(self):
+        b = dict(V1_BRIEF, languages="en", sets=9, components={"logo": "maybe", "icon": "new"}, sources={"type": ""})
+        self.assertEqual([p.path for p in identitylib.brief_problems(b)],
+                         ["languages", "components.logo", "components.icon", "sources.type", "sets"])
+
+    def test_not_an_object(self):
+        self.assertEqual([p.path for p in identitylib.brief_problems("x")], ["brief"])
+
+
+class SetsContract(unittest.TestCase):
+    def draft(self, *ids):
+        return {"schema": "brand-identity/sets@1",
+                "sets": [{"identity": {"set": {"id": i}}, "palette": None, "symbol_svg": None} for i in ids]}
+
+    def test_set_id_of(self):
+        self.assertEqual(identitylib.set_id_of({"identity": {"set": {"id": "C"}}}, 0), "C")
+        self.assertEqual(identitylib.set_id_of({"identity": {}}, 1), "B")
+        self.assertEqual(identitylib.set_id_of(None, 2), "C")
+
+    def test_duplicate_and_bad_ids(self):
+        self.assertEqual([p.path for p in identitylib.sets_problems(self.draft("A", "A", "aa"))],
+                         ["sets[0].identity.set.id", "sets[1].identity.set.id", "sets[2].identity.set.id"])
+
+    def test_shape(self):
+        d = self.draft("A")
+        d["sets"][0].update(palette="x", symbol_svg=3, misuse_svgs=[])
+        self.assertEqual([p.path for p in identitylib.sets_problems(d)],
+                         ["sets[0].palette", "sets[0].symbol_svg", "sets[0].misuse_svgs"])
+        self.assertEqual([p.path for p in identitylib.sets_problems({"schema": d["schema"], "sets": []})], ["sets"])
+
+
+class Upcast(unittest.TestCase):
+    def test_current_schema_is_returned_as_is(self):
+        d = example()
+        self.assertIs(identitylib.upcast("identity", d), d)
+
+    def test_a_registered_step_runs_in_memory_and_the_file_is_not_rewritten(self):
+        step = lambda d: dict(d, schema=identitylib.SCHEMA)  # noqa: E731
+        old = example()
+        old["schema"] = "brand-identity/identity@0"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "identity.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(old, fh)
+            with open(path, "rb") as fh:
+                before = fh.read()
+            with mock.patch.dict(identitylib.UPCASTS, {("identity", "brand-identity/identity@0"): step}):
+                self.assertEqual(identitylib.load_identity(path)["schema"], identitylib.SCHEMA)
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), before)
+
+    def test_pre_release_and_newer_formats_say_what_to_do(self):
+        with self.assertRaisesRegex(identitylib.IdentityError, "brand-color"):
+            identitylib.upcast("palette", {"schema": "brand-color/palette@1"})
+        with self.assertRaisesRegex(identitylib.IdentityError, "update the skill"):
+            identitylib.upcast("sets", {"schema": "brand-identity/sets@2"})
+
+    def test_non_objects_pass_through(self):
+        self.assertEqual(identitylib.upcast("brief", []), [])
 
 
 if __name__ == "__main__":

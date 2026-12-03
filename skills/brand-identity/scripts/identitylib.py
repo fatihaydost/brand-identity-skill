@@ -7,19 +7,23 @@ values are never hand-copied between files. See docs/architecture.md section 3.
 
 Public API (names are a contract, docs/architecture.md section 11):
   load_identity, save_identity, validate_identity, identity_problems, Problem, set_dirs, work_dir_of, finding,
-  IdentityError,
+  IdentityError, brief_problems, sets_problems, set_id_of, upcast, UPCASTS, SCHEMAS, EVIDENCE,
   SCHEMA, COMPONENTS, MODES, STATUSES, AXES, LOGO_TYPES, PAIRING_MODES, FONT_SOURCES.
 Standard library only.
 """
+import copy
 import json
 import os
 import re
 from typing import NamedTuple
 
+import colorlib
+
 __all__ = [
     "load_identity", "save_identity", "validate_identity", "identity_problems", "Problem", "set_dirs", "work_dir_of", "IdentityError",
     "finding", "SCHEMA", "AUDIT_SCHEMA", "BRIEF_SCHEMA", "SETS_SCHEMA", "SEVERITIES", "FINDING_COMPONENTS", "COMPONENTS", "MODES", "STATUSES", "AXES", "LOGO_TYPES", "PAIRING_MODES", "FONT_SOURCES",
-    "MISUSE_GENERIC", "MISUSE_DEFAULT",
+    "MISUSE_GENERIC", "MISUSE_DEFAULT", "EVIDENCE", "SCHEMAS", "UPCASTS", "brief_problems", "sets_problems",
+    "set_id_of", "upcast",
 ]
 
 SCHEMA = "brand-identity/identity@1"
@@ -40,7 +44,7 @@ PAIRING_MODES = ("single-family", "superfamily", "contrast", "same-designer", "d
 FONT_SOURCES = ("google", "fontshare", "commercial", "user")
 CASES = ("as-is", "upper", "lower")
 LOCKUPS = ("horizontal", "stacked")
-EVIDENCE = ("strong", "limited", "practice", "measured", "judgement")  # measured: a script or site reading
+EVIDENCE = colorlib.EVIDENCE  # one list for identity.json and palette.json rationale
 CLEAR_SPACE_UNITS = ("cap-height", "symbol-half", "x-height")
 # Kit misuse page (docs/architecture.md section 7.3): generic items the kit draws from the real logo. crowd = clear
 # space broken by a neighbour; rearrange = symbol and wordmark swapped/rescaled (symbol+wordmark logos only).
@@ -53,6 +57,12 @@ SEVERITIES = ("gate", "warn", "info")
 FINDING_COMPONENTS = ("logo", "type", "palette", "cohesion", "card", "kit", "site")
 BRIEF_SCHEMA = "brand-identity/brief@1"
 SETS_SCHEMA = "brand-identity/sets@1"
+SCHEMAS = {"identity": SCHEMA, "brief": BRIEF_SCHEMA, "sets": SETS_SCHEMA, "palette": "brand-identity/palette@1"}
+# (kind, old schema) -> a step that returns the data in the next schema version. Empty in v1.2: the formats
+# published in v1.0.0-v1.1.1 are the current ones.
+UPCASTS = {}
+SETS_MAX = 26
+SET_SVG_FIELDS = ("symbol_svg", "symbol_small_svg", "wordmark_detail_svg", "app_icon_svg")
 
 _SET_ID = re.compile(r"^[A-Z]$")
 
@@ -330,6 +340,128 @@ def validate_identity(data, partial=False):
     return data
 
 
+def _is_lang(v):
+    return isinstance(v, str) and bool(_LANG_CODE.match(v))
+
+
+def _is_str_list(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def brief_problems(data):
+    """Every contract violation of brief.json, in document order; [] when valid. Unknown keys are not errors."""
+    col = _Collector()
+    need = col.need
+    if not need(isinstance(data, dict), "brief", "must be a JSON object"):
+        return col.problems
+    need(data.get("schema") == BRIEF_SCHEMA, "schema", f"must be {BRIEF_SCHEMA!r}")
+    need(_is_str(data.get("brand")), "brand", "required non-empty string")
+    if "languages" in data:
+        langs = data["languages"]
+        need(isinstance(langs, list) and langs and all(_is_lang(x) for x in langs), "languages",
+             "non-empty list of language codes, e.g. [\"en\", \"tr\"]")
+    if "doc_lang" in data:
+        need(_is_lang(data["doc_lang"]), "doc_lang", "language code (BCP-47, e.g. \"tr\")")
+    if "numbers" in data:
+        need(isinstance(data["numbers"], bool), "numbers", "true or false")
+    if "site" in data:
+        need(data["site"] is None or isinstance(data["site"], str), "site", "a URL or folder path, or null")
+    for key in ("tagline", "sector", "audience"):
+        if key in data:
+            need(isinstance(data[key], str), key, "must be a string")
+    for key in ("attributes", "competitors", "axes"):
+        if key in data:
+            need(_is_str_list(data[key]), key, "must be a list of strings")
+    if "components" in data and need(isinstance(data["components"], dict), "components", "must be an object"):
+        for c, mode in data["components"].items():
+            if need(c in COMPONENTS, f"components.{c}", f"unknown component; use one of {', '.join(COMPONENTS)}"):
+                need(mode in MODES, f"components.{c}", f"must be one of {', '.join(MODES)}")
+    if "sources" in data and need(isinstance(data["sources"], dict), "sources", "must be an object"):
+        for c, src in data["sources"].items():
+            if need(c in COMPONENTS, f"sources.{c}", f"unknown component; use one of {', '.join(COMPONENTS)}"):
+                need(_is_str(src), f"sources.{c}", "required non-empty string (path or URL of the existing asset)")
+    if "sets" in data:
+        n = data["sets"]
+        need(isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 4, "sets", "integer 1..4")
+    if "copy" in data and need(isinstance(data["copy"], dict), "copy", "must be an object"):
+        cp = data["copy"]
+        if "sentence" in cp:
+            s = cp["sentence"]
+            need(isinstance(s, str) or (isinstance(s, dict) and all(_is_lang(k) and isinstance(v, str)
+                                                                    for k, v in s.items())),
+                 "copy.sentence", "a string, or an object of language code -> string")
+        if "nav" in cp:
+            need(_is_str_list(cp["nav"]), "copy.nav", "must be a list of strings")
+        if "cta" in cp:
+            need(isinstance(cp["cta"], str), "copy.cta", "must be a string")
+    return col.problems
+
+
+def set_id_of(entry, index):
+    """The set id of a sets.json entry: entry.identity.set.id when present, else the letter of its position."""
+    ident = entry.get("identity") if isinstance(entry, dict) else None
+    st = ident.get("set") if isinstance(ident, dict) else None
+    sid = st.get("id") if isinstance(st, dict) else None
+    return sid if sid is not None else chr(ord("A") + index)
+
+
+def sets_problems(draft):
+    """Every shape violation of sets.json (the drafted sets), in document order; [] when valid. Each set's
+    identity is checked by identity_problems after the merge, not here."""
+    col = _Collector()
+    need = col.need
+    if not need(isinstance(draft, dict), "draft", "must be a JSON object"):
+        return col.problems
+    need(draft.get("schema") == SETS_SCHEMA, "schema", f"must be {SETS_SCHEMA!r}")
+    sets = draft.get("sets")
+    if not need(isinstance(sets, list) and 1 <= len(sets) <= SETS_MAX, "sets",
+                f"list of 1-{SETS_MAX} set entries"):
+        return col.problems
+    ids = [set_id_of(e, i) if isinstance(e, dict) and isinstance(e.get("identity"), dict) else None
+           for i, e in enumerate(sets)]
+    for i, entry in enumerate(sets):
+        where = f"sets[{i}]"
+        if not need(isinstance(entry, dict), where, "must be an object"):
+            continue
+        if need(isinstance(entry.get("identity"), dict), f"{where}.identity", "must be an object"):
+            sid = ids[i]
+            if need(isinstance(sid, str) and _SET_ID.match(sid), f"{where}.identity.set.id", "one capital letter A-Z"):
+                other = next((j for j, x in enumerate(ids) if j != i and x == sid), None)
+                need(other is None, f"{where}.identity.set.id", f"{sid!r} is used by sets[{other}] too")
+        need(entry.get("palette") is None or isinstance(entry["palette"], dict), f"{where}.palette",
+             "a palette object or null")
+        for key in SET_SVG_FIELDS:
+            need(entry.get(key) is None or isinstance(entry[key], str), f"{where}.{key}", "SVG text or null")
+        need(entry.get("misuse_svgs") is None or isinstance(entry["misuse_svgs"], dict), f"{where}.misuse_svgs",
+             "an object of file name -> SVG text, or null")
+    return col.problems
+
+
+def upcast(kind, data):
+    """Bring data of one contract kind (a SCHEMAS key) up to the current schema, in memory; the file is never
+    rewritten. Returns the same object when it is current, or not an object / without a schema (the validator
+    reports that). Raises IdentityError for a pre-release brand-color format or a newer brand-identity one."""
+    if not isinstance(data, dict) or "schema" not in data:
+        return data
+    current = SCHEMAS[kind]
+    schema = data["schema"]
+    if schema == current:
+        return data
+    if isinstance(schema, str) and schema.startswith("brand-color/"):
+        raise IdentityError(f"{kind} ({schema}) was written by the pre-release brand-color tool; that format is "
+                            "not read. Start a new work folder with `brand.py init`.")
+    prefix = f"brand-identity/{kind}@"
+    if isinstance(schema, str) and schema.startswith(prefix) and schema[len(prefix):].isdigit() \
+            and int(schema[len(prefix):]) > int(current[len(prefix):]):
+        raise IdentityError(f"{kind} was written by a newer brand-identity ({schema}); update the skill.")
+    if (kind, schema) not in UPCASTS:
+        return data
+    out = copy.deepcopy(data)
+    while out.get("schema") != current and (kind, out.get("schema")) in UPCASTS:
+        out = UPCASTS[(kind, out["schema"])](out)
+    return out
+
+
 def utf8_console():
     """UTF-8 stdout/stderr so summaries with ✔ ✘ · print on Windows consoles (cp1252) when a CLI is called directly."""
     import sys
@@ -363,6 +495,10 @@ def load_identity(path, partial=False):
         raise IdentityError(f"{path}: file not found") from None
     except json.JSONDecodeError as e:
         raise IdentityError(f"{path}: invalid JSON at line {e.lineno} column {e.colno}: {e.msg}") from None
+    try:
+        data = upcast("identity", data)
+    except IdentityError as e:
+        raise IdentityError(f"{path}: {e}") from None
     problems = identity_problems(data, partial=partial)
     if len(problems) == 1:
         raise IdentityError(f"{path}: {problems[0]}", problems)

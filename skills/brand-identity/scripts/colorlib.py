@@ -35,10 +35,12 @@ __all__ = [
     "hex_to_oklab", "hex_to_oklch", "oklch_to_rgb", "oklch_to_hex", "in_gamut", "gamut_map_oklch", "max_chroma",
     "relative_luminance", "contrast_ratio", "best_text_on", "hex_to_lab", "lab_of",
     "delta_e2000", "delta_e2000_lab", "delta_e_ok", "delta_e_ok_lab", "simulate_cvd",
-    "ou_luo_harmony", "hue_entropy", "load_palette", "validate_palette",
+    "ou_luo_harmony", "hue_entropy", "load_palette", "validate_palette", "EVIDENCE",
 ]
 
 SCHEMA_ID = "brand-identity/palette@1"
+# Evidence grades of a rationale claim, shared with identitylib (measured: a script or site reading).
+EVIDENCE = ("strong", "limited", "practice", "measured", "judgement", "popular-unsupported")
 
 # Role keys of palette.json `modes.light` / `modes.dark`, in docs/architecture.md section 3 order.
 ROLE_KEYS = (
@@ -743,8 +745,8 @@ def validate_palette(data, partial=False, source="palette.json"):
         if not isinstance(r, dict) or "claim" not in r:
             fail(f"rationale[{i}]", "expected {claim, evidence, source}")
         ev = r.get("evidence")
-        if ev is not None and ev not in ("strong", "limited", "practice", "popular-unsupported"):
-            fail(f"rationale[{i}].evidence", f"must be strong|limited|practice|popular-unsupported, got {ev!r}")
+        if ev is not None and ev not in EVIDENCE:
+            fail(f"rationale[{i}].evidence", f"must be {'|'.join(EVIDENCE)}, got {ev!r}")
     if data.get("audit") is not None and not isinstance(data["audit"], dict):
         fail("audit", "expected null or an object written by palette_audit.py")
     return data
