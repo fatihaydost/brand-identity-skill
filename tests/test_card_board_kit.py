@@ -20,6 +20,8 @@ SCRIPTS = os.path.join(SKILL, "scripts")
 DEMO = os.path.join(SKILL, "templates", "demo")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fake_components import offline as _offline, restore as _restore  # noqa: E402
 import identity_board as ib  # noqa: E402
 import identity_card as ic  # noqa: E402
 import identitylib  # noqa: E402
@@ -29,22 +31,6 @@ import render_png as rp  # noqa: E402
 
 BROWSER = rp.find_browser()
 HAS_FT = importlib.util.find_spec("fontTools") is not None
-_real_find_spec = importlib.util.find_spec
-_real_typelib = pl._typelib
-
-
-def _offline():
-    """Fixture fonts only (no typelib downloads) and the kit's logo step as if logolib were absent."""
-    pl._typelib = lambda: None
-
-    def find_spec(name, *a, **k):
-        return None if name == "logolib" else _real_find_spec(name, *a, **k)
-    kb.importlib.util.find_spec = find_spec
-
-
-def _restore():
-    kb.importlib.util.find_spec = _real_find_spec
-    pl._typelib = _real_typelib
 
 
 def _copy_demo(tmp):

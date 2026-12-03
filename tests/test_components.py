@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -177,14 +178,18 @@ SYSTEM_SPEC = components.ComponentSpec(
 
 class Presentation(unittest.TestCase):
     """A registered component on the card (block, chip), in the table (column) and in the kit (pages); a copy of
-    the demo set A with a swatchbook added, fixture fonts only."""
+    the demo set A with a swatchbook added, fixture fonts only, no logo step and an empty font cache of its own."""
 
     def setUp(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
-        real = pl._typelib
-        pl._typelib = lambda: None
-        self.addCleanup(setattr, pl, "_typelib", real)
+        fake.offline()
+        self.addCleanup(fake.restore)
+        cache = os.path.join(tmp, "cache")  # its own, cold font cache: never the shared one
+        os.mkdir(cache)
+        env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache})
+        env.start()
+        self.addCleanup(env.stop)
         work = os.path.join(tmp, "ferrow")
         shutil.copytree(DEMO, work)
         self.set_dir = os.path.join(work, "sets", "A")

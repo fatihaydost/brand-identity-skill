@@ -7,6 +7,7 @@ fake target for one block.
         ...   # a TargetSpec of scripts/targets.py, for the kit
 """
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -21,12 +22,33 @@ import brand  # noqa: E402
 import components  # noqa: E402
 import i18nlib  # noqa: E402
 import identitylib  # noqa: E402
+import kit_build  # noqa: E402
+import presentlib  # noqa: E402
 import targets  # noqa: E402
 
 SWATCHBOOK = components.ComponentSpec(name="swatchbook", identity_keys=("swatchbook",))
 # labels a fake component brings when registered() is given none
 LABELS = {"swatchbook": {"comp.swatchbook": "Swatchbook", "board.col.swatchbook": "Swatchbook",
                          "check.swatchbook": "Swatchbook"}}
+
+
+_real_find_spec = importlib.util.find_spec
+_real_typelib = presentlib._typelib
+
+
+def offline():
+    """Fixture fonts only (no typelib downloads) and the kit's logo step as if logolib were absent."""
+    presentlib._typelib = lambda: None
+
+    def find_spec(name, *a, **k):
+        return None if name == "logolib" else _real_find_spec(name, *a, **k)
+    kit_build.importlib.util.find_spec = find_spec
+
+
+def restore():
+    """Undo offline()."""
+    kit_build.importlib.util.find_spec = _real_find_spec
+    presentlib._typelib = _real_typelib
 
 
 def page(name):
