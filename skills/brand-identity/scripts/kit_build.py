@@ -38,6 +38,7 @@ if __name__ == "__main__":
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import colorlib  # noqa: E402
+import components  # noqa: E402
 import freshness  # noqa: E402
 import identitylib  # noqa: E402
 import presentlib as pl  # noqa: E402
@@ -82,15 +83,17 @@ class Kit:
         self.clear = lg.get("clear_space") or {"unit": "cap-height", "multiple": 1, "inferred": True}
         self.tr = pl.strings(self.info)  # tool text in the document language (i18nlib)
         self.findings = []  # page builders add kit findings here (misuse page)
+        self.system = {}  # system-stage component -> its data (load hook); a component without data is left out
+        for name in components.names("system"):
+            spec = components.get(name)
+            data = spec.load(self.info["dir"]) if spec.load else None
+            if data is not None:
+                self.system[name] = data
 
     def has(self, comp):
-        if comp == "logo":
-            return bool(self.logos.get("primary") or self.logos.get("image"))
-        if comp == "type":
-            return pl.mode_of(self.ident, "type") != "none" and bool(self.ty.get("display") or self.ty.get("text"))
-        if comp == "palette":
-            return self.pal is not None
-        return True
+        """Whether the set has the component to document (its present hook; True without one)."""
+        spec = components.get(comp)
+        return spec.present(self) if spec.present else True
 
     def mark(self, key="primary", mono=None, mode="light", height=None, attrs="", bg=None, probe=True, one=False):
         """A logo box. Full colour on `bg` uses logolib's on-* version for that ground when there is one; `mono`
@@ -118,6 +121,18 @@ class Kit:
     def logo_parts(self, key="primary", mode="light"):
         svg = self.logos.get(key) or self.logos.get("primary") or ""
         return [h for h in (pl.role_hex(self.pal, r, mode) for r in pl.logo_colors(svg)) if h]
+
+
+def has_logo(k):
+    return bool(k.logos.get("primary") or k.logos.get("image"))
+
+
+def has_type(k):
+    return pl.mode_of(k.ident, "type") != "none" and bool(k.ty.get("display") or k.ty.get("text"))
+
+
+def has_palette(k):
+    return k.pal is not None
 
 
 ICON_FULL_PX = 64  # from this size up a mark box shows the full symbol; the small cut is for 16-48 px
@@ -829,21 +844,35 @@ def page_access(k):
 
 # ----------------------------------------------------------------------------- assembly
 
+def logo_pages(k, full):
+    return [("logo", page_logo), ("logo", page_variations), ("logo", page_on_colour)]
+
+
+def palette_pages(k, full):
+    return [("colour", page_colours)] + ([("more", page_dark), ("more", page_access)] if full else [])
+
+
+def type_pages(k, full):
+    return [("type", page_type)]
+
+
 def plan(k, full=False):
-    """[(group, builder)] in order; pages of `none` components are left out."""
+    """[(group, builder)] in order: cover, idea, the set components' pages in their kit order (only those the set
+    has), applications; --full adds grid, the components' "more" pages, iconography and imagery; then the pages of
+    the system components that have data (registration order)."""
+    comp_pages = [p for s in components.ordered("kit") if s.kit_pages and k.has(s.name)
+                  for p in s.kit_pages(k, full)]
     pages = [("cover", page_cover), ("idea", page_idea)]
-    if k.has("logo"):
-        pages += [("logo", page_logo), ("logo", page_variations), ("logo", page_on_colour)]
-    if k.has("palette"):
-        pages += [("colour", page_colours)]
-    if k.has("type"):
-        pages += [("type", page_type)]
+    pages += [p for p in comp_pages if p[0] != "more"]
     pages += [("apps", page_applications)]
     if full:
         pages += [("more", page_grid)]
-        if k.has("palette"):
-            pages += [("more", page_dark), ("more", page_access)]
+        pages += [p for p in comp_pages if p[0] == "more"]
         pages += [("more", page_icons), ("more", page_imagery)]
+    for name in components.names("system"):
+        spec = components.get(name)
+        if name in k.system and spec.kit_pages:
+            pages += spec.kit_pages(k, full)
     return pages
 
 

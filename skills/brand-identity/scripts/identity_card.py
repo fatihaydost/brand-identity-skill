@@ -3,8 +3,9 @@
 
 Blocks, top to bottom: meta strip (brand · → [A] SET NAME · IDENTITY DIRECTIONS · v0.1 · date · A/3) → name and
 mechanism → logo hero in colour + one-colour 64/32/16 rows on light and dark → axes → palette proportion band →
-type specimen (brand name + a real sentence per brief language) → one mini application (site header) → checks
-row → footer. A `none` component's block collapses (an existing asset is still shown), a `keep` block is tagged
+type specimen (brand name + a real sentence per brief language) → one mini application (site header) → the
+blocks of registered components that bring one (ComponentSpec.card_block) → checks row → footer. A `none`
+component's block collapses (an existing asset is still shown), a `keep` block is tagged
 "kept", a set whose audit failed shows FAILED and its first gate message.
 
 The template (templates/card/) is fixed; the set paints it: paper/ink/accent from palette.json, display and
@@ -32,6 +33,7 @@ if __name__ == "__main__":
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import colorlib  # noqa: E402
+import components  # noqa: E402
 import freshness  # noqa: E402
 import identitylib  # noqa: E402
 import presentlib as pl  # noqa: E402
@@ -348,7 +350,9 @@ def notes_block(info, tr=None):
             f'<p>{e(st.get("differs_by") or "")}</p></div>')
 
 
-CHECK_GROUPS = (("type", "check.type"), ("logo", "check.logo"), ("palette", "check.palette"), ("card", "check.card"))
+def check_groups():
+    """(component, i18n key) of the check chips: the set components in their check order, then the card."""
+    return tuple((s.name, f"check.{s.name}") for s in components.ordered("check")) + (("card", "check.card"),)
 
 
 def _clip(text, n):
@@ -362,7 +366,7 @@ def checks_html(identity, card_findings, failed_msg, t=None):
     audit = identity.get("audit") or {}
     findings = pl.shown_findings(identity, card_findings)
     items = []
-    for comp, key in CHECK_GROUPS:
+    for comp, key in check_groups():
         word = t(key)
         if comp != "card" and pl.mode_of(identity, comp) == "none":
             continue
@@ -413,6 +417,17 @@ def first_gate(identity, card=None):
 
 # ----------------------------------------------------------------------------- render
 
+def extra_blocks(info, tr):
+    """The card blocks of the set components that bring one (card_block), in registration order; `none` ones are
+    left out. The built-ins have fixed slots and no card_block."""
+    out = []
+    for name in components.names("set"):
+        spec = components.get(name)
+        if spec.card_block and pl.mode_of(info["identity"], name) != "none":
+            out.append(spec.card_block(info, tr))
+    return "".join(out)
+
+
 def build_html(info, faces, html_dir, card_findings=None, version=VERSION, date_str=None, tr=None):
     ident, pal = info["identity"], info["palette"]
     tr = tr or pl.strings(info)
@@ -450,7 +465,7 @@ def build_html(info, faces, html_dir, card_findings=None, version=VERSION, date_
         "DIFFERS": e(st.get("differs_by") or "—"),
         "AXES": axes_html(ident, tr), "LOGO_BLOCK": logo_block(info, logos, t, html_dir, gt, tr),
         "PALETTE_BLOCK": palette_block(info, t, tr, gt), "TYPE_BLOCK": lower_type,
-        "APP_BLOCK": app_block(info, logos, gt=gt, tr=tr),
+        "APP_BLOCK": app_block(info, logos, gt=gt, tr=tr), "EXTRA_BLOCKS": extra_blocks(info, tr),
         "CHECKS": checks_html(ident, card_findings if card_findings is not None else [], failed, tr),
         "FOOT_LEFT": e(tr("card.draft")),
         "FOOT_MID": e(_clip(" · ".join(x for x in (ident["brand"]["name"], ident["brand"].get("sector")) if x), 78)),

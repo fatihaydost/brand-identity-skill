@@ -141,14 +141,66 @@ def _validate_palette(data, need):
     identitylib.validate_palette_ref(data, need)
 
 
+def _present_logo(k):
+    import kit_build
+    return kit_build.has_logo(k)
+
+
+def _present_type(k):
+    import kit_build
+    return kit_build.has_type(k)
+
+
+def _present_palette(k):
+    import kit_build
+    return kit_build.has_palette(k)
+
+
+def _cell_logo(info, t):
+    import identity_board
+    return identity_board.cell_logo(info, t)
+
+
+def _cell_type(info, t):
+    import identity_board
+    return identity_board.cell_type(info, t)
+
+
+def _cell_palette(info, t):
+    import identity_board
+    return identity_board.cell_palette(info, t)
+
+
+def _cell_palette_html(info, t):
+    import identity_board
+    return identity_board.cell_palette_html(info, t)
+
+
+def _logo_pages(k, full):
+    import kit_build
+    return kit_build.logo_pages(k, full)
+
+
+def _type_pages(k, full):
+    import kit_build
+    return kit_build.type_pages(k, full)
+
+
+def _palette_pages(k, full):
+    import kit_build
+    return kit_build.palette_pages(k, full)
+
+
 register(ComponentSpec(name="logo", identity_keys=("logo",),
                        entry_keys=("symbol_svg", "symbol_small_svg", "wordmark_detail_svg", "app_icon_svg",
                                    "misuse_svgs"),
                        rank={"build": 30, "check": 20, "kit": 10}, validate=_validate_logo, sync=_sync_logo,
-                       build=_build_logo))
+                       build=_build_logo, present=_present_logo, table_cell=_cell_logo, kit_pages=_logo_pages))
 register(ComponentSpec(name="type", identity_keys=("type",), rank={"build": 20, "check": 10, "kit": 30},
-                       validate=_validate_type, build=_build_type))
+                       validate=_validate_type, build=_build_type, present=_present_type, table_cell=_cell_type,
+                       kit_pages=_type_pages))
 register(ComponentSpec(name="palette", identity_keys=("palette_build",), entry_keys=("palette",),
                        rank={"build": 10, "check": 30, "kit": 20}, validate=_validate_palette,
-                       build=_build_palette))
+                       build=_build_palette, present=_present_palette, table_cell=_cell_palette,
+                       table_cell_html=_cell_palette_html, kit_pages=_palette_pages))
 _BUILTINS = frozenset(_REGISTRY)

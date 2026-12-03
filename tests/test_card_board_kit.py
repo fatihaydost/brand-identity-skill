@@ -445,6 +445,38 @@ class TestKitApplications(unittest.TestCase):
         self.assertIn("Sample details", html)   # name and title stay samples
 
 
+class TestOrders(unittest.TestCase):
+    """Chip order, table columns and kit page order of the three built-ins (the registry must keep them)."""
+
+    def setUp(self):
+        _offline()
+        self.addCleanup(_restore)
+        self.tmp = tempfile.mkdtemp(prefix="bi-order-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = _copy_demo(self.tmp)
+
+    def test_kit_page_order(self):
+        k = kb.Kit(os.path.join(self.work, "sets", "A"))
+        names = lambda full: [fn(k)["name"] for _g, fn in kb.plan(k, full)]  # noqa: E731
+        self.assertEqual(names(False), ["cover", "idea", "logo", "logo-variations", "logo-on-colour", "colours",
+                                        "typography", "applications"])
+        self.assertEqual(names(True)[8:], ["grid", "dark-mode", "accessibility", "iconography", "imagery"])
+
+    def test_table_column_order(self):
+        infos = [pl.load_set(d) for d in identitylib.set_dirs(self.work)]
+        results = {i["dir"]: [] for i in infos}
+        head = ib.table_md(infos, results).splitlines()[0]
+        self.assertEqual([c.strip() for c in head.strip("|").split("|")],
+                         ["Set", "Mechanism", "Logo", "Type", "Palette", "Where it differs", "Risks / flags"])
+
+    def test_check_chip_order(self):
+        ident = pl.load_set(os.path.join(self.work, "sets", "A"))["identity"]
+        html = ic.checks_html(ident, [], None)
+        self.assertLess(html.index("Type"), html.index("Logo"))
+        self.assertLess(html.index("Logo"), html.index("Colour"))
+        self.assertLess(html.index("Colour"), html.index("Card"))
+
+
 class TestKitPages(unittest.TestCase):
     """The type and colour pages as HTML (no browser)."""
 

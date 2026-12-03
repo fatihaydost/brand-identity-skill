@@ -25,6 +25,11 @@ LABELS = {"swatchbook": {"comp.swatchbook": "Swatchbook", "board.col.swatchbook"
                          "check.swatchbook": "Swatchbook"}}
 
 
+def page(name):
+    """A kit page builder for a fake component's kit_pages hook."""
+    return lambda k: {"name": name, "section": name, "subs": [name], "content": f"<div>{name}</div>"}
+
+
 @contextlib.contextmanager
 def registered(*specs, labels=None):
     """Register specs and add labels ({i18n key: text}) to the English catalogue; undo both on exit. Without

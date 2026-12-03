@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 EXAMPLE = os.path.join(ROOT, "skills", "brand-identity", "templates", "identity.example.json")
+DEMO = os.path.join(ROOT, "skills", "brand-identity", "templates", "demo")
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -22,8 +23,12 @@ import brand  # noqa: E402
 import components  # noqa: E402
 import draft_sync  # noqa: E402
 import fake_components as fake  # noqa: E402
+import identity_board as ib  # noqa: E402
+import identity_card as ic  # noqa: E402
 import identitylib  # noqa: E402
+import kit_build as kb  # noqa: E402
 import pipeline  # noqa: E402
+import presentlib as pl  # noqa: E402
 
 
 def example():
@@ -153,6 +158,89 @@ class Mix(unittest.TestCase):
             by_id["B"]["identity"]["swatchbook"] = {"n": 1}
             self.assertEqual(pipeline.mix_entry(by_id, {"logo": "A", "swatchbook": "B"}, "D")["identity"]["swatchbook"],
                              {"n": 1})
+
+
+SET_SPEC = dataclasses.replace(
+    fake.SWATCHBOOK,
+    present=lambda k: bool(k.ident.get("swatchbook")),
+    card_block=lambda info, tr: '<div data-block="swatchbook">3 chips</div>',
+    table_cell=lambda info, t: "3 chips",
+    kit_pages=lambda k, full: [("swatchbook", fake.page("swatchbook"))])
+SYSTEM_SPEC = components.ComponentSpec(
+    name="swatchdoc", stage="system", load=lambda set_dir: {"n": 1},
+    kit_pages=lambda k, full: [("swatchdoc", fake.page("swatchdoc"))])
+
+
+class Presentation(unittest.TestCase):
+    """A registered component on the card (block, chip), in the table (column) and in the kit (pages); a copy of
+    the demo set A with a swatchbook added, fixture fonts only."""
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        real = pl._typelib
+        pl._typelib = lambda: None
+        self.addCleanup(setattr, pl, "_typelib", real)
+        work = os.path.join(tmp, "ferrow")
+        shutil.copytree(DEMO, work)
+        self.set_dir = os.path.join(work, "sets", "A")
+        self.edit(lambda d: (d["components"].__setitem__("swatchbook", identitylib.component_entry("new", None)),
+                             d.__setitem__("swatchbook", {"chips": 3})))
+
+    def edit(self, fn):
+        path = os.path.join(self.set_dir, "identity.json")
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        fn(d)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, indent=1)
+
+    def load(self):
+        info = pl.load_set(self.set_dir)
+        return info, pl.resolve_faces(info["identity"], info["dir"])
+
+    def test_a_set_component_enters_the_card_the_table_and_the_kit(self):
+        with fake.registered(SET_SPEC):
+            info, faces = self.load()
+            html = ic.build_html(info, faces, self.set_dir)
+            self.assertIn('data-block="swatchbook"', html)
+            self.assertIn("Swatchbook", ic.checks_html(info["identity"], [], None))
+            self.assertIn("| Swatchbook |", ib.table_md([info], {info["dir"]: []}).splitlines()[0])
+            self.assertIn("3 chips", ib.table_html([info], {info["dir"]: []}))
+            k = kb.Kit(self.set_dir)
+            names = [fn(k)["name"] for _g, fn in kb.plan(k)]
+            self.assertEqual(names[-2:], ["swatchbook", "applications"])
+
+    def test_mode_none_leaves_it_out(self):
+        def none(d):
+            d["components"]["swatchbook"] = identitylib.component_entry("none", None)
+            del d["swatchbook"]
+        self.edit(none)
+        with fake.registered(SET_SPEC):
+            info, faces = self.load()
+            self.assertNotIn('data-block="swatchbook"', ic.build_html(info, faces, self.set_dir))
+            self.assertNotIn("Swatchbook", ic.checks_html(info["identity"], [], None))
+            self.assertNotIn("Swatchbook", ib.table_md([info], {info["dir"]: []}).splitlines()[0])
+            k = kb.Kit(self.set_dir)
+            self.assertNotIn("swatchbook", [fn(k)["name"] for _g, fn in kb.plan(k, True)])
+
+    def test_a_system_component_enters_only_the_kit(self):
+        with fake.registered(SYSTEM_SPEC):
+            info, faces = self.load()
+            self.assertNotIn("swatchdoc", ic.build_html(info, faces, self.set_dir))
+            self.assertNotIn("Swatchdoc", ib.table_md([info], {info["dir"]: []}))
+            k = kb.Kit(self.set_dir)
+            self.assertEqual(k.system["swatchdoc"], {"n": 1})
+            self.assertEqual([fn(k)["name"] for _g, fn in kb.plan(k)][-1], "swatchdoc")
+
+    def test_a_system_component_without_data_has_no_page(self):
+        with fake.registered(dataclasses.replace(SYSTEM_SPEC, load=lambda set_dir: None)):
+            k = kb.Kit(self.set_dir)
+            self.assertNotIn("swatchdoc", [fn(k)["name"] for _g, fn in kb.plan(k)])
+
+    def test_todays_card_has_an_empty_slot(self):
+        info, faces = self.load()
+        self.assertNotIn("{{EXTRA_BLOCKS}}", ic.build_html(info, faces, self.set_dir))
 
 
 if __name__ == "__main__":
