@@ -441,7 +441,7 @@ class PythonUnits(unittest.TestCase):
         resp.__enter__.return_value = resp
         resp.read.return_value = b"<svg/>"
         resp.geturl.return_value = "https://x.test/logo.svg"
-        with mock.patch.object(M, "https_context", return_value=ctx, create=True), \
+        with mock.patch.object(M, "https_context", return_value=ctx), \
                 mock.patch("urllib.request.OpenerDirector.open", return_value=resp), \
                 mock.patch("urllib.request.build_opener", wraps=urllib.request.build_opener) as build:
             self.assertEqual(M._download("https://x.test/logo.svg", "UA")[3], b"<svg/>")

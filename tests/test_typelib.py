@@ -342,6 +342,12 @@ class TestHttpsContext(unittest.TestCase):
         os.makedirs(self.dir)
         self.cert = os.path.join(self.dir, "cert.pem")
 
+    @staticmethod
+    def _loads_of(load, text):
+        """The recorded load_verify_locations calls that loaded `text`. On Windows create_default_context() loads the
+        system store through the same method, once per certificate, so only the test file's own load is counted."""
+        return [c for c in load.call_args_list if c.kwargs.get("cadata") == text]
+
     def test_ca_file_under_a_non_ascii_path_is_loaded_as_cadata(self):
         with open(self.cert, "w", encoding="ascii") as fh:
             fh.write(self.PEM)
@@ -351,9 +357,11 @@ class TestHttpsContext(unittest.TestCase):
         self.assertIsInstance(ctx, ssl.SSLContext)
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(ctx.check_hostname)
-        load.assert_called_once_with(cadata=self.PEM)
+        self.assertEqual(len(self._loads_of(load, self.PEM)), 1)
 
     def test_no_ca_file_or_a_missing_one_loads_nothing_extra(self):
+        with open(self.cert, "w", encoding="ascii") as fh:
+            fh.write(self.PEM)  # present but not named by SSL_CERT_FILE: never loaded
         for env in ({}, {"SSL_CERT_FILE": os.path.join(self.dir, "missing.pem")}):
             with self.subTest(env=env):
                 clean = {k: v for k, v in os.environ.items() if k != "SSL_CERT_FILE"}
@@ -361,7 +369,7 @@ class TestHttpsContext(unittest.TestCase):
                         mock.patch.object(ssl.SSLContext, "load_verify_locations") as load:
                     ctx = tl.https_context()
                 self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
-                load.assert_not_called()
+                self.assertEqual(self._loads_of(load, self.PEM), [])
 
     def test_ca_file_without_certificates_is_ignored_like_openssl_does(self):
         with open(self.cert, "w", encoding="ascii") as fh:
@@ -386,7 +394,7 @@ class TestHttpsContext(unittest.TestCase):
         ctx = object()
         resp = mock.MagicMock()
         resp.__enter__.return_value.read.return_value = b"data"
-        with mock.patch.object(tl, "https_context", return_value=ctx, create=True), \
+        with mock.patch.object(tl, "https_context", return_value=ctx), \
                 mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
             self.assertEqual(tl._fetch("https://fonts.test/a.ttf", "font"), b"data")
         self.assertIs(urlopen.call_args.kwargs["context"], ctx)
