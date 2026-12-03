@@ -636,6 +636,39 @@ def _files_under(root):
 
 
 @unittest.skipUnless(BROWSER and HAS_FT, "needs a Chromium-based browser and fontTools")
+class TestOfflineFontCache(unittest.TestCase):
+    """An offline test reads fonts from the fixtures only: the session's font cache changes while other tests (other
+    xdist workers, child processes with the real typelib) download fonts into it."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-offline-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.session = os.path.join(self.tmp, "session-cache")  # stands for the cache every test shares
+        os.mkdir(self.session)
+        env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.session})
+        env.start()
+        self.addCleanup(env.stop)
+        _offline()
+        self.addCleanup(_restore)
+        self.work = _copy_demo(self.tmp)
+
+    def test_a_font_cached_between_two_builds_does_not_make_the_kit_stale(self):
+        set_dir = os.path.join(self.work, "sets", "A")
+        self.assertFalse(kb.build(set_dir)["skipped"])
+        cached = os.path.join(self.session, "brand-identity", "fonts", "google", "ofl", "outfit")
+        os.makedirs(cached)  # what a download of the same family by another test leaves behind
+        shutil.copy(os.path.join(ROOT, "tests", "fixtures", "fonts", "Outfit[wght].ttf"), cached)
+        self.assertTrue(kb.build(set_dir)["skipped"])
+
+    def test_restore_gives_the_session_cache_back(self):
+        self.assertNotEqual(os.environ["XDG_CACHE_HOME"], self.session)
+        self.assertEqual(os.listdir(os.environ["XDG_CACHE_HOME"]), [])
+        _restore()
+        self.assertEqual(os.environ["XDG_CACHE_HOME"], self.session)
+        _offline()  # the state setUp left, for its cleanup
+
+
+@unittest.skipUnless(BROWSER and HAS_FT, "needs a Chromium-based browser and fontTools")
 class TestKitManifest(unittest.TestCase):
     """kit/<SET>/.manifest.json: the kit deletes only what it wrote and skips a build whose inputs did not change."""
 

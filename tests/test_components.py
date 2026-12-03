@@ -10,7 +10,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -183,13 +182,8 @@ class Presentation(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
-        fake.offline()
+        fake.offline()  # fixture fonts, no logo step, an empty font cache of its own
         self.addCleanup(fake.restore)
-        cache = os.path.join(tmp, "cache")  # its own, cold font cache: never the shared one
-        os.mkdir(cache)
-        env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache})
-        env.start()
-        self.addCleanup(env.stop)
         work = os.path.join(tmp, "ferrow")
         shutil.copytree(DEMO, work)
         self.set_dir = os.path.join(work, "sets", "A")
