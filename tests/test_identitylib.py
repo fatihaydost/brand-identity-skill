@@ -177,10 +177,6 @@ class InitCommand(unittest.TestCase):
         self.assertEqual(self.load("B")["components"]["logo"]["mode"], "none")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CheckCommand(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "needs symlinks")
     def test_requirements_found_through_a_symlinked_skill(self):
@@ -199,3 +195,82 @@ class CheckCommand(unittest.TestCase):
         finally:
             import shutil
             shutil.rmtree(tmp)
+
+
+import identitylib  # noqa: E402  (same module as I; the name the contract tests below use)
+
+
+def example():
+    with open(EXAMPLE, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def put(d, path, value):
+    """put(d, "logo.colors", []) sets d["logo"]["colors"] = []."""
+    keys = path.split(".")
+    for k in keys[:-1]:
+        d = d[k]
+    d[keys[-1]] = value
+
+
+MALFORMED = [("brand", []), ("set", "A"), ("axes", []), ("components", {"logo": "new"}),
+             ("components.logo.mode", []), ("type", "Inter"), ("type.display", "Inter"),
+             ("type.display.weights", "400"), ("type.display.location", []), ("logo", []),
+             ("logo.colors", []), ("logo.clear_space", "x"), ("logo.min_size", 5), ("logo.wordmark", "x"),
+             ("logo.lockups", "horizontal"), ("logo.misuse", {}), ("palette_build", []), ("card", "dark"),
+             ("audit", []), ("defaults_used", {}), ("rationale", "x"), ("derived", [1])]
+
+
+class MultiError(unittest.TestCase):
+    def broken(self):
+        d = example()
+        d["axes"]["warm_cool"] = 5
+        del d["type"]["display"]["license"]
+        d["logo"]["colors"]["symbol"] = "#ff0000"
+        d["defaults_used"] = [{"id": "x"}]
+        return d
+
+    def test_every_problem_is_listed_in_document_order(self):
+        self.assertEqual([p.path for p in identitylib.identity_problems(self.broken())],
+                         ["axes.warm_cool", "type.display.license", "logo.colors.symbol", "defaults_used[0].why"])
+
+    def test_validate_raises_once_with_all_of_them(self):
+        with self.assertRaises(identitylib.IdentityError) as cm:
+            identitylib.validate_identity(self.broken())
+        self.assertEqual(len(cm.exception.problems), 4)
+        self.assertEqual(str(cm.exception).count("\n"), 3)
+
+    def test_a_broken_section_is_one_problem_and_the_rest_is_still_checked(self):
+        d = example()
+        d["type"] = "Inter"
+        d["rationale"] = [{"claim": "c", "evidence": "vibes"}]
+        self.assertEqual([p.path for p in identitylib.identity_problems(d)], ["type", "rationale[0].evidence"])
+
+    def test_no_json_value_makes_it_raise(self):
+        self.assertEqual([p.path for p in identitylib.identity_problems([])], ["identity"])
+        for path, value in MALFORMED:
+            with self.subTest(path=path):
+                d = example()
+                put(d, path, value)
+                self.assertTrue(identitylib.identity_problems(d))
+
+    def test_valid_example_has_no_problems(self):
+        self.assertEqual(identitylib.identity_problems(example()), [])
+
+    def test_load_identity_lists_them_under_the_file_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "identity.json")
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(self.broken(), fh)
+            with self.assertRaises(identitylib.IdentityError) as cm:
+                identitylib.load_identity(p)
+        lines = str(cm.exception).splitlines()
+        self.assertTrue(lines[0].endswith("4 contract problems"), lines[0])
+        self.assertEqual(len(lines), 5)
+        for line in lines[1:]:
+            self.assertTrue(line.startswith("  "), line)
+        self.assertEqual(len(cm.exception.problems), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
