@@ -57,6 +57,16 @@ def members():
     yield os.path.join(ROOT, "requirements.txt"), NAME + "/requirements.txt"  # brand.py check points here
 
 
+def _utf8():
+    """Write stdout/stderr as UTF-8 so a non-ASCII path does not crash a cp1252 console (Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def build(out_dir=DEFAULT_OUT):
     reasons = preflight()
     if reasons:
@@ -73,6 +83,7 @@ def build(out_dir=DEFAULT_OUT):
 
 
 if __name__ == "__main__":
+    _utf8()
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=DEFAULT_OUT, help="output directory (default: dist/)")

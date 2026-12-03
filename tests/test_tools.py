@@ -174,5 +174,19 @@ class TestManifestVersions(unittest.TestCase):
             self.assertIsNone(versions[".cursor-plugin/plugin.json"])
 
 
+class TestPackageSkillOutput(unittest.TestCase):
+    def test_non_ascii_out_dir_on_an_ascii_console(self):
+        # A Windows console (cp1252) cannot encode the printed zip path; PYTHONIOENCODING=ascii does the same here.
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+        env["PYTHONIOENCODING"] = "ascii"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "Çalışma Klasörü")
+            proc = subprocess.run([sys.executable, os.path.join(TOOLS, "package_skill.py"), "--out", out],
+                                  cwd=ROOT, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            self.assertTrue(os.path.isfile(os.path.join(out, sm.SKILL_NAME + ".zip")))
+
+
 if __name__ == "__main__":
     unittest.main()
