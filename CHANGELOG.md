@@ -3,15 +3,18 @@
 ## Unreleased
 
 - **Contract errors in one run:** `build` and `logos` report every contract problem of identity.json, sets.json
-  and brief.json at once, one line per field, instead of stopping at the first one.
+  and brief.json at once, one line per problem, instead of stopping at the first one.
 - **`brief.json` is checked and applied:** the brief is validated, and a component mode or source edited by hand in
   brief.json is applied to every set in the next build (issue #9, item 1).
 - **Keys removed from `sets.json`:** a key deleted from a set's draft no longer stays in its identity.json.
 - **One gate per error:** the same contract problem is no longer printed as two gates (`identity.contract` and
   `identity.sync`).
-- **Kit per target:** `kit --only a,b` and `kit --skip a,b` rebuild just the named kit targets (`pages`, `fonts`,
-  `tokens`, `logo`), and each target stays fresh on its own: a change that touches one target no longer rebuilds
-  the whole kit.
+- **Kit per target:** `kit --only a,b` and `kit --skip a,b` rebuild just the chosen kit targets (`pages`, `fonts`,
+  `tokens`, `logo`), and say which of the others are stale. A plain `kit` rebuilds alone a target whose file is
+  missing or whose step failed; any input change still rebuilds every target, since they share one inputs hash.
+- **Set ids:** an explicit set id in `sets.json` that is not one capital letter A-Z stops `logos`, `build` and `mix`
+  (exit 2, the entry named) before anything is written; such an id used to name a folder, even outside the work
+  folder. Two sets with the same id are a gate in every build, also after a build that was up to date.
 - **`mix`:** taking a set's logo also takes its wordmark detail, app icon and misuse drawings.
 - **Cliché reasons:** a `defaults_used` reason counts only when it names the flagged default by its full id or one of
   its aliases; a name that merely contains it (`my-hexagon-nodes-idea`) no longer silences the warning.
