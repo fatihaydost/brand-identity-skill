@@ -553,7 +553,9 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
     states = {}
     for rec in records:
         sid, entry = rec["id"], entries.get(rec["id"])
-        cached = None if force else _cached_build(work, sid, _set_hash(work, rec["set_dir"], entry, brief))
+        # an error from another entry or the top level of sets.json is not in the set's hash: build it and gate
+        blocking = any(not e.startswith("palette: ") for e in rec.get("errors") or [])
+        cached = None if force or blocking else _cached_build(work, sid, _set_hash(work, rec["set_dir"], entry, brief))
         if cached is not None:
             ident = rec["identity"]
             st = {"id": sid, "dir": rec["set_dir"], "path": os.path.join(rec["set_dir"], "identity.json"),
