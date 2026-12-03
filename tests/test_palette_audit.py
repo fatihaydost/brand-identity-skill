@@ -386,5 +386,20 @@ class TestCLI(unittest.TestCase):
         self.assertIn("--ground", r.stdout)
 
 
+
+class TestAuditFile(unittest.TestCase):
+    def test_audit_file_writes_what_the_cli_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a.json"), os.path.join(d, "b.json")
+            shutil.copyfile(EXAMPLE, a)
+            shutil.copyfile(EXAMPLE, b)
+            subprocess.run([sys.executable, os.path.join(SCRIPTS, "palette_audit.py"), a, "--context", "identity",
+                            "--write"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+            audit = pa.audit_file(b, "identity")
+            self.assertEqual(audit["context"], "identity")
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                self.assertEqual(fa.read(), fb.read())
+
+
 if __name__ == "__main__":
     unittest.main()

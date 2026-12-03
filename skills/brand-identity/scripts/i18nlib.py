@@ -24,7 +24,26 @@ _CACHE = {}
 COMPONENT_FAMILIES = ("logo", "palette", "type")  # catch-all finding keys, used only when nothing narrower matches
 _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 
-__all__ = ["Strings", "doc_lang", "for_brand", "catalogue", "base_lang", "I18N_DIR", "WORK_FILE"]
+__all__ = ["Strings", "doc_lang", "for_brand", "catalogue", "base_lang", "format_number", "NUM_GROUPS", "I18N_DIR",
+           "WORK_FILE"]
+
+NUM_GROUPS = {  # (thousands separator, decimal mark) for the figures sample
+    "dot_comma": ({"tr", "de", "pt", "es", "it", "nl", "id", "da", "ro", "el", "hr", "sl", "sr", "is", "vi"}, ".", ","),
+    "space_comma": ({"fr", "pl", "cs", "sk", "ru", "uk", "sv", "fi", "nb", "no", "nn", "hu", "bg", "lt", "lv", "et",
+                     "be", "kk"}, "\u202f", ","),
+}
+
+
+def format_number(value, lang, decimals=2):
+    """value formatted for a language: en 3,815.07 · tr/de/pt 3.815,07 · fr/pl 3 815,07 (narrow no-break space)."""
+    base = (lang or "en").split("-")[0].split("_")[0].lower()
+    sep, dec = ",", "."
+    for langs, s_, d_ in NUM_GROUPS.values():
+        if base in langs:
+            sep, dec = s_, d_
+            break
+    txt = f"{value:,.{decimals}f}"
+    return txt.replace(",", "\x00").replace(".", dec).replace("\x00", sep)
 
 
 def base_lang(code):
@@ -111,8 +130,7 @@ class Strings:
 
     def num(self, value, decimals=1):
         """A number with the document language's decimal mark (tr 4,5 · en 4.5)."""
-        import presentlib
-        return presentlib.format_number(value, self.lang, decimals)
+        return format_number(value, self.lang, decimals)
 
     def ratio(self, value, decimals=1):
         """A contrast ratio: 14.2:1 (en), 14,2:1 (tr)."""

@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,27 +70,8 @@ def _optional(name):
 
 # ---------------------------------------------------------------- palette
 
-def _palette_args(opts):
-    """identity.palette_build -> palette_build.py arguments."""
-    args = []
-    for key, flag in (("strategy", "--strategy"), ("accent", "--accent"), ("light_bg", "--light-bg"),
-                      ("dark_bg", "--dark-bg"), ("neutral_tint", "--neutral-tint"),
-                      ("neutral_chroma", "--neutral-chroma")):
-        if (opts or {}).get(key) not in (None, ""):
-            args += [flag, str(opts[key])]
-    for extra in (opts or {}).get("extra") or []:
-        args += ["--extra", str(extra)]
-    return args
-
-
 def _built(pal):
     return bool(pal and pal.get("scales") and (pal.get("modes") or {}).get("light") and pal["modes"].get("dark"))
-
-
-def _run(script, args):
-    r = subprocess.run([sys.executable, os.path.join(HERE, script), *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-    return r.returncode, (r.stdout + r.stderr).strip()
 
 
 def build_palette(set_dir, ident, draft_palette, work):
@@ -138,15 +118,19 @@ def build_palette(set_dir, ident, draft_palette, work):
         if _built(partial):
             _write_json(out, partial)
         else:
-            tmp = os.path.join(set_dir, ".palette.partial.json")
-            _write_json(tmp, partial)
-            code, msg = _run("palette_build.py", ["--from", tmp, "-o", out, "-q",
-                                                  *_palette_args(ident.get("palette_build"))])
-            os.remove(tmp)
-            if code != 0:
-                return None, [finding("palette.build", "palette", "gate", msg.splitlines()[-1] if msg else
-                                      "palette_build failed")]
-    code, msg = _run("palette_audit.py", [out, "--context", "identity", "--write", "--format", "summary"])
+            import palette_build
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):  # build warnings are not shown to the user
+                    built = palette_build.build_from_options(partial, ident.get("palette_build"))
+            except (palette_build.BuildError, colorlib.PaletteError) as exc:
+                return None, [finding("palette.build", "palette", "gate", str(exc))]
+            _write_json(out, built)
+    import palette_audit
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            palette_audit.audit_file(out, "identity")
+    except colorlib.PaletteError:
+        pass  # an unreadable palette gets no audit, as before; the card's own checks still run
     pal = _json(out)
     for f in ((pal or {}).get("audit") or {}).get("findings") or []:
         sev = f.get("severity") if f.get("severity") in identitylib.SEVERITIES else "info"
@@ -783,8 +767,15 @@ def cli_critique(args):
             except Exception as e:  # noqa: BLE001
                 findings.append(finding("type.audit", "type", "gate", f"{fam}: {e}"))
     if args.palette:
-        code, msg = _run("palette_audit.py", [args.palette, "--format", "summary"])
-        findings.append(finding("palette.audit", "palette", "gate" if code else "info", msg[:600]))
+        import palette_audit
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                pal = colorlib.load_palette(args.palette, partial=True)
+                audit = palette_audit.audit_palette(pal, grounds=[])
+            msg, sev = palette_audit.summary_text(pal, audit).strip(), "info" if audit["passed"] else "gate"
+        except colorlib.PaletteError as exc:
+            msg, sev = f"error: {exc}", "gate"
+        findings.append(finding("palette.audit", "palette", sev, msg[:600]))
     if args.logo:
         import logolib
         with open(args.logo, encoding="utf-8") as fh:

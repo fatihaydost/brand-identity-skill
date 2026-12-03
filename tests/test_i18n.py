@@ -135,6 +135,11 @@ ENGLISH_WORDS = re.compile(r"(?<![\w])(the|and|for|with|your|never|only|every|fr
 
 
 class TestCatalogue(unittest.TestCase):
+    def test_i18nlib_does_not_load_presentlib(self):
+        code = ("import sys; sys.path.insert(0, %r); import i18nlib; "
+                "assert i18nlib.Strings('tr').num(4.5) == '4,5'; assert 'presentlib' not in sys.modules" % SCRIPTS)
+        self.assertEqual(subprocess.run([sys.executable, "-c", code]).returncode, 0)
+
     def test_tr_matches_en_keys_and_placeholders(self):
         self.assertEqual(set(EN), set(TR))
         for k, v in EN.items():

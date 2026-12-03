@@ -27,7 +27,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -940,18 +939,13 @@ def _tokens(k, kit):
     written = []
     if k.pal:
         pfile = os.path.join(k.info["dir"], k.ident.get("palette") or "palette.json")
-        r = subprocess.run([sys.executable, os.path.join(HERE, "export_tokens.py"), pfile, "--out", tdir, "--json"],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        if r.returncode == 0:
-            try:
-                written += json.loads(r.stdout or "[]")
-            except ValueError:
-                written += [x for x in r.stdout.split() if x]
-        else:
-            written.append(f"export_tokens failed: {r.stderr.strip()[:200]}")
+        import export_tokens
+        try:
+            written += export_tokens.export(colorlib.load_palette(pfile), tdir, export_tokens.FORMATS)
+        except Exception as exc:  # noqa: BLE001 - reported in the kit's token list, the pages still build
+            written.append(f"export_tokens failed: {exc}")
         sw = os.path.join(tdir, "swatches.html")
         if os.path.isfile(sw):  # the swatch sheet is for people: rewrite it in the document language
-            import export_tokens
             with open(sw, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(export_tokens.to_swatches(colorlib.load_palette(pfile), k.tr))
     if pl.type_faces(k.ident):

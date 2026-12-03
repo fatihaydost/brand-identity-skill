@@ -299,5 +299,37 @@ class RefreshSourceFromBrief(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.work, "board.png")))
 
 
+
+class PaletteInProcess(unittest.TestCase):
+    """pipeline.build_palette builds and audits the palette in this process (no browser needed)."""
+
+    def setUp(self):
+        self.work = tempfile.mkdtemp(prefix="bi-palproc-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.set_dir = os.path.join(self.work, "sets", "A")
+        os.makedirs(self.set_dir)
+        with open(os.path.join(ROOT, "skills", "brand-identity", "templates", "sets.example.json"),
+                  encoding="utf-8") as fh:
+            self.partial = json.load(fh)["sets"][0]["palette"]
+        self.ident = {"palette": "palette.json", "components": {"palette": {"mode": "new"}}}
+
+    def test_no_child_process(self):
+        set_dir, ident, partial, work = self.set_dir, self.ident, self.partial, self.work
+        with mock.patch("subprocess.run", side_effect=AssertionError("child process")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("child process")):
+            pal, findings = pipeline.build_palette(set_dir, ident, partial, work)
+        self.assertTrue(pal["modes"]["dark"])
+        with open(os.path.join(set_dir, "palette.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["audit"]["schema"], "brand-identity/audit@1")
+        self.assertFalse(os.path.exists(os.path.join(set_dir, ".palette.partial.json")))
+
+    def test_a_bad_option_is_one_gate(self):
+        set_dir, ident, partial, work = self.set_dir, self.ident, self.partial, self.work
+        ident["palette_build"] = {"neutral_chroma": 0.9}
+        pal, findings = pipeline.build_palette(set_dir, ident, partial, work)
+        self.assertIsNone(pal)
+        self.assertEqual([f["id"] for f in findings], ["palette.build"])
+
+
 if __name__ == "__main__":
     unittest.main()

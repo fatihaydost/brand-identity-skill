@@ -265,15 +265,7 @@ def _palette_for(partial, set_dir, identity):
             extra <= {x.get("hex", "").lower() for x in disk.get("extended") or []}:
         return disk, None
     try:
-        import colorlib
         import palette_build
-        part = copy.deepcopy(partial)
-        colorlib.validate_palette(part, partial=True)
-        built = palette_build.build_palette(
-            None, opts.get("accent"), opts.get("strategy") or None, opts.get("neutral_tint") or None,
-            opts.get("neutral_chroma") if opts.get("neutral_chroma") is not None else 0.022,
-            part.get("name"), part.get("direction"), part, True, opts.get("light_bg"), opts.get("dark_bg"),
-            [palette_build.parse_extra(x) for x in opts.get("extra") or []], part.get("feels"))
-        return built, None
+        return palette_build.build_from_options(partial, opts), None
     except Exception as e:  # noqa: BLE001 - reported as a finding, the logo still builds with placeholders
         return partial, f"palette: could not build the partial palette in memory: {e}"

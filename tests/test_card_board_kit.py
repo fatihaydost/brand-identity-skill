@@ -523,6 +523,17 @@ class TestKit(unittest.TestCase):
         self.assertTrue(any(f["name"].startswith("Outfit") and f["embedded"] == "FontFile2"
                             for f in r["pdf_fonts"]["fonts"]))
 
+    def test_tokens_are_exported_in_process(self):
+        import export_tokens
+        # a fresh copy: the class's kit is already built, so a second build of it would be skipped as fresh
+        tmp = tempfile.mkdtemp(prefix="bi-kit-tokens-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        set_dir = os.path.join(_copy_demo(tmp), "sets", "A")
+        with mock.patch.object(export_tokens, "export", wraps=export_tokens.export) as ex:
+            r = kb.build(set_dir)
+        self.assertEqual(ex.call_count, 1)
+        self.assertTrue(any(str(t).endswith("tokens.css") for t in r["tokens"]))
+
     def test_logo_boxes_are_measured(self):
         with open(self.res["html"], encoding="utf-8") as fh:
             html = fh.read()

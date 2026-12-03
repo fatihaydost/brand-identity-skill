@@ -25,6 +25,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import colorlib  # noqa: E402
+import i18nlib  # noqa: E402
 import identitylib  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
@@ -381,23 +382,7 @@ def logo_version_for_bg(set_dir, bg):
     return None
 
 
-NUM_GROUPS = {  # (thousands separator, decimal mark) for the figures sample
-    "dot_comma": ({"tr", "de", "pt", "es", "it", "nl", "id", "da", "ro", "el", "hr", "sl", "sr", "is", "vi"}, ".", ","),
-    "space_comma": ({"fr", "pl", "cs", "sk", "ru", "uk", "sv", "fi", "nb", "no", "nn", "hu", "bg", "lt", "lv", "et",
-                     "be", "kk"}, "\u202f", ","),
-}
-
-
-def format_number(value, lang, decimals=2):
-    """value formatted for a language: en 3,815.07 · tr/de/pt 3.815,07 · fr/pl 3 815,07 (narrow no-break space)."""
-    base = (lang or "en").split("-")[0].split("_")[0].lower()
-    sep, dec = ",", "."
-    for langs, s_, d_ in NUM_GROUPS.values():
-        if base in langs:
-            sep, dec = s_, d_
-            break
-    txt = f"{value:,.{decimals}f}"
-    return txt.replace(",", "\x00").replace(".", dec).replace("\x00", sep)
+format_number = i18nlib.format_number  # moved to i18nlib; kept here for the card and older callers
 
 
 def dedupe(findings):
