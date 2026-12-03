@@ -6,6 +6,7 @@ This module is the only writer of identity.json; the component modules return va
 """
 import argparse
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -369,9 +370,30 @@ def error_finding(id, component, exc):
                    suggested_fix="see the message; other sets were built")
 
 
-def build_set(work, rec, entry):
-    """Build one synced set record (draft_sync.sync: the brief is already merged into rec["identity"])."""
+def build_palette_component(ctx):
+    """The palette's build hook: palette.json built and audited; fills ctx.palette and the record's palette."""
+    pal, findings = build_palette(ctx.set_dir, ctx.ident, (ctx.entry or {}).get("palette"), ctx.work)
+    ctx.palette = pal
+    if pal is not None:
+        ctx.rec["palette"] = pal
+    return findings
+
+
+def build_type_component(ctx):
+    """The type's build hook: type/fonts.json and the font audits."""
+    return build_type(ctx.set_dir, ctx.ident)
+
+
+def build_logo_component(ctx):
+    """The logo's build hook: logo/build/ and the logo audit, coloured with the record's palette."""
     import logo_audit
+    _manifest, findings = logo_audit.build_set(ctx.rec)
+    return [f for f in findings if f["id"] != "logo.sync"]  # sync errors are already gates in build_set
+
+
+def build_set(work, rec, entry, brief=None):
+    """Build one synced set record (draft_sync.sync: the brief is already merged into rec["identity"]): the
+    components' build hooks in their build order, then the defaults and competitor checks."""
     set_dir, ident = rec["set_dir"], rec["identity"]
     ipath = os.path.join(set_dir, "identity.json")
     findings = []
@@ -381,22 +403,15 @@ def build_set(work, rec, entry):
         elif not e.startswith("palette"):
             findings.append(finding("identity.sync", "cohesion", "gate", e))
     findings += _keep_checks(ident, work)
-    try:
-        pal, pf = build_palette(set_dir, ident, (entry or {}).get("palette"), work)
-    except Exception as exc:  # noqa: BLE001 - one component's crash is that component's gate
-        pal, pf = None, [error_finding("palette.error", "palette", exc)]
-    findings += pf
-    try:
-        findings += build_type(set_dir, ident)
-    except Exception as exc:  # noqa: BLE001
-        findings.append(error_finding("type.error", "type", exc))
-    if pal is not None:
-        rec["palette"] = pal
-    try:
-        _manifest, lf = logo_audit.build_set(rec)
-        findings += [f for f in lf if f["id"] != "logo.sync"]  # sync errors are already gates above
-    except Exception as exc:  # noqa: BLE001
-        findings.append(error_finding("logo.error", "logo", exc))
+    ctx = components.BuildCtx(work=work, set_dir=set_dir, ident=ident, entry=entry, brief=brief or {}, rec=rec)
+    for spec in components.ordered("build"):
+        if spec.build is None:
+            continue
+        try:
+            findings += spec.build(ctx)
+        except Exception as exc:  # noqa: BLE001 - one component's crash is that component's gate
+            findings.append(error_finding(f"{spec.name}.error", spec.name, exc))
+    pal = ctx.palette
     hits = defaults_matches(ident, pal)
     findings += defaults_findings(ident, hits)
     findings += competitor_findings(work, ident, pal)
@@ -563,7 +578,7 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
             except OSError:
                 pass
             try:
-                st = build_set(work, rec, entry)
+                st = build_set(work, rec, entry, brief)
                 st["build_findings"] = list(st["findings"])
             except Exception as exc:  # noqa: BLE001 - one set's crash must not take down the others
                 st = _failed_state(rec, exc)
@@ -679,6 +694,29 @@ def cli_build(args):
 
 # ---------------------------------------------------------------- mix
 
+def mix_entry(by_id, parts, new_id):
+    """A new sets.json entry from named parts ({component: set id}; by_id: {set id: entry}). The base is a copy of
+    the entry that gives the first part in registration order; each part brings its component's identity keys and
+    entry keys from its set (a key the set lacks is dropped). Pure: the inputs are not changed."""
+    first = next(c for c in components.names() if c in parts)
+    base = copy.deepcopy(by_id[parts[first]])
+    ident = base.setdefault("identity", {})
+    for comp, sid in parts.items():
+        spec, src = components.get(comp), by_id[sid]
+        for owner, source, keys in ((ident, src.get("identity") or {}, spec.identity_keys),
+                                    (base, src, spec.entry_keys)):
+            for k in keys:
+                if k in source:
+                    owner[k] = copy.deepcopy(source[k])
+                else:
+                    owner.pop(k, None)
+    names = ", ".join(f"{c} from {s}" for c, s in parts.items())
+    ident["set"] = dict(ident.get("set") or {}, id=new_id, recommended=False,
+                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)",
+                        differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
+    return base
+
+
 def cli_mix(args):
     """New set from named parts: A:logo A:type B:palette --as D. The logo is re-coloured with D's palette."""
     identitylib.utf8_console()
@@ -704,22 +742,8 @@ def cli_mix(args):
                   file=sys.stderr)
             return 2
         parts[comp] = sid.upper()
-    base = json.loads(json.dumps(by_id[parts.get("logo") or parts.get("type") or parts.get("palette")]))
-    ident = base["identity"]
-    for comp, sid in parts.items():
-        src = by_id[sid]
-        if comp == "logo":
-            ident["logo"] = json.loads(json.dumps(src["identity"].get("logo")))
-            base["symbol_svg"], base["symbol_small_svg"] = src.get("symbol_svg"), src.get("symbol_small_svg")
-        elif comp == "type":
-            ident["type"] = json.loads(json.dumps(src["identity"].get("type")))
-        else:
-            base["palette"] = json.loads(json.dumps(src.get("palette")))
-            ident["palette_build"] = json.loads(json.dumps(src["identity"].get("palette_build") or {}))
+    base = mix_entry(by_id, parts, new_id)
     names = ", ".join(f"{c} from {s}" for c, s in parts.items())
-    ident["set"] = dict(ident.get("set") or {}, id=new_id, recommended=False,
-                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)",
-                        differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
     draft["sets"].append(base)
     _write_json(path, draft)
     mixed = finding("cohesion.mixed", "cohesion", "warn",

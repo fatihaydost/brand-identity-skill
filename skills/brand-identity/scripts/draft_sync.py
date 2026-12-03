@@ -1,11 +1,12 @@
 """The model's draft (sets.json) and the brief (brief.json) -> one in-memory record per set, for `build` and `logos`.
 
-sync() writes only the drafted logo drawings into sets/X/logo/; identity.json and palette.json belong to the pipeline.
+sync() writes only what the components' sync hooks write (the logo's: the drafted drawings into sets/X/logo/);
+identity.json and palette.json belong to the pipeline.
 Each set's identity is the pipeline's own keys from identity.json (schema, brand, components, derived, audit), the
 draft's other keys, the brief's brand fields and component modes/sources, merged before it is checked, so a key
 dropped from sets.json leaves the identity and a source written in brief.json counts in the same build.
 
-Public API: sync, merge_identity, read_draft, read_brief, DraftError.
+Public API: sync, sync_logo, merge_identity, read_draft, read_brief, DraftError.
 """
 import copy
 import json
@@ -18,9 +19,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import components  # noqa: E402
 import identitylib  # noqa: E402
 
-__all__ = ["sync", "merge_identity", "read_draft", "read_brief", "DraftError"]
+__all__ = ["sync", "sync_logo", "merge_identity", "read_draft", "read_brief", "DraftError"]
 
 PIPELINE_KEYS = ("schema", "brand", "components", "derived", "audit")
 # brief.json key -> identity brand key
@@ -136,8 +138,12 @@ def _write_if_changed(target, svg, rec):
         rec["written"].append(target)
 
 
-def _write_drawings(entry, set_dir, rec, write):
-    """The draft's logo drawings into set_dir/logo/ (only when changed); a dropped optional drawing is removed."""
+def sync_logo(entry, rec, write):
+    """The logo's sync hook: the draft's logo drawings into <set>/logo/ (only when changed; a dropped optional
+    drawing is removed) and logo.symbol defaulting to the drafted symbol."""
+    set_dir = rec["set_dir"]
+    if write:
+        os.makedirs(os.path.join(set_dir, "logo"), exist_ok=True)
     for key, name in SVG_FILES:
         svg = entry.get(key)
         target = os.path.join(set_dir, "logo", name)
@@ -158,6 +164,9 @@ def _write_drawings(entry, set_dir, rec, write):
             continue
         if write:
             _write_if_changed(os.path.join(set_dir, "logo", f"{name}.svg"), svg, rec)
+    lg = rec["identity"].get("logo")
+    if entry.get("symbol_svg") and isinstance(lg, dict) and not lg.get("symbol"):
+        lg["symbol"] = "logo/symbol.svg"
 
 
 def _read_base(set_dir, rec):
@@ -187,8 +196,10 @@ def sync(work, sets=None, write=True):
     """Sync sets.json into the set folders. Returns one record per set:
     {id, set_dir, identity (merged, in memory), palette (built in memory when the draft's is partial),
     written: [paths], errors: [messages]}. Errors are prefixed: "identity: <path>: <message>" for each contract
-    problem of the merged identity, "sets: ..." for the entry's shape, "brief: ..." for the brief, "palette: ...".
-    Writes only the logo drawings (when they changed); write=False only reads. Raises DraftError."""
+    problem of the merged identity, "sets: ..." for the entry's shape, "brief: ..." for the brief, "palette: ...",
+    "<component>: <message>" for a sync hook that raised. The components' sync hooks run in registration order after
+    the merge and before the check; only they write (the logo's: its drawings, when they changed); write=False only
+    reads. Raises DraftError."""
     draft = read_draft(work)
     brief, brief_errors = read_brief(work)
     shape = [str(p) for p in identitylib.sets_problems(draft)]
@@ -208,16 +219,19 @@ def sync(work, sets=None, write=True):
         set_dir = os.path.join(work, "sets", str(sid))
         rec = {"id": sid, "set_dir": set_dir, "identity": None, "palette": None, "written": [], "errors": []}
         by_id[sid] = rec
-        if write:
-            os.makedirs(os.path.join(set_dir, "logo"), exist_ok=True)
-        _write_drawings(entry, set_dir, rec, write)
         merged = merge_identity(_read_base(set_dir, rec), ident_in, brief, work)
-        lg = merged.get("logo")
-        if entry.get("symbol_svg") and isinstance(lg, dict) and not lg.get("symbol"):
-            lg["symbol"] = "logo/symbol.svg"
+        rec["identity"] = merged
+        for name in components.names():  # in registration order; a hook may change the identity before the check
+            hook = components.get(name).sync
+            if hook is None:
+                continue
+            try:
+                hook(entry, rec, write)
+            except Exception as e:  # noqa: BLE001 - one component's sync must not stop the others
+                rec["errors"].append(f"{name}: {e}")
+        merged = rec["identity"]
         rec["errors"] += ["identity: " + str(p) for p in identitylib.identity_problems(merged)]
         rec["errors"] += general + own + brief_errors
-        rec["identity"] = merged
         partial = entry.get("palette") if isinstance(entry.get("palette"), dict) else None
         try:
             partial = identitylib.upcast("palette", partial)

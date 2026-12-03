@@ -5,13 +5,13 @@ command (brand.py), the findings text (i18nlib), the presentation (presentlib) a
 names from here instead of a fixed list. Hooks are plain callables; a built-in's hooks import their module when they
 are called, so importing this module loads the standard library only. See docs/architecture.md section 3.
 
-Public API: STAGES, RESERVED, ComponentSpec, register, unregister, get, names, ordered, finding_components.
+Public API: STAGES, RESERVED, ComponentSpec, BuildCtx, register, unregister, get, names, ordered, finding_components.
 """
 import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-__all__ = ["STAGES", "RESERVED", "ComponentSpec", "register", "unregister", "get", "names", "ordered",
+__all__ = ["STAGES", "RESERVED", "ComponentSpec", "BuildCtx", "register", "unregister", "get", "names", "ordered",
            "finding_components"]
 
 STAGES = ("set", "system")
@@ -38,6 +38,18 @@ class ComponentSpec:
     table_cell_html: Callable | None = None     # (info: dict, t) -> str (HTML)
     kit_pages: Callable | None = None           # (k, full: bool) -> list[tuple[str, Callable]]
     load: Callable | None = None                # system stage: (set_dir: str) -> object | None
+
+
+@dataclass
+class BuildCtx:
+    """What a build hook gets for one set (pipeline.build_set); hooks may fill palette and rec["palette"]."""
+    work: str
+    set_dir: str
+    ident: dict                                 # the merged identity in memory (written by the pipeline)
+    entry: dict | None                          # the set's sets.json entry
+    brief: dict
+    rec: dict                                   # the draft_sync record of the set
+    palette: dict | None = None                 # the built palette, once the palette hook ran
 
 
 _REGISTRY = {}  # name -> spec, in registration order
@@ -99,6 +111,26 @@ def _validate_logo(data, need):
     identitylib.validate_logo(data, need)
 
 
+def _sync_logo(entry, rec, write):
+    import draft_sync
+    draft_sync.sync_logo(entry, rec, write)
+
+
+def _build_palette(ctx):
+    import pipeline
+    return pipeline.build_palette_component(ctx)
+
+
+def _build_type(ctx):
+    import pipeline
+    return pipeline.build_type_component(ctx)
+
+
+def _build_logo(ctx):
+    import pipeline
+    return pipeline.build_logo_component(ctx)
+
+
 def _validate_type(data, need):
     import identitylib
     identitylib.validate_type(data, need)
@@ -112,9 +144,11 @@ def _validate_palette(data, need):
 register(ComponentSpec(name="logo", identity_keys=("logo",),
                        entry_keys=("symbol_svg", "symbol_small_svg", "wordmark_detail_svg", "app_icon_svg",
                                    "misuse_svgs"),
-                       rank={"build": 30, "check": 20, "kit": 10}, validate=_validate_logo))
+                       rank={"build": 30, "check": 20, "kit": 10}, validate=_validate_logo, sync=_sync_logo,
+                       build=_build_logo))
 register(ComponentSpec(name="type", identity_keys=("type",), rank={"build": 20, "check": 10, "kit": 30},
-                       validate=_validate_type))
+                       validate=_validate_type, build=_build_type))
 register(ComponentSpec(name="palette", identity_keys=("palette_build",), entry_keys=("palette",),
-                       rank={"build": 10, "check": 30, "kit": 20}, validate=_validate_palette))
+                       rank={"build": 10, "check": 30, "kit": 20}, validate=_validate_palette,
+                       build=_build_palette))
 _BUILTINS = frozenset(_REGISTRY)

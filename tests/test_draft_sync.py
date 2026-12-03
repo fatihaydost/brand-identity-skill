@@ -1,6 +1,7 @@
 """Unit tests for skills/brand-identity/scripts/draft_sync.py: sets.json + brief.json -> set records."""
 import contextlib
 import copy
+import dataclasses
 import hashlib
 import io
 import json
@@ -16,8 +17,10 @@ TEMPLATES = os.path.join(ROOT, "skills", "brand-identity", "templates")
 FONTS = os.path.join(ROOT, "tests", "fixtures", "fonts")
 OUTFIT = os.path.join(FONTS, "Outfit[wght].ttf")
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import draft_sync  # noqa: E402
+import fake_components as fake  # noqa: E402
 import logolib as L  # noqa: E402
 
 WORK = os.path.join(tempfile.gettempdir(), "draft-sync-test-no-such-work")  # no site/logo.svg here
@@ -225,6 +228,15 @@ class Sync(unittest.TestCase):
         recs = draft_sync.sync(work.path, write=False)
         self.assertEqual([r["id"] for r in recs], ["A"])
         self.assertTrue(any("sets[1].identity.set.id" in e for e in recs[0]["errors"]))
+
+    def test_a_sync_hook_that_raises_is_one_error_and_the_set_is_still_synced(self):
+        def sync(entry, rec, write):
+            raise RuntimeError("boom")
+        work = Work(self, [entry(symbol_svg=DISC_WITH_HOLE)]).path
+        with fake.registered(dataclasses.replace(fake.SWATCHBOOK, sync=sync)):
+            recs = draft_sync.sync(work)
+        self.assertIn("swatchbook: boom", recs[0]["errors"])
+        self.assertTrue(os.path.isfile(os.path.join(recs[0]["set_dir"], "logo", "symbol.svg")))
 
     def test_draft_errors(self):
         work = Work(self, [entry()])

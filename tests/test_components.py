@@ -4,6 +4,7 @@ import dataclasses
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -14,11 +15,15 @@ SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 EXAMPLE = os.path.join(ROOT, "skills", "brand-identity", "templates", "identity.example.json")
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+import bench_build  # noqa: E402
 import brand  # noqa: E402
 import components  # noqa: E402
+import draft_sync  # noqa: E402
 import fake_components as fake  # noqa: E402
 import identitylib  # noqa: E402
+import pipeline  # noqa: E402
 
 
 def example():
@@ -85,6 +90,69 @@ class Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 brand.main(["init", "Ferrow", "--root", tmp, "--state", "swatchbook=new"])
+
+
+class BuildHooks(unittest.TestCase):
+    """build_set runs the registered build hooks in their build order (no browser: fixture fonts, offline draft)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def state(self, spec):
+        with fake.registered(spec):
+            work = fake.init_work(self.tmp, sets=1)
+            rec = draft_sync.sync(work)[0]
+            return pipeline.build_set(work, rec, fake.entry(work, "A"), draft_sync.read_brief(work)[0])
+
+    def test_a_registered_build_hook_adds_its_findings_after_the_builtins(self):
+        seen = {}
+
+        def build(ctx):
+            seen["palette"] = ctx.palette is not None
+            seen["logo"] = os.path.isdir(os.path.join(ctx.set_dir, "logo", "build"))
+            return [identitylib.finding("swatchbook.note", "swatchbook", "warn", "noted")]
+        st = self.state(dataclasses.replace(fake.SWATCHBOOK, build=build))
+        self.assertEqual(seen, {"palette": True, "logo": True})
+        self.assertIn("swatchbook.note", [f["id"] for f in st["findings"]])
+
+    def test_rank_puts_a_hook_before_the_palette(self):
+        seen = {}
+        build = lambda ctx: seen.update(palette=ctx.palette) or []  # noqa: E731
+        self.state(dataclasses.replace(fake.SWATCHBOOK, build=build, rank={"build": 5}))
+        self.assertIsNone(seen["palette"])
+
+    def test_a_hook_that_raises_is_that_components_gate(self):
+        def build(ctx):
+            raise RuntimeError("boom")
+        st = self.state(dataclasses.replace(fake.SWATCHBOOK, build=build))
+        gate = [f for f in st["findings"] if f["id"] == "swatchbook.error"]
+        self.assertEqual((gate[0]["severity"], gate[0]["component"]), ("gate", "swatchbook"))
+        self.assertTrue(os.path.isfile(os.path.join(st["dir"], "palette.json")))     # the others were built
+
+
+class Mix(unittest.TestCase):
+    @staticmethod
+    def by_id():
+        return {s["identity"]["set"]["id"]: s for s in bench_build.offline_draft(2)["sets"]}
+
+    def test_mix_copies_what_each_component_owns(self):
+        by_id = self.by_id()
+        by_id["A"]["wordmark_detail_svg"] = "<svg/>"
+        d = pipeline.mix_entry(by_id, {"logo": "A", "palette": "B"}, "D")
+        self.assertEqual(d["identity"]["logo"], by_id["A"]["identity"]["logo"])
+        self.assertEqual(d["wordmark_detail_svg"], "<svg/>")
+        self.assertEqual(d["palette"], by_id["B"]["palette"])
+        self.assertEqual(d["identity"]["palette_build"], by_id["B"]["identity"].get("palette_build"))
+        self.assertEqual((d["identity"]["set"]["id"], d["identity"]["set"]["recommended"]), ("D", False))
+        self.assertIsNot(d["identity"]["logo"], by_id["A"]["identity"]["logo"])
+
+    def test_mix_takes_a_registered_component(self):
+        with fake.registered(fake.SWATCHBOOK):
+            by_id = self.by_id()
+            by_id["B"]["identity"]["swatchbook"] = {"n": 1}
+            self.assertEqual(pipeline.mix_entry(by_id, {"logo": "A", "swatchbook": "B"}, "D")["identity"]["swatchbook"],
+                             {"n": 1})
 
 
 if __name__ == "__main__":

@@ -4,14 +4,20 @@
         ...   # "swatchbook" is a set-stage component; its labels resolve in English
 """
 import contextlib
+import io
+import json
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "skills", "brand-identity", "scripts"))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "skills", "brand-identity", "scripts"))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+import bench_build  # noqa: E402
+import brand  # noqa: E402
 import components  # noqa: E402
 import i18nlib  # noqa: E402
+import identitylib  # noqa: E402
 
 SWATCHBOOK = components.ComponentSpec(name="swatchbook", identity_keys=("swatchbook",))
 # labels a fake component brings when registered() is given none
@@ -40,3 +46,23 @@ def registered(*specs, labels=None):
             en.pop(k, None)
         for name in reversed(done):
             components.unregister(name)
+
+
+def init_work(tmp, sets=1):
+    """A work folder under tmp: `brand.py init Ferrow` and the offline draft of `sets` sets (fixture fonts, no
+    downloads). Returns its path."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = brand.main(["init", "Ferrow", "--sets", str(sets), "--langs", "en", "--root", tmp])
+    if rc:
+        raise RuntimeError(f"brand.py init exited {rc}")
+    work = os.path.join(tmp, "ferrow")
+    with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
+        json.dump(bench_build.offline_draft(sets), fh)
+    return work
+
+
+def entry(work, sid):
+    """The sets.json entry of set `sid` in work."""
+    with open(os.path.join(work, "sets.json"), encoding="utf-8") as fh:
+        draft = json.load(fh)
+    return next(e for i, e in enumerate(draft["sets"]) if identitylib.set_id_of(e, i) == sid)
