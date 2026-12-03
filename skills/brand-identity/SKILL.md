@@ -27,8 +27,8 @@ With uv the scripts fetch their own packages; if `check` lists missing ones, giv
 
 1. `check` + `init NAME --sets 3 --langs en,tr [--numbers] [--site URL] [--state logo=keep …] --sector … --audience …
    --attributes a,b,c --competitors x,y --tagline … --sentence en='…' --sentence tr='…' --nav A,B,C --cta …
-   [--source logo=file.svg --source palette=#hex,#hex]` (one turn). Sentence (one per brand language), nav and CTA are
-   real brand copy for specimens and mocks, in the brand's voice. `--source` gives the asset of a keep/refresh part.
+   [--source logo=file.svg --source palette=#hex,#hex]` (one turn). Sentence (per lang), nav & CTA are real brand
+   copy. `--source` gives a keep/refresh asset (fetch web fonts or CSS hex first).
 2. Read `references/cohesion.md`, `type.md`, `logo.md`, `ai-defaults.md`, and `color.md` when a palette is
    wanted (one turn, ≤ 24 KB). Other cards only when their topic comes up.
 3. `fonts search --class … --exclude-defaults` and `site competitors WORK url…` when there are competitors.
@@ -60,7 +60,7 @@ existing identity (`references/critique.md`).
 - `keep` parts are constraints: build the new parts to fit them. If a kept part clashes, say so as a suggestion;
   never change it.
 - Mark `recommended: true` on the set you would defend, and know why.
-- Write all free text (names, mechanism, concept, rationale, labels) in the document language (`init --doc-lang`).
+- Write free text (names, mechanism, differs_by, concept, rationale, labels) in `--doc-lang`, third-person without "you" or set refs (printed in kit).
 
 ## 4. Component craft
 
@@ -88,7 +88,7 @@ for a commercial face give the licence note and a rendered free alternative.
 
 ## 5. Checkpoint message (then stop)
 
-Show the board image path and, per set, in this shape:
+Show `board.png` in a project folder the user can open (copy if temporary). Per set:
 
 ```
 ### A — <Set name>   ← recommended

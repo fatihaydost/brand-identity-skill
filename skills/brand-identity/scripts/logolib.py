@@ -2757,6 +2757,10 @@ def sync_symbols(work, sets=None, write=True):
         lg = merged.get("logo") or {}
         if entry.get("symbol_svg") and not lg.get("symbol") and isinstance(merged.get("logo"), dict):
             merged["logo"]["symbol"] = "logo/symbol.svg"
+        for c, src in (brief.get("sources") or {}).items():
+            comp = (merged.get("components") or {}).get(c)
+            if isinstance(comp, dict) and src:
+                comp["source"] = src
         try:
             identitylib.validate_identity(merged)
         except identitylib.IdentityError as e:

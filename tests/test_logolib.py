@@ -634,6 +634,27 @@ class Sync(unittest.TestCase):
             L.sync_symbols(work)
             self.assertFalse(os.path.exists(detail))                  # dropped from the draft -> dropped
 
+    def test_sync_merges_brief_sources_before_validating(self):
+        with tempfile.TemporaryDirectory() as work:
+            sdir = os.path.join(work, "sets", "A")
+            os.makedirs(sdir)
+            ident = example_identity()
+            ident["components"]["type"] = {"mode": "refresh", "status": "proposed", "source": None, "sha256": None}
+            with open(os.path.join(sdir, "identity.json"), "w", encoding="utf-8") as fh:
+                json.dump(ident, fh)
+            with open(os.path.join(work, "brief.json"), "w", encoding="utf-8") as fh:
+                json.dump({"sources": {"type": "fonts/old.ttf"}}, fh)
+            draft_ident = {k: copy.deepcopy(v) for k, v in ident.items()
+                           if k not in ("schema", "brand", "components", "derived", "audit")}
+            draft = {"schema": "brand-identity/sets@1",
+                     "sets": [{"identity": draft_ident, "palette": example_palette(),
+                               "symbol_svg": DISC_WITH_HOLE}]}
+            with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
+                json.dump(draft, fh)
+            recs = L.sync_symbols(work)
+            self.assertEqual(recs[0]["errors"], [])
+            self.assertEqual(recs[0]["identity"]["components"]["type"]["source"], "fonts/old.ttf")
+
 
 if __name__ == "__main__":
     unittest.main()
