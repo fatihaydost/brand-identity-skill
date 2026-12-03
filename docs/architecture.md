@@ -209,7 +209,10 @@ palette, and its symbol SVG inline:
 An entry may also carry `misuse_svgs: {"misuse-1": "<svg…>"}`, written to `logo/misuse-1.svg` (§7.3).
 `logos` and `build` sync it into `sets/X/` (identity.json merged with brief data, palette.json, logo/symbol.svg) before
 running; the set folders are the build's truth, `sets.json` is the authoring surface. `templates/sets.example.json`
-is complete and valid.
+is complete and valid. A set's id (`identity.set.id`, else the letter of its position) names its folder: an explicit
+id that is not one capital letter A-Z stops `logos`, `build` and `mix` before anything is written (exit 2, the entry's
+path in the message); two entries with the same valid id are a gate on the first one, and a set whose sync record
+carries a draft error is built and gated, never taken from its build record.
 
 ### 3.5 Findings and audits (one shape everywhere)
 

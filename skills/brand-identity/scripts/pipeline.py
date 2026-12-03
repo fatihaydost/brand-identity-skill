@@ -737,7 +737,11 @@ def cli_mix(args):
     _write_json(path, draft)
     mixed = finding("cohesion.mixed", "cohesion", "warn",
                     f"set {new_id} mixes parts ({names}); the mechanism may no longer hold")
-    states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
+    try:
+        states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
+    except draft_sync.DraftError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     text, failed = _summary(states, board, site_line)
     print(text)
     return 1 if failed else 0

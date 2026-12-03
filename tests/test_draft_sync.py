@@ -255,5 +255,51 @@ class Sync(unittest.TestCase):
             draft_sync.sync(work.path, write=False)
 
 
+def tree(root):
+    """Every path under root, relative, with the file contents' hash (None for a folder)."""
+    out = {}
+    for d, dirs, files in os.walk(root):
+        for name in dirs:
+            out[os.path.relpath(os.path.join(d, name), root)] = None
+        for name in files:
+            out[os.path.relpath(os.path.join(d, name), root)] = sha_of(os.path.join(d, name))
+    return out
+
+
+class SetIds(unittest.TestCase):
+    """An explicit set id must be one capital letter: the draft cannot be mapped onto set folders otherwise."""
+
+    def work_in_a_parent(self, entries):
+        """(parent, work): a Work moved one level down, so what lands beside it can be seen."""
+        parent = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, parent, True)
+        work = os.path.join(parent, "work")
+        shutil.copytree(Work(self, entries).path, work)
+        return parent, work
+
+    def test_an_id_that_is_not_one_capital_letter_is_a_draft_error(self):
+        for bad in ("../../x", "", "aa", "a", 2, []):
+            with self.subTest(id=bad):
+                ident = example_identity()
+                ident["set"]["id"] = bad
+                b = example_identity()
+                b["set"]["id"] = "B"
+                parent, work = self.work_in_a_parent([entry(symbol_svg=DISC_WITH_HOLE),
+                                                      entry(b, symbol_svg=DISC_WITH_HOLE),
+                                                      entry(ident, symbol_svg=DISC_WITH_HOLE)])
+                before = tree(parent)
+                with self.assertRaises(draft_sync.DraftError) as cm:
+                    draft_sync.read_draft(work)
+                self.assertIn(f"sets[2].identity.set.id: one capital letter A-Z, got {bad!r}", str(cm.exception))
+                with self.assertRaises(draft_sync.DraftError):
+                    draft_sync.sync(work)
+                self.assertEqual(tree(parent), before)
+
+    def test_an_entry_without_an_id_gets_its_letter_by_position(self):
+        b = example_identity()
+        del b["set"]["id"]
+        work = Work(self, [entry(), entry(b)])
+        self.assertEqual([r["id"] for r in draft_sync.sync(work.path, write=False)], ["A", "B"])
+
 if __name__ == "__main__":
     unittest.main()

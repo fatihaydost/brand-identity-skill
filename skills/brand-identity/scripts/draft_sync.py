@@ -43,7 +43,8 @@ def _load(path):
 
 
 def read_draft(work):
-    """sets.json as a dict whose `sets` is a list of 1..SETS_MAX entries; raises DraftError naming the file."""
+    """sets.json as a dict whose `sets` is a list of 1..SETS_MAX entries, each with a set id A-Z (explicit or by
+    position); raises DraftError naming the file."""
     path = os.path.join(work, "sets.json")
     try:
         draft = _load(path)
@@ -62,6 +63,10 @@ def read_draft(work):
     sets = draft.get("sets")
     if not (isinstance(sets, list) and 1 <= len(sets) <= identitylib.SETS_MAX):
         raise DraftError(f"{path}: sets: list of 1-{identitylib.SETS_MAX} set entries")
+    for i, entry in enumerate(sets):  # the id names the set's folder: a wrong one cannot be synced or built
+        sid = identitylib.set_id_of(entry, i)
+        if not (isinstance(sid, str) and re.fullmatch(r"[A-Z]", sid)):
+            raise DraftError(f"{path}: sets[{i}].identity.set.id: one capital letter A-Z, got {sid!r}")
     return draft
 
 

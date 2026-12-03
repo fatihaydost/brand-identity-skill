@@ -130,6 +130,24 @@ class Build(unittest.TestCase):
         self.assertIn("cohesion.mixed", {f["id"] for f in ident["audit"]["findings"]})
 
 
+class MixDraftError(unittest.TestCase):
+    def test_a_draft_that_cannot_be_mapped_is_an_error_line(self):
+        import argparse
+        import contextlib
+        import io
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        draft = offline_sets(3)
+        draft["sets"][2]["identity"]["set"]["id"] = "../x"
+        write_draft(tmp, draft)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = pipeline.cli_mix(argparse.Namespace(work=tmp, parts=["A:logo", "A:type", "B:palette"],
+                                                       as_id="D"))
+        self.assertEqual(code, 2)
+        self.assertIn("error: ", err.getvalue())
+        self.assertIn("sets[2].identity.set.id", err.getvalue())
+
 class TypeWithoutWeightAxis(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bi-nowght-")
