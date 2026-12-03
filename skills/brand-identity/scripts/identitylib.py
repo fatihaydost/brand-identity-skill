@@ -439,19 +439,19 @@ def sets_problems(draft):
 
 def upcast(kind, data):
     """Bring data of one contract kind (a SCHEMAS key) up to the current schema, in memory; the file is never
-    rewritten. Returns the same object when it is current, or not an object / without a schema (the validator
-    reports that). Raises IdentityError for a pre-release brand-color format or a newer brand-identity one."""
+    rewritten. Returns the same object when it is current, or not an object / without a string schema (the
+    validator reports that). Raises IdentityError for a pre-release brand-color format or a newer brand-identity one."""
     if not isinstance(data, dict) or "schema" not in data:
         return data
     current = SCHEMAS[kind]
     schema = data["schema"]
-    if schema == current:
+    if schema == current or not isinstance(schema, str):
         return data
-    if isinstance(schema, str) and schema.startswith("brand-color/"):
+    if schema.startswith("brand-color/"):
         raise IdentityError(f"{kind} ({schema}) was written by the pre-release brand-color tool; that format is "
                             "not read. Start a new work folder with `brand.py init`.")
     prefix = f"brand-identity/{kind}@"
-    if isinstance(schema, str) and schema.startswith(prefix) and schema[len(prefix):].isdigit() \
+    if schema.startswith(prefix) and schema[len(prefix):].isdigit() \
             and int(schema[len(prefix):]) > int(current[len(prefix):]):
         raise IdentityError(f"{kind} was written by a newer brand-identity ({schema}); update the skill.")
     if (kind, schema) not in UPCASTS:

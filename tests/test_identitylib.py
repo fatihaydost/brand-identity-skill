@@ -351,6 +351,17 @@ class Upcast(unittest.TestCase):
     def test_non_objects_pass_through(self):
         self.assertEqual(identitylib.upcast("brief", []), [])
 
+    def test_a_non_string_schema_is_left_to_the_validator(self):
+        d = {"schema": []}
+        self.assertIs(identitylib.upcast("identity", d), d)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "identity.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"schema": []}, fh)
+            with self.assertRaises(identitylib.IdentityError) as cm:
+                identitylib.load_identity(path)
+        self.assertIn("schema", [p.path for p in cm.exception.problems])
+
 
 if __name__ == "__main__":
     unittest.main()
