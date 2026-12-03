@@ -1197,7 +1197,8 @@ _RESULT_DEFAULTS = {"pages": [], "pdf": None, "pdf_fonts": None, "fonts_md": Non
 
 def selection(only=None, skip=None):
     """The kit targets a build with only/skip (lists of target names) rebuilds, in registration order; None when
-    neither is given. ValueError: both given, or an unknown name (the message lists the kit targets)."""
+    neither is given. ValueError: both given, an empty list or an unknown name (the message lists the kit
+    targets)."""
     kit_names = targets.names("kit")
     if only is None and skip is None:
         return None
@@ -1205,6 +1206,8 @@ def selection(only=None, skip=None):
     if only is not None and skip is not None:
         raise ValueError(f"give only or skip, not both (kit targets: {valid})")
     chosen = list(only if only is not None else skip)
+    if not chosen:
+        raise ValueError(f"name at least one kit target; the kit targets are: {valid}")
     bad = [n for n in chosen if n not in kit_names]
     if bad:
         raise ValueError(f"unknown kit target(s) {', '.join(map(str, bad))}; the kit targets are: {valid}")
@@ -1217,7 +1220,8 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
     is fresh is not built again; when every target is fresh nothing is written and the recorded result comes back
     (skipped True). only/skip (lists of target names, see selection) rebuild the chosen targets even when fresh;
     the others are not touched (their files stay, their records carry over) and a folder without a manifest is not
-    cleaned. The result and passed always describe the whole kit."""
+    cleaned. The result and passed always describe the whole kit; stale (a built kit) lists the unselected targets
+    whose record has no result or another inputs hash than the current one."""
     chosen = selection(only, skip)
     k = Kit(set_dir)
     work = k.info["work"]
@@ -1240,7 +1244,7 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
             records[name] = {"inputs_sha256": None, "files": owned, "result": {}, "i18n_missing": []}
     ctx = {"full": full, "scale": scale, "date_str": date_str, "html_path": html_path}
     kit_names = targets.names("kit")
-    parts, ran = {}, False  # target -> its result part (absolute paths)
+    parts, ran, stale = {}, False, []  # target -> its result part (absolute paths)
     for name in kit_names:
         spec = targets.get(name)
         try:
@@ -1250,6 +1254,8 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
         rec = records.get(name)
         if chosen is not None and name not in chosen:  # not selected: its files and record stay as they are
             parts[name] = _result_to(_abs, kit, rec["result"]) if rec else {}
+            if not (rec and rec["result"] and sha and rec.get("inputs_sha256") == sha):
+                stale.append(name)
             continue
         if chosen is None and _fresh(kit, manifest, rec, sha):
             parts[name] = _result_to(_abs, kit, rec["result"])
@@ -1293,7 +1299,7 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
     freshness.write_if_changed(os.path.join(kit, MANIFEST), {  # inputs_sha256 None (unknown inputs): never fresh
         "schema": MANIFEST_SCHEMA, "inputs_sha256": top_h, "full": bool(full), "files": files,
         "result": _json(_result_to(_rel, kit, result)), "targets": ordered})
-    return {"kit": kit, "html": html_path, **result, "skipped": False}
+    return {"kit": kit, "html": html_path, **result, "skipped": False, "stale": stale}
 
 
 def _names_arg(value):
@@ -1326,17 +1332,22 @@ def cli_kit(args):
         return 1
     gates = [f for f in r["findings"] if f["severity"] == "gate"]
     if chosen is not None:
-        print(f"kit: {r['kit']} (rebuilt: {', '.join(chosen) or 'nothing'})")
+        print(f"kit: {r['kit']} (rebuilt: {', '.join(chosen)})")
     elif r.get("skipped"):
         print(f"kit: {r['kit']} ({len(r['pages'])} pages, up to date)")
     else:
         print(f"kit: {r['kit']} ({len(r['pages'])} pages)")
-    print(f"pdf: {r['pdf']}")
-    print(f"fonts: {r['fonts_md']}  tokens: {len(r['tokens'])} file(s)  logo: {r['logo']}")
-    if gates:
-        for g in gates[:5]:
-            print(f"✘ {g['id']}: {g['message']}"[:220])
-    else:
+    if r["pdf"]:
+        print(f"pdf: {r['pdf']}")
+    made = [f"fonts: {r['fonts_md']}" if r["fonts_md"] else "", f"tokens: {len(r['tokens'])} file(s)" if r["tokens"]
+            else "", f"logo: {r['logo']}" if r["logo"] else ""]
+    if any(made):
+        print("  ".join(m for m in made if m))
+    for g in gates[:5]:
+        print(f"✘ {g['id']}: {g['message']}"[:220])
+    if r.get("stale"):  # a selected run: these targets have no result or one from other inputs
+        print(f"stale: {', '.join(r['stale'])} (run kit without --only/--skip)")
+    elif not gates:
         print("gates: ✔ fonts loaded + embedded, no overflow, text contrast, logo sizes")
     for w in [f for f in r["findings"] if f["severity"] == "warn" and str(f["id"]).startswith(("i18n.", "kit.misuse"))]:
         print(f"warn {w['id']}: {w['message']}"[:220] + (f" → {w['suggested_fix']}"[:200] if w.get("suggested_fix") else ""))

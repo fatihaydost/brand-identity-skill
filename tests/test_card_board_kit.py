@@ -878,6 +878,36 @@ class TestKitManifest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("rebuilt: tokens", r.stdout)
 
+    def test_an_empty_selection_is_refused(self):
+        kit = os.path.join(self.work, "kit", "A")
+        shutil.rmtree(kit, ignore_errors=True)
+        for kwargs in ({"only": []}, {"skip": []}):
+            with self.subTest(**kwargs), self.assertRaises(ValueError) as cm:
+                kb.build(self._set("A"), **kwargs)
+            self.assertIn("pages, fonts, tokens, logo", str(cm.exception))
+        for value in ("", ","):
+            with self.subTest(only=value):
+                r = run_brand("kit", self._set("A"), "--only", value)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("pages, fonts, tokens, logo", r.stderr)
+        self.assertFalse(os.path.exists(kit))
+
+    def test_a_selected_build_names_the_targets_it_left_stale(self):
+        self.assertEqual(kb.build(self._set("A"), only=["tokens"])["stale"], ["pages", "fonts", "logo"])
+        kb.build(self._set("A"))
+        self.assertEqual(kb.build(self._set("A"), only=["tokens"])["stale"], [])
+        _edit(os.path.join(self._set("A"), "identity.json"), lambda d: d["set"].update(name="Renamed"))
+        self.assertEqual(kb.build(self._set("A"), skip=["pages"])["stale"], ["pages"])
+
+    def test_cli_says_stale_instead_of_the_pass_line(self):
+        shutil.rmtree(os.path.join(self.work, "kit"), ignore_errors=True)
+        r = run_brand("kit", self._set("A"), "--only", "tokens")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("stale: pages, fonts, logo (run kit without --only/--skip)", r.stdout)
+        self.assertNotIn("gates: ✔", r.stdout)
+        self.assertNotIn("None", r.stdout)
+        self.assertIn("tokens: ", r.stdout)
+
     def test_a_dalga1_manifest_without_targets_is_rebuilt_once(self):
         kb.build(self._set("A"))
         path = os.path.join(self.work, "kit", "A", kb.MANIFEST)

@@ -574,11 +574,14 @@ folder (a symlinked tree pointing outside is never deleted through), then the fo
 from v1.2 wave 1 (no `targets`) gives each target the listed files it owns and no hash, so each rebuilds once.
 Without a manifest (a v1.1 kit), a plain `kit` first deletes the targets' trees and root files (`pages/`, `tokens/`,
 `logo/`, the root `*-guidelines.pdf` and `fonts.md`). Other files are kept.
-`--only a,b` / `--skip a,b` (one or the other; unknown names are refused with the list of kit targets) rebuild the
+`--only a,b` / `--skip a,b` (one or the other; unknown names and an empty list are refused with the list of kit
+targets, exit 2) rebuild the
 chosen targets even when fresh; the others are not touched, their files stay and their records carry over. A folder
 without a manifest is not cleaned up front: every target gets the files on disk it owns as its record, so a chosen
 target deletes exactly those before it rebuilds and an unchosen one at its next build. The result and `passed`
-always describe the whole kit. To force a full kit rebuild, delete its `.manifest.json`.
+always describe the whole kit. After such a run, an unchosen target whose record has no result or was built from
+other inputs is printed as `stale: <names> (run kit without --only/--skip)` instead of the gate pass line, and only the
+results that exist are printed. To force a full kit rebuild, delete its `.manifest.json`.
 `--full` adds grid, iconography, imagery, dark mode and accessibility pages. Pages for `none` components are omitted.
 
 **Misuse page.** `logo.misuse` = 4–6 items, each either `{"do": <generic>}` or `{"svg": <path>, "label": <text>}`.
