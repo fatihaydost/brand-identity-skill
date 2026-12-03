@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -639,6 +640,11 @@ def _stat_tree(root):
     return out
 
 
+def run_brand(*args, env=None, cwd=None):
+    return subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), *args], cwd=cwd, env=env,
+                          capture_output=True, text=True)
+
+
 def _files_under(root):
     return {os.path.relpath(os.path.join(r, f), root).replace(os.sep, "/") for r, _d, fs in os.walk(root) for f in fs}
 
@@ -792,6 +798,56 @@ class TestKitManifest(unittest.TestCase):
         self.assertFalse(r["skipped"])
         changed = {p for p in after if before.get(p) != after[p]}
         self.assertTrue(changed and all(p.startswith("tokens/") or p == ".manifest.json" for p in changed))
+
+    def test_only_rebuilds_that_target_and_leaves_the_rest(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        before = _stat_tree(kit)
+        r = kb.build(self._set("A"), only=["tokens"])
+        after = _stat_tree(kit)
+        changed = {p for p in after if before.get(p) != after[p]}
+        self.assertTrue(changed and all(p.startswith("tokens/") or p == ".manifest.json" for p in changed))
+        self.assertEqual(set(before), set(after))
+        self.assertTrue(r["pdf"].endswith("-guidelines.pdf"))  # the result still describes the whole kit
+
+    def test_after_an_input_change_only_marks_the_kit_mixed(self):
+        kb.build(self._set("A"))
+        _edit(os.path.join(self._set("A"), "identity.json"), lambda d: d["set"].update(name="Renamed"))
+        kb.build(self._set("A"), only=["tokens"])
+        self.assertIsNone(self._manifest("A")["inputs_sha256"])
+        r = kb.build(self._set("A"))  # the rest catches up
+        self.assertFalse(r["skipped"])
+        self.assertIsNotNone(self._manifest("A")["inputs_sha256"])
+        self.assertTrue(kb.build(self._set("A"))["skipped"])
+
+    def test_only_on_a_kit_without_a_manifest_deletes_nothing(self):
+        kb.build(self._set("A"))
+        kit = os.path.join(self.work, "kit", "A")
+        os.remove(os.path.join(kit, ".manifest.json"))
+        pdf = [p for p in os.listdir(kit) if p.endswith("-guidelines.pdf")][0]
+        kb.build(self._set("A"), only=["tokens"])
+        self.assertTrue(os.path.isfile(os.path.join(kit, pdf)))
+        self.assertTrue(os.listdir(os.path.join(kit, "pages")))
+
+    def test_skip_pages_on_a_new_folder(self):
+        shutil.rmtree(os.path.join(self.work, "kit"), ignore_errors=True)  # the demo has no kit folder yet
+        r = kb.build(self._set("A"), skip=["pages"])
+        self.assertIsNone(r["pdf"])
+        self.assertTrue(r["tokens"])
+        self.assertTrue(os.path.isfile(r["fonts_md"]))
+
+    def test_bad_selection(self):
+        for kwargs in ({"only": ["nope"]}, {"only": ["tokens"], "skip": ["logo"]}):
+            with self.assertRaises(ValueError):
+                kb.build(self._set("A"), **kwargs)
+
+    def test_cli(self):
+        r = run_brand("kit", self._set("A"), "--only", "nope")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("pages, fonts, tokens, logo", r.stderr)
+        r = run_brand("kit", self._set("A"), "--only", "tokens")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("rebuilt: tokens", r.stdout)
 
     def test_a_dalga1_manifest_without_targets_is_rebuilt_once(self):
         kb.build(self._set("A"))

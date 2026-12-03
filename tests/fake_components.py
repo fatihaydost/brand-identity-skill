@@ -1,7 +1,10 @@
-"""Test helpers for the component registry: register a fake component (and its i18n labels) for one block.
+"""Test helpers for the component and target registries: register a fake component (and its i18n labels) or a
+fake target for one block.
 
     with fake_components.registered(fake_components.SWATCHBOOK):
         ...   # "swatchbook" is a set-stage component; its labels resolve in English
+    with fake_components.registered_targets(spec):
+        ...   # a TargetSpec of scripts/targets.py, for the kit
 """
 import contextlib
 import io
@@ -18,6 +21,7 @@ import brand  # noqa: E402
 import components  # noqa: E402
 import i18nlib  # noqa: E402
 import identitylib  # noqa: E402
+import targets  # noqa: E402
 
 SWATCHBOOK = components.ComponentSpec(name="swatchbook", identity_keys=("swatchbook",))
 # labels a fake component brings when registered() is given none
@@ -51,6 +55,20 @@ def registered(*specs, labels=None):
             en.pop(k, None)
         for name in reversed(done):
             components.unregister(name)
+
+
+@contextlib.contextmanager
+def registered_targets(*specs):
+    """Register target specs for one block; unregister them on exit."""
+    done = []
+    try:
+        for spec in specs:
+            targets.register(spec)
+            done.append(spec.name)
+        yield
+    finally:
+        for name in reversed(done):
+            targets.unregister(name)
 
 
 def init_work(tmp, sets=1):

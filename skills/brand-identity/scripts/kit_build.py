@@ -13,13 +13,15 @@ tokens/ (export_tokens.py + fonts.css), fonts.md (sources, licences, links; neve
 (per target of scripts/targets.py: the files it wrote, the hash of its inputs, its result). Each target is built on
 its own: one whose inputs did not change and whose files all exist is not built again, a stale one first deletes
 only the files its record lists (no manifest: the targets' trees and root files); delete .manifest.json to force a
-full build.
+full build. --only / --skip rebuild the chosen targets even when fresh and leave the others' files and records as
+they are.
 Gates: every face loaded and used by its role, no text overflow, text contrast, logo >= min size, PDF fonts
 embedded (FontFile2/3, no Type3), expected page count, no external requests in the HTML.
 
 Usage:
   python3 scripts/kit_build.py brand-identity/ferrow/sets/A
   python3 scripts/kit_build.py brand-identity/ferrow/sets/A --full
+  python3 scripts/kit_build.py brand-identity/ferrow/sets/A --only tokens,logo
 """
 import argparse
 import html as _html
@@ -1193,11 +1195,30 @@ def target_logo(k, kit, ctx):
 _RESULT_DEFAULTS = {"pages": [], "pdf": None, "pdf_fonts": None, "fonts_md": None, "tokens": [], "logo": None}
 
 
+def selection(only=None, skip=None):
+    """The kit targets a build with only/skip (lists of target names) rebuilds, in registration order; None when
+    neither is given. ValueError: both given, or an unknown name (the message lists the kit targets)."""
+    kit_names = targets.names("kit")
+    if only is None and skip is None:
+        return None
+    valid = ", ".join(kit_names)
+    if only is not None and skip is not None:
+        raise ValueError(f"give only or skip, not both (kit targets: {valid})")
+    chosen = list(only if only is not None else skip)
+    bad = [n for n in chosen if n not in kit_names]
+    if bad:
+        raise ValueError(f"unknown kit target(s) {', '.join(map(str, bad))}; the kit targets are: {valid}")
+    return tuple(n for n in kit_names if (n in chosen) == (only is not None))
+
+
 def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
     """Build the kit for one set, target by target (scripts/targets.py, kit phase). Returns {kit, html, pages, pdf,
     pdf_fonts, fonts_md, tokens, logo, findings, passed, skipped}. A target whose record in kit/<SET>/.manifest.json
     is fresh is not built again; when every target is fresh nothing is written and the recorded result comes back
-    (skipped True). only/skip are reserved for target selection (None: every kit target)."""
+    (skipped True). only/skip (lists of target names, see selection) rebuild the chosen targets even when fresh;
+    the others are not touched (their files stay, their records carry over) and a folder without a manifest is not
+    cleaned. The result and passed always describe the whole kit."""
+    chosen = selection(only, skip)
     k = Kit(set_dir)
     work = k.info["work"]
     kit = os.path.join(work, "kit", k.ident["set"]["id"])  # one folder per set: no files leak between kits
@@ -1207,7 +1228,7 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
     except Exception:  # noqa: BLE001 - unknown inputs: the kit is built and never counted as fresh
         h = None
     manifest = _read_manifest(kit) if os.path.isdir(kit) else None
-    if manifest is None and os.path.isdir(kit):
+    if manifest is None and os.path.isdir(kit) and chosen is None:
         _clean(kit, None)
     records = _records(manifest)
     ctx = {"full": full, "scale": scale, "date_str": date_str, "html_path": html_path}
@@ -1220,7 +1241,10 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
         except Exception:  # noqa: BLE001 - unknown inputs: built and never fresh
             sha = None
         rec = records.get(name)
-        if _fresh(kit, manifest, rec, sha):
+        if chosen is not None and name not in chosen:  # not selected: its files and record stay as they are
+            parts[name] = _result_to(_abs, kit, rec["result"]) if rec else {}
+            continue
+        if chosen is None and _fresh(kit, manifest, rec, sha):
             parts[name] = _result_to(_abs, kit, rec["result"])
             continue
         ran = True
@@ -1242,21 +1266,22 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
         parts[name] = part
         records[name] = {"inputs_sha256": sha, "files": files, "result": _json(_result_to(_rel, kit, part)),
                          "i18n_missing": list(mine)}
-    if not ran:
+    if not ran and chosen is None:
         res = _result_to(_abs, kit, manifest["result"])
         return {"kit": kit, "html": html_path, **res, "skipped": True}
     result, findings, missing = dict(_RESULT_DEFAULTS), [], []
-    for name in kit_names:
+    for name in kit_names:  # an unselected target without a record adds nothing
         result.update({key: v for key, v in parts[name].items() if key not in ("findings", "failed")})
         findings += parts[name].get("findings") or []
-    ordered = {**{n: records[n] for n in kit_names}, **{n: r for n, r in records.items() if n not in kit_names}}
+    ordered = {**{n: records[n] for n in kit_names if n in records},
+               **{n: r for n, r in records.items() if n not in kit_names}}
     for rec in ordered.values():
         missing += [key for key in rec.get("i18n_missing") or [] if key not in missing]
     k.tr.missing = missing
     findings += k.tr.findings("kit")  # one i18n.missing warn for every target's fallbacks
     result["findings"] = findings
     result["passed"] = not any(f.get("severity") == "gate" for f in findings)
-    top_h = h if all(ordered[n]["inputs_sha256"] == h for n in kit_names) else None
+    top_h = h if all(n in ordered and ordered[n]["inputs_sha256"] == h for n in kit_names) else None
     files = sorted({f for rec in ordered.values() for f in rec["files"]})
     freshness.write_if_changed(os.path.join(kit, MANIFEST), {  # inputs_sha256 None (unknown inputs): never fresh
         "schema": MANIFEST_SCHEMA, "inputs_sha256": top_h, "full": bool(full), "files": files,
@@ -1264,16 +1289,38 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
     return {"kit": kit, "html": html_path, **result, "skipped": False}
 
 
+def _names_arg(value):
+    """A comma-separated --only/--skip value as a list of names; None stays None."""
+    return None if value is None else [n.strip() for n in value.split(",") if n.strip()]
+
+
+def add_selection_args(ap):
+    """--only / --skip (mutually exclusive) on a kit parser; the help lists the kit targets."""
+    valid = ", ".join(targets.names("kit"))
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--only", metavar="A,B", help=f"rebuild only these kit targets ({valid})")
+    group.add_argument("--skip", metavar="A,B", help=f"rebuild every kit target but these ({valid})")
+
+
 def cli_kit(args):
-    """brand.py kit SET_DIR [--full] handler. Prints pages + PDF path + gates (<= 1.2 KB)."""
+    """brand.py kit SET_DIR [--full] [--only a,b | --skip a,b] handler. Prints pages + PDF path + gates
+    (<= 1.2 KB). A bad selection exits 2."""
     identitylib.utf8_console()
+    only, skip = _names_arg(getattr(args, "only", None)), _names_arg(getattr(args, "skip", None))
     try:
-        r = build(args.set_dir, full=getattr(args, "full", False))
+        chosen = selection(only, skip)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        r = build(args.set_dir, full=getattr(args, "full", False), only=only, skip=skip)
     except (identitylib.IdentityError, FileNotFoundError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     gates = [f for f in r["findings"] if f["severity"] == "gate"]
-    if r.get("skipped"):
+    if chosen is not None:
+        print(f"kit: {r['kit']} (rebuilt: {', '.join(chosen) or 'nothing'})")
+    elif r.get("skipped"):
         print(f"kit: {r['kit']} ({len(r['pages'])} pages, up to date)")
     else:
         print(f"kit: {r['kit']} ({len(r['pages'])} pages)")
@@ -1300,6 +1347,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("set_dir")
     ap.add_argument("--full", action="store_true", help="add grid, iconography, imagery, dark mode, accessibility")
+    add_selection_args(ap)
     ap.add_argument("--json", action="store_true")
     return cli_kit(ap.parse_args(argv))
 

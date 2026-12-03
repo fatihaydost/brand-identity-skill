@@ -35,6 +35,7 @@ if __name__ == "__main__":
 
 import components  # noqa: E402
 import identitylib  # noqa: E402
+import targets  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
 
@@ -402,6 +403,10 @@ def build_parser():
     p = sub.add_parser("kit", help="brand guidelines kit for the chosen set")
     p.add_argument("set_dir")
     p.add_argument("--full", action="store_true")
+    kit_targets = ", ".join(targets.names("kit"))
+    sel = p.add_mutually_exclusive_group()
+    sel.add_argument("--only", metavar="A,B", help=f"rebuild only these kit targets ({kit_targets})")
+    sel.add_argument("--skip", metavar="A,B", help=f"rebuild every kit target but these ({kit_targets})")
     p.set_defaults(func=_delegate("kit_build", "cli_kit", "brand.py kit"))
 
     p = sub.add_parser("critique", help="audit an existing identity")

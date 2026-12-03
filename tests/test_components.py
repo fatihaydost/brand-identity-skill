@@ -1,6 +1,7 @@
 """The component registry (scripts/components.py) and the contract side that reads component names from it."""
 import contextlib
 import dataclasses
+import importlib.util
 import io
 import json
 import os
@@ -29,6 +30,8 @@ import identitylib  # noqa: E402
 import kit_build as kb  # noqa: E402
 import pipeline  # noqa: E402
 import presentlib as pl  # noqa: E402
+import render_png as rp  # noqa: E402
+import targets  # noqa: E402
 
 
 def example():
@@ -237,6 +240,28 @@ class Presentation(unittest.TestCase):
         with fake.registered(dataclasses.replace(SYSTEM_SPEC, load=lambda set_dir: None)):
             k = kb.Kit(self.set_dir)
             self.assertNotIn("swatchdoc", [fn(k)["name"] for _g, fn in kb.plan(k)])
+
+    @unittest.skipUnless(rp.find_browser() and importlib.util.find_spec("fontTools"),
+                         "needs a Chromium-based browser and fontTools")
+    def test_a_system_component_brings_its_own_target(self):
+        def build(k, kit_dir, ctx):
+            path = os.path.join(kit_dir, "swatch-sheet.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(str(k.system["swatchdoc"]["n"]))
+            return {"swatch_sheet": path, "findings": []}
+        target = targets.TargetSpec(name="swatch-sheet", outputs=("swatch-sheet.txt",), requires=("swatchdoc",),
+                                    build=build)
+        with fake.registered(SYSTEM_SPEC), fake.registered_targets(target):
+            r = kb.build(self.set_dir)
+            self.assertTrue(os.path.isfile(r["swatch_sheet"]))
+            with open(os.path.join(r["kit"], ".manifest.json"), encoding="utf-8") as fh:
+                m = json.load(fh)
+            self.assertEqual(m["targets"]["swatch-sheet"]["files"], ["swatch-sheet.txt"])
+            self.assertTrue(kb.build(self.set_dir)["skipped"])
+        with fake.registered(dataclasses.replace(SYSTEM_SPEC, load=lambda set_dir: None)), \
+             fake.registered_targets(target):
+            shutil.rmtree(r["kit"])
+            self.assertNotIn("swatch_sheet", kb.build(self.set_dir))  # requires not met: the target does not run
 
     def test_todays_card_has_an_empty_slot(self):
         info, faces = self.load()
