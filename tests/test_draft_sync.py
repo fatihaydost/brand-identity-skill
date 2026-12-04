@@ -207,6 +207,16 @@ class ComponentStates(unittest.TestCase):
         recs = draft_sync.sync(work, write=False)
         self.assertEqual(recs[0]["identity"]["components"]["logo"]["source"], "site/logo.svg")
 
+    def test_site_logo_is_the_source_of_a_kept_logo_when_the_brief_has_no_components(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, "site"))
+        with open(os.path.join(tmp, "site", "logo.svg"), "w", encoding="utf-8") as fh:
+            fh.write(DISC_WITH_HOLE)
+        old = {"logo": identitylib.component_entry("keep", None)}
+        brief = {"schema": "brand-identity/brief@1", "brand": "Ferrow", "languages": ["en"]}  # v1.0: no components
+        self.assertEqual(draft_sync.component_states(brief, old, tmp)["logo"]["source"], "site/logo.svg")
+
     def test_brief_without_the_component_keeps_the_old_entry(self):
         old = {"type": {"mode": "refresh", "status": "proposed", "source": "source/a.woff2", "sha256": "abc"}}
         brief = {"schema": "brand-identity/brief@1", "brand": "Ferrow", "languages": ["en"]}  # v1.0: no components

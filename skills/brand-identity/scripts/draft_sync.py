@@ -119,10 +119,10 @@ def merge_identity(base, draft_identity, brief, work):
 
 def component_states(brief, old, work):
     """{component: components entry} after the brief: the brief is the full authority for the mode and source of
-    every component it names (a source missing from brief.sources is dropped; the one exception is a kept,
-    refreshed or absent logo without a source while WORK/site/logo.svg exists: that file is the source). A
-    component the brief does not name (no brief, or a v1.0 brief without `components`) keeps its old entry. An
-    entry whose mode and source do not change is returned as it was (status, sha256)."""
+    every component it names (a source missing from brief.sources is dropped). A component the brief does not name
+    (no brief, or a v1.0 brief without `components`) keeps its old entry. Either way, a kept, refreshed or absent
+    logo without a source while WORK/site/logo.svg exists gets that file as its source. An entry whose mode and
+    source do not change is returned as it was (status, sha256)."""
     brief = brief if isinstance(brief, dict) else {}
     old = old if isinstance(old, dict) else {}
     modes = brief.get("components") if isinstance(brief.get("components"), dict) else {}
@@ -132,11 +132,11 @@ def component_states(brief, old, work):
         prev = old.get(c) if isinstance(old.get(c), dict) else {}
         if modes.get(c) in identitylib.MODES:
             mode, source = modes[c], sources.get(c) or None
-            if c == "logo" and mode in ("keep", "refresh", "none") and not source and \
-                    os.path.isfile(os.path.join(work, "site", "logo.svg")):
-                source = "site/logo.svg"  # saved by `site extract`; the user's own mark
         else:
             mode, source = prev.get("mode") or "new", prev.get("source")
+        if c == "logo" and mode in ("keep", "refresh", "none") and not source and \
+                os.path.isfile(os.path.join(work, "site", "logo.svg")):
+            source = "site/logo.svg"  # saved by `site extract`; the user's own mark
         if prev and prev.get("mode") == mode and prev.get("source") == source:
             out[c] = prev
         else:
