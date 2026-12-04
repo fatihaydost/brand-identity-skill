@@ -102,10 +102,32 @@ class CertError(Die):
 
 
 class Blocked(Exception):
-    def __init__(self, url, reason):
+    """reason: the tool's own words (a code such as page-title); detail: the page's words, untrusted text."""
+
+    def __init__(self, url, reason, detail=None):
         super().__init__(f"{url}: the site blocks automated browsers ({reason}). Ask the user for screenshots or "
                          f"their colours, or use mocks. {NO_SITE_FALLBACK}")
-        self.blocked, self.reason, self.url = True, reason, url
+        self.blocked, self.reason, self.url, self.detail = True, reason, url, detail
+
+
+_INVISIBLE_ID = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
+def clean_id(v):
+    """A page-chosen identifier kept as measured (a URL): control, bidi and zero-width characters removed, at most 80
+    characters; a data: URL becomes "data:<mime> (N bytes)"."""
+    if not isinstance(v, str):
+        return v
+    m = re.match(r"^data:([^;,]*)", v, re.I)
+    if m:
+        return f"data:{_INVISIBLE_ID.sub('', m.group(1))[:40]} ({len(v.encode('utf-8'))} bytes)"
+    return _INVISIBLE_ID.sub("", v)[:80]
+
+
+def detail_line(label, detail):
+    """The stderr line that carries a reason's page text: prefixed, through site_text."""
+    from site_preview import SITE_TEXT_PREFIX, site_text
+    return f"{SITE_TEXT_PREFIX}{label} {site_text(detail)}"
 
 
 def log(msg):
@@ -334,11 +356,11 @@ def open_page(S, page, url, check_block=True):
     settle(S, page)
     if check_block:
         try:
-            reason = page.evaluate(S.src["pageBlockCheck"], (resp or {}).get("status") or 0 if resp else 0)
+            block = page.evaluate(S.src["pageBlockCheck"], (resp or {}).get("status") or 0 if resp else 0)
         except Exception:  # noqa: BLE001
-            reason = None
-        if reason:
-            raise Blocked(url, reason)
+            block = None
+        if block:
+            raise Blocked(url, block["reason"], block.get("detail"))
     return resp
 
 
@@ -638,8 +660,9 @@ def cmd_extract(S, url, out, mode="light", quiet=False, dark="auto"):
                   "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by "
                           "editing \"roles\"), then set \"rolesConfirmed\": true."}
         result.update(built)
+        logo = dict(raw["logo"], src=clean_id(raw["logo"].get("src"))) if truthy(raw.get("logo")) else raw.get("logo", UNDEFINED)
         result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": raw.get("fonts", UNDEFINED),
-                       "logo": raw.get("logo", UNDEFINED), "favicon": raw.get("favicon", UNDEFINED),
+                       "logo": logo, "favicon": clean_id(raw.get("favicon", UNDEFINED)),
                        "signals": raw.get("signals", UNDEFINED), "untrusted_text": raw.get("untrusted_text", UNDEFINED),
                        "shots": {"desktop": "current/desktop.png", "mobile": "current/mobile.png",
                                  "full": "current/full.png", "header": "current/header.png"}})
@@ -1166,8 +1189,9 @@ def _one_competitor(S, url, out):
             info = page.evaluate(S.src["pageInfo"])
             parked = S.eng.call("parkedReason", dict({"requested": url}, **info))
             if truthy(parked):
-                return {"url": url, "host": host, "status": "parked", "finalUrl": info["final"], "reason": parked,
-                        "error": f"parked: {parked}"}
+                return dict({"url": url, "host": host, "status": "parked", "finalUrl": info["final"],
+                             "reason": parked["reason"], "error": f"parked: {parked['reason']}"},
+                            **({"untrusted_text": {"detail": parked["detail"]}} if parked.get("detail") else {}))
             if resp and resp["status"] >= 400:
                 raise RuntimeError(f"HTTP {js_str(resp['status'])}")
             shot = f"competitors/{S.eng.call('slugify', host)}.png"
@@ -1199,6 +1223,8 @@ def _one_competitor(S, url, out):
                  "error": f"blocked: {e.reason}" if blocked else _cause(e)}
             if blocked:
                 r.update(blocked=True, reason=e.reason)
+                if e.detail:
+                    r["untrusted_text"] = {"detail": e.detail}
             return r
     finally:
         page.close()
@@ -1264,8 +1290,9 @@ def cmd_competitors(S, urls, out, concurrency=3):
            # parked / blocked / failed sites are listed, never measured: they stay out of the competitor map
            "errors": [dict({"url": r["url"], "host": r.get("host", UNDEFINED), "status": r["status"],
                             "error": r.get("error", UNDEFINED), "blocked": truthy(r.get("blocked")),
-                            "reason": r.get("reason", UNDEFINED)}, **({"finalUrl": r["finalUrl"]}
-                                                                       if truthy(r.get("finalUrl")) else {}))
+                            "reason": r.get("reason", UNDEFINED)},
+                           **({"finalUrl": r["finalUrl"]} if truthy(r.get("finalUrl")) else {}),
+                           **({"untrusted_text": r["untrusted_text"]} if "untrusted_text" in r else {}))
                       for r in results if r["status"] != "ok"]}
     write_json(os.path.join(out, "competitors.json"), doc)
     return doc
@@ -1550,11 +1577,14 @@ def main(argv=None):
     except Blocked as e:
         try:
             os.makedirs(a["out"], exist_ok=True)
-            write_json(os.path.join(a["out"], "blocked.json"), {"schema": "brand-identity/blocked@1", "url": e.url,
-                                                                "blocked": True, "reason": e.reason, "at": now_iso()})
+            write_json(os.path.join(a["out"], "blocked.json"), dict(
+                {"schema": "brand-identity/blocked@1", "url": e.url, "blocked": True, "reason": e.reason},
+                **({"untrusted_text": {"detail": e.detail}} if e.detail else {}), at=now_iso()))
         except (OSError, TypeError):
             pass
         log(f"error: {e}")
+        if e.detail:
+            log(detail_line(e.reason, e.detail))
         return 5
     except Die as e:
         log(f"error: {e}")

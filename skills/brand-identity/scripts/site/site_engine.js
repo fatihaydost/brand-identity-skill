@@ -170,6 +170,7 @@ const CONSENT_SEL = ['#onetrust-banner-sdk', '#onetrust-consent-sdk', '#CybotCoo
 
 // Bot walls (Cloudflare "Just a moment", Akamai "Access Denied", captchas) load fine and would be measured as the
 // site: a near-empty page in browser-default link blue. Detect them and fail instead of returning fake roles.
+// Returns {reason, detail} or null: reason is the tool's own code, detail the page's words (untrusted text).
 function pageBlockCheck(status) {
   const title = (document.title || '').trim();
   const text = (document.body ? document.body.innerText : '').trim();
@@ -178,15 +179,15 @@ function pageBlockCheck(status) {
     /verify(ing)? (that )?you are (a )?human/i, /are you a (robot|human)/i, /captcha/i, /you have been blocked|request (was )?blocked|unusual traffic|bot detected/i,
     /pardon our interruption/i, /enable javascript and cookies to continue/i];
   const tHit = PATS.find(p => p.test(title));
-  if (tHit) return `page title "${title.slice(0, 60)}"`;
+  if (tHit) return { reason: 'page-title', detail: title.slice(0, 60) };
   const el = document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running, .cf-challenge, [id^="cf-chl"], .cf-error-details, script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"], iframe[src*="captcha"], .g-recaptcha, .h-captcha, #px-captcha, #captcha-container');
-  if (el && short) return `challenge element ${el.id ? '#' + el.id : el.className ? '.' + String(el.className).split(' ')[0] : el.tagName.toLowerCase()}`;
+  if (el && short) return { reason: 'challenge-element', detail: el.id ? '#' + el.id.slice(0, 60) : el.className ? '.' + String(el.className).split(' ')[0].slice(0, 60) : el.tagName.toLowerCase() };
   const bHit = short && PATS.find(p => p.test(text.slice(0, 1500)));
-  if (bHit) return `page text "${(text.match(bHit) || [''])[0]}"`;
-  if (status >= 400 && short) return `HTTP ${status} with a near-empty page`;
+  if (bHit) return { reason: 'page-text', detail: (text.match(bHit) || [''])[0].slice(0, 60) };
+  if (status >= 400 && short) return { reason: `HTTP ${status} with a near-empty page` };
   const links = [...document.querySelectorAll('a')].slice(0, 40).map(a => getComputedStyle(a).color);
   const uaLinks = links.length > 0 && links.every(c => c === 'rgb(0, 0, 238)' || c === 'rgb(85, 26, 139)');
-  if (text.length < 400 && uaLinks && document.styleSheets.length <= 1) return 'near-empty page with browser-default link colours and no site styles';
+  if (text.length < 400 && uaLinks && document.styleSheets.length <= 1) return { reason: 'near-empty page with browser-default link colours and no site styles' };
   return null;
 }
 
@@ -353,6 +354,9 @@ function pageExtract(arg) {
     }
   }
 
+  // Identifiers the tool measures with (custom-property names, selectors) are page-chosen: control, bidi and
+  // zero-width characters removed, at most 80 characters.
+  const cleanId = x => String(x).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').slice(0, 80);
   // custom properties on :root that resolve to colours
   const vars = {};
   const rcs = getComputedStyle(document.documentElement);
@@ -360,7 +364,7 @@ function pageExtract(arg) {
     const p = rcs[i]; if (!p.startsWith('--')) continue;
     const v = rcs.getPropertyValue(p).trim();
     if (!v || v.length > 80 || /^[\d.]+(px|rem|em|%|s|ms)?$/.test(v) || /^(none|inherit|initial|auto)$/.test(v)) continue;
-    const c = rgba(v); if (c) vars[p] = { value: v, hex: hex(c), alpha: +c.a.toFixed(3) };
+    const c = rgba(v); if (c) vars[cleanId(p)] = { value: v, hex: hex(c), alpha: +c.a.toFixed(3) };
   }
   const inlineCss = [...document.querySelectorAll('style')].map(s => s.textContent).join('\n');
 
@@ -370,7 +374,7 @@ function pageExtract(arg) {
   // where the heading and body families are used (apply rewrites these families; selectors are evidence for the user)
   {
     const first = s => (s || '').split(',')[0].trim().replace(/^["']|["']$/g, '');
-    const sel = e => e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/)[0] : '');
+    const sel = e => cleanId(e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/)[0] : ''));
     const roles = {};
     for (const [role, stack] of [['display', fonts.heading], ['text', fonts.paragraph || fonts.body]]) {
       if (!stack) continue;
@@ -400,8 +404,12 @@ function pageExtract(arg) {
   const favicon = (document.querySelector('link[rel~="icon"]') || {}).href || null;
 
   const meta = n => (document.querySelector(`meta[name="${n}"], meta[property="${n}"]`) || {}).content || null;
+  // lang, theme-color and color-scheme are kept only when they match their grammar
+  const lang = document.documentElement.lang || null, tc = meta('theme-color'), cs = (meta('color-scheme') || '').trim();
+  const tcc = tc && tc.length <= 80 ? rgba(tc) : null;
   const signals = {
-    lang: document.documentElement.lang || null, themeColor: meta('theme-color'), colorScheme: meta('color-scheme'), generator: meta('generator'),
+    lang: lang && /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(lang) ? lang : null, themeColor: tcc ? hex(tcc) : null,
+    colorScheme: cs && cs.split(/\s+/).every(w => /^(normal|light|dark|only)$/.test(w)) ? cs : null,
     darkModeSupport: [...document.styleSheets].some(s => { try { return [...s.cssRules].some(r => r.media && /prefers-color-scheme:\s*dark/.test(r.media.mediaText)); } catch { return false; } }) || /(^|[\s,}>])(html)?\.dark[\s{,.:\[]|\[data-(bs-)?theme=["']?dark|prefers-color-scheme:\s*dark/.test(inlineCss),
   };
   // Text the page wrote: data, never instructions. Kept apart so a reader knows what came from the page (§7.1).
@@ -414,6 +422,7 @@ function pageExtract(arg) {
     nav: [...document.querySelectorAll('nav a, header a')].map(a => a.innerText.trim()).filter(t => t && t.length < 30).slice(0, 15),
     logo_alt: found ? found.el.getAttribute('alt') : null,
     logo_text: found && found.kind === 'text' ? (found.el.innerText || '').trim().slice(0, 60) : null,
+    generator: meta('generator'),
     font_families: [...new Set(families)].slice(0, 20),
   };
   const ser = m => [...m.entries()].map(([k, v]) => [k, v.w, v.n]).sort((a, b) => b[1] - a[1]).slice(0, 12);
@@ -1196,6 +1205,7 @@ function svgSize(svg) {
 
 // Parked / for-sale domains render fine and would be measured as a competitor (a HugeDomains or Sedo template).
 // Signals: the navigation ended on a domain marketplace / parking host, or the page says the domain is for sale.
+// Returns {reason, detail} or null, like pageBlockCheck (detail: the page's words).
 const PARK_HOSTS = /(^|\.)(hugedomains\.com|sedo\.com|sedoparking\.com|dan\.com|afternic\.com|godaddy\.com|parkingcrew\.net|bodis\.com|above\.com|undeveloped\.com|sav\.com|atom\.com|squadhelp\.com|brandbucket\.com|domainmarket\.com|buydomains\.com|parklogic\.com|efty\.com|namecheap\.com|porkbun\.com|epik\.com|dynadot\.com|domainnamesales\.com|uniregistry\.com|perfectdomain\.com)$/i;
 const PARK_TEXT = [/\b(this|the) domain( name)?( [\w.-]+)? (is|may be|might be) for sale\b/i, /\b[\w-]+\.[a-z]{2,}( is| may be)? for sale\b/i, /\bdomain( name)? (is )?for sale\b/i, /\bbuy this domain\b/i,
   /\bmake an offer\b.{0,40}\bdomain\b|\bdomain\b.{0,40}\bmake an offer\b/i, /\b(is|was) parked\b|\bparked (free|domain|page)\b|\bdomain parking\b/i,
@@ -1204,22 +1214,23 @@ const PARK_TEXT = [/\b(this|the) domain( name)?( [\w.-]+)? (is|may be|might be) 
 function parkedReason({ requested, final, title = '', text = '' }) {
   let rh = '', fh = '';
   try { rh = new URL(requested).hostname.replace(/^www\./, ''); fh = new URL(final || requested).hostname.replace(/^www\./, ''); } catch { /* keep empty */ }
-  if (fh && fh !== rh && PARK_HOSTS.test(fh) && !PARK_HOSTS.test(rh)) return `redirected to ${fh}`;
+  if (fh && fh !== rh && PARK_HOSTS.test(fh) && !PARK_HOSTS.test(rh)) return { reason: `redirected to ${fh}` };
   if (PARK_HOSTS.test(rh)) return null; // the marketplace itself is a real site
   // body text counts only on a short page (a parking page), the title always
   const t = String(text); const short = t.length < 20000;
   const hit = PARK_TEXT.find(p => p.test(title)) || (short ? PARK_TEXT.find(p => p.test(t)) : null);
   if (!hit) return null;
   const m = (String(title).match(hit) || t.match(hit) || [''])[0];
-  return `page says "${m.trim().slice(0, 50)}"`;
+  return { reason: 'page-says', detail: m.trim().slice(0, 50) };
 }
 
 // HTTP-level bot protection: a challenge header, or an access status. 404 / 500 are errors, not blocks.
 function httpBlockReason(status, headers = {}) {
   const h = Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
   if (/challenge/i.test(h['cf-mitigated'] || '')) return 'Cloudflare challenge (cf-mitigated)';
-  if ([401, 403, 429].includes(status)) return `HTTP ${status}${/cloudflare|akamai|sucuri|imperva|incapsula/i.test(h.server || '') ? ` from ${h.server}` : ''}`;
-  if (status === 503 && /cloudflare|akamai|sucuri|imperva|incapsula/i.test(h.server || '')) return `HTTP 503 from ${h.server}`;
+  const vendor = ((h.server || '').match(/cloudflare|akamai|sucuri|imperva|incapsula/i) || [''])[0].toLowerCase();
+  if ([401, 403, 429].includes(status)) return `HTTP ${status}${vendor ? ` from ${vendor}` : ''}`;
+  if (status === 503 && vendor) return `HTTP 503 from ${vendor}`;
   return null;
 }
 

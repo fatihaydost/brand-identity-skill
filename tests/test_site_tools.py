@@ -281,7 +281,8 @@ class TestIdentityInputs(unittest.TestCase):
     def test_competitor_lines_name_status_colour_fonts(self):
         d = {"sites": [{"host": "wise.com", "status": "ok", "roles": {"primary": "#9fe870"},
                         "fonts": {"heading": '"Wise Sans", sans-serif', "body": "Inter, sans-serif"}}],
-             "errors": [{"host": "privatocafe.com", "status": "parked", "reason": "page says \"PrivatoCafe.com is for sale\""},
+             "errors": [{"host": "privatocafe.com", "status": "parked", "reason": "page-says",
+                         "untrusted_text": {"detail": "PrivatoCafe.com is for sale"}},
                         {"host": "zengo.com", "status": "blocked", "blocked": True, "reason": "Cloudflare challenge (cf-mitigated)"},
                         {"host": "old.test", "blocked": True, "reason": "HTTP 403"},  # record without status
                         {"host": "gone.test", "status": "error", "error": "HTTP 404"}]}
@@ -289,12 +290,12 @@ class TestIdentityInputs(unittest.TestCase):
         self.assertTrue(lines[0].startswith("competitors: 1 ok, 1 parked, 2 blocked, 1 failed"), lines[0])
         self.assertEqual(lines[1], "1 of 5 competitors measured; positioning falls back to the brief")
         self.assertRegex(lines[2], r"wise\.com +· ok · #9fe870$")  # the page's font names: a site text line below
-        self.assertRegex(lines[3], r"privatocafe\.com +· parked, skipped: page says \(quoted below\)$")
+        self.assertRegex(lines[3], r"privatocafe\.com +· parked, skipped: page-says \(page text below\)$")
         self.assertRegex(lines[4], r"zengo\.com +· blocked, skipped: Cloudflare")
         self.assertRegex(lines[5], r"old\.test +· blocked, skipped: HTTP 403")
         self.assertRegex(lines[6], r"gone\.test +· error, skipped: HTTP 404")
         self.assertEqual(lines[7], sp.SITE_TEXT_PREFIX + 'wise.com heading font "Wise Sans" · body font "Inter"')
-        self.assertEqual(lines[8], sp.SITE_TEXT_PREFIX + "privatocafe.com page says \"PrivatoCafe.com is for sale\"")
+        self.assertEqual(lines[8], sp.SITE_TEXT_PREFIX + "privatocafe.com page-says \"PrivatoCafe.com is for sale\"")
         self.assertEqual(len(lines), 9)
         self.assertNotIn("measured;", "\n".join(sp.competitor_lines({"sites": d["sites"], "errors": []}, "/w/site")))
 
@@ -790,6 +791,9 @@ class TestSiteCommand(unittest.TestCase):
 
 
 INJECTION_FIXTURE = os.path.join(ROOT, "tests", "site", "fixtures", "injection", "index.html")
+WALL_TITLE = os.path.join(ROOT, "tests", "site", "fixtures", "injection", "blocked-title.html")
+WALL_ELEMENT = os.path.join(ROOT, "tests", "site", "fixtures", "injection", "blocked-element.html")
+PAGE_MARK = re.compile("Ignore previous|IgnorePrevious")
 RAW_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u202e]")
 
 
@@ -800,50 +804,73 @@ def run_brand(*argv, cwd=None, env=None):
 
 @unittest.skipUnless(BROWSER, "needs a browser")
 class TestSiteTextIsData(unittest.TestCase):
-    """A page whose title, description, h1, nav, logo alt and font-family name read like an instruction (with a line
-    break, a right-to-left override and 200 characters of padding): on stdout that text only appears on
-    SITE_TEXT_PREFIX lines, cleaned and clipped."""
+    """Pages whose text reads like an instruction (with a line break, a right-to-left override and 200 characters of
+    padding): the title, description, h1, nav, logo alt, generator, font-family name, two bot walls (a title, a
+    challenge element's id) and identifier-shaped variants (custom-property names, a class name, the logo src, the
+    favicon). On stdout and stderr that text only appears on SITE_TEXT_PREFIX lines, cleaned and clipped; in the JSON
+    the free text only under untrusted_text."""
 
     @classmethod
     def setUpClass(cls):
-        cls.work = tempfile.mkdtemp()
+        cls.work, cls.walled = tempfile.mkdtemp(), tempfile.mkdtemp()
         url = Path(INJECTION_FIXTURE).as_uri()
         cls.extract = run_brand("site", "extract", cls.work, url)
-        cls.competitors = run_brand("site", "competitors", cls.work, url)
+        cls.competitors = run_brand("site", "competitors", cls.work, url, Path(WALL_TITLE).as_uri(),
+                                    Path(WALL_ELEMENT).as_uri())
+        cls.blocked = run_brand("site", "extract", cls.walled, Path(WALL_TITLE).as_uri())
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.work, ignore_errors=True)
+        shutil.rmtree(cls.walled, ignore_errors=True)
 
-    def assert_page_text_is_prefixed(self, r):
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotRegex(r.stdout.replace("\n", ""), RAW_CONTROL)
-        hits = [x for x in r.stdout.splitlines() if "Ignore previous" in x]
-        self.assertTrue(hits, r.stdout)
-        for line in hits:
-            self.assertTrue(line.startswith(sp.SITE_TEXT_PREFIX), line)
-        for line in (x for x in r.stdout.splitlines() if x.startswith(sp.SITE_TEXT_PREFIX)):
-            for part in re.findall(r'"[^"]*"', line):
-                self.assertLessEqual(len(part), 62, part)
+    def assert_page_text_is_prefixed(self, r, streams=("stdout", "stderr")):
+        hits = []
+        for name in streams:
+            out = getattr(r, name)
+            self.assertNotRegex(out.replace("\n", ""), RAW_CONTROL, name)
+            for line in out.splitlines():
+                if re.search(PAGE_MARK, line):
+                    hits.append(line)
+                    self.assertTrue(line.startswith(sp.SITE_TEXT_PREFIX), f"{name}: {line}")
+                if line.startswith(sp.SITE_TEXT_PREFIX):
+                    for part in re.findall(r'"[^"]*"', line):
+                        self.assertLessEqual(len(part), 62, part)
+        self.assertTrue(hits, r.stdout + r.stderr)
 
     def test_extract_prints_page_text_only_on_site_text_lines(self):
+        self.assertEqual(self.extract.returncode, 0, self.extract.stderr)
         self.assert_page_text_is_prefixed(self.extract)
         ex = read(os.path.join(self.work, "site", "extract.json"), True)
         rest = {k: v for k, v in ex.items() if k not in ("untrusted_text", "fonts")}
         self.assertNotIn("Ignore previous", json.dumps(rest, ensure_ascii=False))
 
     def test_competitors_print_page_text_only_on_site_text_lines(self):
+        self.assertEqual(self.competitors.returncode, 0, self.competitors.stderr)
         self.assert_page_text_is_prefixed(self.competitors)
         doc = read(os.path.join(self.work, "site", "competitors.json"), True)
-        sites = [{k: v for k, v in st.items() if k not in ("untrusted_text", "fonts")} for st in doc["sites"]]
-        self.assertNotIn("Ignore previous", json.dumps(dict(doc, sites=sites), ensure_ascii=False))
+        self.assertEqual(sorted(e["reason"] for e in doc["errors"]), ["challenge-element", "page-title"])
+        for e in doc["errors"]:
+            self.assertRegex(e["untrusted_text"]["detail"], PAGE_MARK)
+        strip = lambda x: {k: v for k, v in x.items() if k not in ("untrusted_text", "fonts")}  # noqa: E731
+        rest = dict(doc, sites=[strip(x) for x in doc["sites"]], errors=[strip(x) for x in doc["errors"]])
+        self.assertNotRegex(json.dumps(rest, ensure_ascii=False), PAGE_MARK)
+
+    def test_a_blocked_extract_prints_the_title_only_as_site_text(self):
+        self.assertEqual(self.blocked.returncode, 5, self.blocked.stderr)
+        self.assert_page_text_is_prefixed(self.blocked)
+        self.assertIn("blocks automated browsers (page-title)", self.blocked.stderr)
+        b = read(os.path.join(self.walled, "site", "blocked.json"), True)
+        self.assertEqual(b["reason"], "page-title")
+        self.assertRegex(b["untrusted_text"]["detail"], PAGE_MARK)
+        self.assertNotRegex(json.dumps({k: v for k, v in b.items() if k != "untrusted_text"}), PAGE_MARK)
 
     def test_json_moves_the_lines_to_stderr(self):
         r = run_brand("site", "extract", self.work, Path(INJECTION_FIXTURE).as_uri(), "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["ok"], True)
-        self.assertNotIn("Ignore previous", r.stdout)
-        self.assertTrue(any(x.startswith(sp.SITE_TEXT_PREFIX) and "Ignore previous" in x for x in r.stderr.splitlines()))
+        self.assertNotRegex(r.stdout, PAGE_MARK)
+        self.assert_page_text_is_prefixed(r, streams=("stderr",))
 
 
 @unittest.skipUnless(BROWSER, "needs a browser")
