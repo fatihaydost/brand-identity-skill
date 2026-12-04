@@ -599,7 +599,7 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                code = site_preview.cli_site(argparse.Namespace(action="apply", targets=[brief["site"], work],
+                code = site_preview.cli_site(argparse.Namespace(action="apply", targets=[work, brief["site"]],
                                                                 sets=",".join(sets) if sets else None, full=False,
                                                                 board=False))
         except SystemExit as e:  # a missing driver or an unreachable site must not swallow the build summary
@@ -763,10 +763,16 @@ def cli_mix(args):
         print(f"error: {e}", file=sys.stderr)
         return 2
     text, failed = _summary(states, board, site_line)
-    print(text)
+    out = sys.stderr if getattr(args, "json", False) else sys.stdout
+    print(text, file=out)
     print(f"write set {new_id}'s differs_by in sets.json (document language), then: brand.py build {work} "
-          f"--sets {new_id}")
-    return 1 if failed else 0
+          f"--sets {new_id}", file=out)
+    code = 1 if failed else 0
+    if getattr(args, "json", False):
+        st = states.get(new_id) or {}
+        print(json.dumps({"ok": code == 0, "set": new_id, "parts": parts,
+                          "findings": st.get("final") or st.get("findings") or []}, ensure_ascii=False, default=str))
+    return code
 
 
 # ---------------------------------------------------------------- critique
@@ -794,7 +800,7 @@ def cli_critique(args):
             os.makedirs(crit, exist_ok=True)
             try:
                 with contextlib.redirect_stdout(buf):
-                    sp.cli_site(argparse.Namespace(action="extract", targets=[args.site, crit], sets=None,
+                    sp.cli_site(argparse.Namespace(action="extract", targets=[crit, args.site], sets=None,
                                                    full=False))
             except SystemExit:
                 pass
@@ -837,5 +843,10 @@ def cli_critique(args):
     text = "\n".join(lines) or "no assets given (use --site, --fonts, --palette, --logo)"
     if not full and len(text.encode()) > STDOUT_CAP:
         text = text.encode()[:STDOUT_CAP - 40].decode("utf-8", "ignore").rsplit("\n", 1)[0] + "\n... (--full)"
-    print(text)
-    return 1 if any(f["severity"] == "gate" for f in findings) else 0
+    code = 1 if any(f["severity"] == "gate" for f in findings) else 0
+    if getattr(args, "json", False):
+        print(text, file=sys.stderr)
+        print(json.dumps({"ok": code == 0, "findings": findings}, ensure_ascii=False, default=str))
+    else:
+        print(text)
+    return code

@@ -309,6 +309,32 @@ class TestIdentityInputs(unittest.TestCase):
         self.assertEqual(sp.merge_site_apply(path, mock), [])
         self.assertEqual(sp.merge_site_apply(os.path.join(self.work, "none.json"), body), [])
 
+    def test_split_targets_takes_work_first_and_the_old_order(self):
+        w, u, u2 = "brand-identity/acme", "https://x.test/", "file:///tmp/y.html"
+        for action, targets, expected in (
+                ("extract", [u, w], (w, [u])),
+                ("extract", [w, u], (w, [u])),
+                ("competitors", [w, u, u2], (w, [u, u2])),
+                ("apply", [w], (w, [])),
+                ("apply", ["mock:landing", w], (w, ["mock:landing"])),
+                ("apply", [w, "mock"], (w, ["mock"])),
+                ("apply", [u, w], (w, [u]))):
+            with self.subTest(action=action, targets=targets):
+                self.assertEqual(sp.split_targets(action, targets), expected)
+
+    def test_split_targets_refuses_no_url_or_two_urls(self):
+        w, u = "brand-identity/acme", "https://x.test/"
+        for targets in ([w], [u, u]):
+            with self.subTest(targets=targets):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                    sp.split_targets("extract", targets)
+                self.assertEqual(cm.exception.code, 2)
+                lines = err.getvalue().strip().splitlines()
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn("extract WORK URL", lines[0])
+                self.assertIn("extract URL WORK", lines[0])
+
     def test_cli_site_bad_targets(self):
         for argv in (["site", "extract", "https://x.test/"], ["site", "competitors", self.work],
                      ["site", "extract", "notaurl", self.work], ["site", "apply", "ftp://x", self.work]):

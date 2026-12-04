@@ -59,7 +59,7 @@ ROLE_KEYS = getattr(colorlib, "ROLE_KEYS", (
     "accent", "onAccent", "link", "focus", "success", "warning", "danger", "info"))
 VIEWS = {"desktop": dict(width=1440, height=900, scale=1.0, mobile=False),
          "mobile": dict(width=390, height=844, scale=2.0, mobile=True)}
-MOCK_FALLBACK = "python3 scripts/brand.py site apply mock WORK   (mock pages instead of the live site)"
+MOCK_FALLBACK = "python3 scripts/brand.py site apply WORK mock   (mock pages instead of the live site)"
 CERT_HINT = ("the site's TLS certificate is not trusted; for your own local site with a self-signed certificate, "
              "run brand.py site again with --ignore-cert-errors")
 
@@ -663,18 +663,48 @@ def _site_findings(meta):
     return out
 
 
-def _work_and_url(targets):
-    """apply targets: [URL] WORK. URL may be 'mock' or 'mock:landing,app'; no URL -> brief.site, else mocks."""
-    if len(targets) == 1:
-        work = os.path.abspath(targets[0])
-        try:
-            url = read_json(os.path.join(work, "brief.json")).get("site")
-        except (OSError, json.JSONDecodeError):
-            url = None
-        return work, url or "mock"
-    if len(targets) != 2:
-        fail("site apply takes [URL] WORK", 2)
-    return os.path.abspath(targets[1]), targets[0]
+URL_RE = re.compile(r"^(https?|file)://")
+USAGE = {"extract": "site extract WORK URL (or extract URL WORK)",
+         "competitors": "site competitors WORK URL [URL ...]",
+         "apply": "site apply WORK [URL|mock[:t1,t2]] (or apply URL WORK)"}
+
+
+def _is_url(action, item):
+    return bool(URL_RE.match(item)) or (action == "apply" and (item == "mock" or item.startswith("mock:")))
+
+
+def parse_targets(action, targets):
+    """(work, urls) of a `site` command line, as given; ValueError with the usage line when it does not parse.
+    WORK comes first (ACTION WORK [URL...]); extract and apply also take the old order URL WORK. A URL is
+    http(s):// or file://, for apply also mock or mock:t1,t2."""
+    t = list(targets)
+    if action == "competitors":
+        if len(t) < 2:
+            raise ValueError(f"{USAGE[action]}: give the work folder and at least one URL")
+        bad = [u for u in t[1:] if not _is_url(action, u)]
+        if bad:
+            raise ValueError(f"not an http(s) or file URL: {bad[0]} ({USAGE[action]})")
+        return t[0], t[1:]
+    if not 1 <= len(t) <= 2 or (action == "extract" and len(t) != 2):
+        raise ValueError(f"{USAGE[action]}: got {len(t)} argument(s)")
+    if len(t) == 1:
+        if _is_url(action, t[0]):
+            raise ValueError(f"{USAGE[action]}: {t[0]} is a URL; the work folder is missing")
+        return t[0], []
+    urls = [x for x in t if _is_url(action, x)]
+    if len(urls) != 1:
+        what = "both are URLs" if urls else "neither is an http(s) or file URL" + (" or mock" if action == "apply"
+                                                                                    else "")
+        raise ValueError(f"{USAGE[action]}: {what} ({t[0]}, {t[1]})")
+    return next(x for x in t if x not in urls), urls
+
+
+def split_targets(action, targets):
+    """parse_targets, or exit 2 with the usage line."""
+    try:
+        return parse_targets(action, targets)
+    except ValueError as exc:
+        fail(str(exc), 2)
 
 
 def _site_extract(args, work, url):
@@ -707,22 +737,19 @@ def _site_extract(args, work, url):
     for n in (ex.get("notes") or [])[1 if ex.get("status") == "empty" else 0:][:3]:
         lines.append("note: " + n[:170])
     lines.append(f"shots: {out}/current/(desktop|mobile|full|header).png")
-    print(_cap(lines, args.full))
-    return 0
+    print(_cap(lines, args.full), file=_human_out(args))
+    return os.path.join(out, "extract.json")
 
 
 def _site_competitors(args, work, urls):
     out = os.path.join(work, "site")
     os.makedirs(out, exist_ok=True)
     require_site()
-    for u in urls:
-        if not re.match(r"^(https?|file)://", u):
-            fail(f"not an http(s) or file URL: {u}", 2)
     run_site(["competitors", *urls, "--out", out, "--json"], expect=[os.path.join(out, "competitors.json")],
              ignore_cert_errors=getattr(args, "ignore_cert_errors", False))
     d = read_json(os.path.join(out, "competitors.json"))
-    print(_cap(competitor_lines(d, out), args.full))
-    return 0
+    print(_cap(competitor_lines(d, out), args.full), file=_human_out(args))
+    return os.path.join(out, "competitors.json")
 
 
 def competitor_lines(d, out):
@@ -873,24 +900,37 @@ def _rerender_board(work):
         return None
 
 
+def _human_out(args):
+    """The summary's stream: stdout, or stderr with --json (stdout is then one JSON object)."""
+    return sys.stderr if getattr(args, "json", False) else sys.stdout
+
+
+def _site_json(args, code, path, gates):
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": code == 0, "action": args.action, "path": path, "gates": gates}, ensure_ascii=False))
+    return code
+
+
 def cli_site(args):
-    """brand.py site extract URL WORK | competitors WORK URL... | apply [URL|mock[:t1,t2]] WORK [--sets A,B]."""
+    """brand.py site extract WORK URL | competitors WORK URL... | apply WORK [URL|mock[:t1,t2]] [--sets A,B]
+    (extract and apply also take URL WORK). --json: {ok, action, path, gates} on stdout, the summary on stderr."""
     if colorlib is not None and hasattr(colorlib, "setup_utf8_console"):
         colorlib.setup_utf8_console()
-    t = list(args.targets)
+    work, urls = split_targets(args.action, args.targets)
+    work = os.path.abspath(work)
     if args.action == "extract":
-        if len(t) != 2:
-            fail("site extract takes URL WORK", 2)
-        if not re.match(r"^(https?|file)://", t[0]):
-            fail(f"not an http(s) or file URL: {t[0]}", 2)
-        return _site_extract(args, os.path.abspath(t[1]), t[0])
+        return _site_json(args, 0, _site_extract(args, work, urls[0]), 0)
     if args.action == "competitors":
-        if len(t) < 2:
-            fail("site competitors takes WORK URL [URL ...]", 2)
-        return _site_competitors(args, os.path.abspath(t[0]), t[1:])
-    work, url = _work_and_url(t)
+        return _site_json(args, 0, _site_competitors(args, work, urls), 0)
+    url = urls[0] if urls else None
+    if url is None:  # no URL: the brief's site, else mocks
+        try:
+            url = read_json(os.path.join(work, "brief.json")).get("site")
+        except (OSError, json.JSONDecodeError):
+            url = None
+        url = url or "mock"
     dirs = _sets(work, getattr(args, "sets", None))
-    if url.startswith("mock"):
+    if url == "mock" or url.startswith("mock:"):
         tpls = [x.strip() for x in url.partition(":")[2].split(",") if x.strip()] or list(MOCK_DEFAULT)
         body = _apply_mock(args, work, tpls, dirs)
     else:
@@ -930,8 +970,8 @@ def cli_site(args):
     board = _rerender_board(work) if getattr(args, "board", True) else None
     if board:
         lines.append(f"board: {board}")
-    print(_cap(lines, getattr(args, "full", False)))
-    return 1 if gates and gates >= len(body["sets"]) - len(kept) else 0
+    print(_cap(lines, getattr(args, "full", False)), file=_human_out(args))
+    return _site_json(args, 1 if gates and gates >= len(body["sets"]) - len(kept) else 0, path, gates)
 
 
 # ----------------------------------------------------------------------------- main
