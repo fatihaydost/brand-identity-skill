@@ -122,12 +122,19 @@ class Build(unittest.TestCase):
     def test_mix_adds_a_set(self):
         pipeline.run_build(self.work, site=False)
         import argparse
-        code = pipeline.cli_mix(argparse.Namespace(work=self.work, parts=["A:logo", "A:type", "B:palette"],
-                                                   as_id="D"))
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = pipeline.cli_mix(argparse.Namespace(work=self.work, parts=["A:logo", "A:type", "B:palette"],
+                                                       as_id="D"))
         self.assertIn(code, (0, 1))
         with open(os.path.join(self.work, "sets", "D", "identity.json"), encoding="utf-8") as fh:
             ident = json.load(fh)
         self.assertIn("cohesion.mixed", {f["id"] for f in ident["audit"]["findings"]})
+        self.assertEqual(ident["set"]["differs_by"], "")
+        self.assertIn(f"write set D's differs_by in sets.json (document language), then: brand.py build "
+                      f"{self.work} --sets D", out.getvalue().splitlines())
 
 
 class MixDraftError(unittest.TestCase):
@@ -147,6 +154,57 @@ class MixDraftError(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("error: ", err.getvalue())
         self.assertIn("sets[2].identity.set.id", err.getvalue())
+
+    def mix(self, draft, *parts, as_id="D"):
+        """cli_mix on a fresh folder holding draft: (exit code, stderr, sets.json bytes before, after)."""
+        import argparse
+        import contextlib
+        import io
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        write_draft(tmp, draft)
+        path = os.path.join(tmp, "sets.json")
+        with open(path, "rb") as fh:
+            before = fh.read()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = pipeline.cli_mix(argparse.Namespace(work=tmp, parts=list(parts), as_id=as_id))
+        with open(path, "rb") as fh:
+            after = fh.read()
+        return code, err.getvalue(), before, after
+
+    def test_a_wrong_id_elsewhere_writes_nothing(self):
+        draft = offline_sets(3)
+        draft["sets"][2]["identity"]["set"]["id"] = "cc"
+        code, err, before, after = self.mix(draft, "A:logo", "B:palette")
+        self.assertEqual(code, 2)
+        self.assertIn("sets[2].identity.set.id", err)
+        self.assertEqual(after, before)
+
+    def test_a_27th_set_is_an_error_line(self):
+        draft = offline_sets(1)
+        one = draft["sets"][0]
+        draft["sets"] = []
+        for i in range(26):  # A..Y, then Y again: Z is free, but the draft already holds the most sets
+            entry = json.loads(json.dumps(one))
+            entry["identity"]["set"]["id"] = chr(ord("A") + min(i, 24))
+            draft["sets"].append(entry)
+        code, err, before, after = self.mix(draft, "A:logo", "B:palette", as_id="Z")
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertTrue(err.startswith("error: "), err)
+        self.assertEqual(after, before)
+
+
+class MixEntry(unittest.TestCase):
+    def test_mixed_set_has_no_tool_written_differs_by(self):
+        draft = offline_sets(2)
+        by_id = {e["identity"]["set"]["id"]: e for e in draft["sets"]}
+        base_name = by_id["A"]["identity"]["set"]["name"]
+        entry = pipeline.mix_entry(by_id, {"logo": "A", "palette": "B"}, "D")
+        self.assertEqual(entry["identity"]["set"]["differs_by"], "")
+        self.assertEqual(entry["identity"]["set"]["name"], f"{base_name} (mix)")
+        self.assertEqual(entry["identity"]["set"]["id"], "D")
 
 class TypeWithoutWeightAxis(unittest.TestCase):
     def setUp(self):

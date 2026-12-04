@@ -4,13 +4,15 @@ No browser, no font download, no fontTools: the draft is synced in memory (draft
 writes nothing), each prefixed error becomes one finding, each set's draft palette is checked with
 colorlib.validate_palette, and the display and text faces of a new or refreshed type are looked up in the font
 catalogue (a face that names a file, or a Fontshare, commercial or user face, needs that file). Contrast, glyph
-coverage, licences and renders stay in `build`.
+coverage, licences and renders stay in `build`. Each set's text is read alone on its own card (spec 7.10a.3):
+set_text_findings warns when it names another set or addresses the reader.
 
-Public API: validate, cli_validate.
+Public API: validate, cli_validate, set_text_findings, set_identities, TEXT_FIELDS.
 """
 import copy
 import json
 import os
+import re
 import sys
 
 sys.dont_write_bytecode = True
@@ -22,13 +24,19 @@ import colorlib  # noqa: E402
 import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
 
-__all__ = ["validate", "cli_validate"]
+__all__ = ["validate", "cli_validate", "set_text_findings", "set_identities", "TEXT_FIELDS"]
 
 FACES = ("display", "text")  # the roles every set draws with; mono is optional
 CHECKED_TYPE_MODES = ("new", "refresh")  # a kept or absent type is the user's: not looked up in the catalogue
 FILE_SOURCES = ("fontshare", "commercial", "user")  # never downloaded: build needs the face's file
 NO_PALETTE = "no palette in sets.json"  # draft_sync's note when colours fall back to placeholders
 _RANK = {"gate": 0, "warn": 1, "info": 2}
+TEXT_FIELDS = ("set.mechanism", "set.differs_by", "logo.concept")  # the set's own text, read alone on its card
+MIN_NAME = 3  # a shorter set name is not looked for (it hides inside ordinary words)
+LINT_KEY = "lint.second_person"  # i18n catalogue list: words (whole) and *suffixes that address the reader
+_I18N_DIR = os.path.join(os.path.dirname(HERE), "assets", "i18n")
+_APOSTROPHES = "'\u2019"
+_SENTENCE_START = re.compile(r"(?:^|[.!?:]\s+)$")
 
 
 def _finding(id, component, severity, message, set_id):
@@ -130,6 +138,133 @@ def _type_findings(rec):
     return out
 
 
+def _field(ident, path):
+    head, _, key = path.partition(".")
+    part = ident.get(head) if isinstance(ident, dict) else None
+    value = part.get(key) if isinstance(part, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def _set_of(ident):
+    st = ident.get("set") if isinstance(ident, dict) else None
+    return st if isinstance(st, dict) else {}
+
+
+def _alnum(text, i):
+    return 0 <= i < len(text) and text[i].isalnum()
+
+
+def _names_letter(text, letter):
+    """Whether a capital set letter stands alone in text (no letter or digit on either side) and reads as a set:
+    followed by an apostrophe and a letter (A'daki, B\u2019nin), or not at the start of a sentence (an English
+    article "A" opens a sentence)."""
+    for m in re.finditer(re.escape(letter), text):
+        i, j = m.start(), m.end()
+        if _alnum(text, i - 1) or _alnum(text, j):
+            continue
+        if j + 1 < len(text) and text[j] in _APOSTROPHES and text[j + 1].isalpha():
+            return True
+        if not _SENTENCE_START.search(text[:i]):
+            return True
+    return False
+
+
+def _second_person_lists():
+    """{language: list} of the shipped catalogues that carry a lint.second_person list (read here: i18nlib keeps
+    only string values)."""
+    out = {}
+    for fn in sorted(os.listdir(_I18N_DIR)) if os.path.isdir(_I18N_DIR) else []:
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(_I18N_DIR, fn), encoding="utf-8") as fh:
+                words = json.load(fh).get(LINT_KEY)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(words, list) and all(isinstance(w, str) for w in words):
+            out[fn[:-5]] = words
+    return out
+
+
+def _second_person_pattern(words):
+    """One regex for a lint list (matched on casefolded text): a plain word whole, a *suffix at a word's end."""
+    alts = []
+    for w in words:
+        w = w.casefold().replace("\u2019", "'")
+        if w.startswith("*") and len(w) > 1:
+            alts.append(r"[^\W\d_]+" + re.escape(w[1:]))
+        elif w:
+            alts.append(re.escape(w))
+    return re.compile(r"(?<![^\W_])(?:" + "|".join(alts) + r")(?![^\W_])") if alts else None
+
+
+def set_text_findings(identities, second_person=None):
+    """Warns on each set's text (TEXT_FIELDS), which the user reads alone on that set's card: `text.other-set` when
+    it names another set (its name, 3+ characters, anywhere; its letter where it reads as a set, see _names_letter)
+    and `text.second-person` when it addresses the reader, by the word list of the brand's document language
+    (second_person: {language: words}; default: the shipped catalogues' lint.second_person; a language without a
+    list is not checked). identities: {set id: identity dict}. Findings carry `set`; never raises on a partial
+    identity."""
+    import i18nlib  # stdlib-only
+    lists = _second_person_lists() if second_person is None else second_person
+    patterns = {}
+    names = {sid: str(_set_of(ident).get("name") or "").strip() for sid, ident in identities.items()}
+    out = []
+    for sid, ident in identities.items():
+        texts = {path: _field(ident, path) for path in TEXT_FIELDS}
+        own = names[sid].casefold()
+        hits = {}
+        for other, name in names.items():
+            if other == sid:
+                continue
+            for path, text in texts.items():
+                if len(name) >= MIN_NAME and name.casefold() != own and name.casefold() in text.casefold():
+                    hits.setdefault(path, []).append(f'"{name}"')
+                elif isinstance(other, str) and len(other) == 1 and _names_letter(text, other):
+                    hits.setdefault(path, []).append(other)
+        if hits:
+            where = "; ".join(f"{path} names {', '.join(v)}" for path, v in hits.items())
+            out.append(_finding("text.other-set", "cohesion", "warn",
+                                f"set {sid}: {where}; each set's text is read alone on its card: describe this set "
+                                f"without naming another", sid))
+        brand = ident.get("brand") if isinstance(ident, dict) else None
+        lang = i18nlib.doc_lang(brand if isinstance(brand, dict) else {})
+        if lang not in patterns:
+            words = lists.get(lang)
+            patterns[lang] = _second_person_pattern(words) if isinstance(words, list) else None
+        pat = patterns[lang]
+        if pat is None:
+            continue
+        found = {}
+        for path, text in texts.items():
+            for m in pat.finditer(text.casefold().replace("\u2019", "'")):
+                found.setdefault(path, []).append(m.group(0))
+        if found:
+            where = "; ".join(f"{path}: {', '.join(dict.fromkeys(v))}" for path, v in found.items())
+            out.append(_finding("text.second-person", "cohesion", "warn",
+                                f"set {sid} addresses the reader ({where}); describe the brand, not the person "
+                                f"reading", sid))
+    return out
+
+
+def set_identities(work):
+    """{set id: identity dict} of the built set folders WORK/sets/<A-Z>/identity.json; a folder whose identity
+    cannot be read is left out."""
+    out = {}
+    root = os.path.join(work, "sets")
+    for sid in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        if not re.fullmatch(r"[A-Z]", sid):
+            continue
+        try:
+            with open(os.path.join(root, sid, "identity.json"), encoding="utf-8") as fh:
+                ident = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(ident, dict):
+            out[sid] = ident
+    return out
+
+
 def _check(work):
     """(problems, number of sets); a sets.json that cannot be read is the single draft.file gate."""
     try:
@@ -157,6 +292,8 @@ def _check(work):
             add(f)
         for f in _type_findings(rec):
             add(f)
+    for f in set_text_findings({rec["id"]: rec["identity"] or {} for rec in records}):
+        add(f)
     problems.sort(key=lambda f: (_RANK[f["severity"]], f["set"] is None, f["set"] or ""))
     return problems, len(records)
 

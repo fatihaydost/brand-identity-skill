@@ -686,7 +686,8 @@ def cli_build(args):
 def mix_entry(by_id, parts, new_id):
     """A new sets.json entry from named parts ({component: set id}; by_id: {set id: entry}). The base is a copy of
     the entry that gives the first part in registration order; each part brings its component's identity keys and
-    entry keys from its set (a key the set lacks is dropped). Pure: the inputs are not changed."""
+    entry keys from its set (a key the set lacks is dropped). Its differs_by is empty: the agent writes it in the
+    document language (spec 7.10a.3). Pure: the inputs are not changed."""
     first = next(c for c in components.names() if c in parts)
     base = copy.deepcopy(by_id[parts[first]])
     ident = base.setdefault("identity", {})
@@ -699,23 +700,25 @@ def mix_entry(by_id, parts, new_id):
                     owner[k] = copy.deepcopy(source[k])
                 else:
                     owner.pop(k, None)
-    names = ", ".join(f"{c} from {s}" for c, s in parts.items())
     ident["set"] = dict(ident.get("set") or {}, id=new_id, recommended=False,
-                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)",
-                        differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
+                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)", differs_by="")
     return base
 
 
 def cli_mix(args):
-    """New set from named parts: A:logo A:type B:palette --as D. The logo is re-coloured with D's palette."""
+    """New set from named parts: A:logo A:type B:palette --as D. The logo is re-coloured with D's palette.
+    sets.json is read and checked whole before anything is written: a draft error is exit 2 with nothing written."""
     identitylib.utf8_console()
     work = os.path.abspath(args.work)
     path = os.path.join(work, "sets.json")
-    draft = _json(path)
-    if not draft:
-        print(f"error: {path} not found", file=sys.stderr)
+    try:
+        draft = draft_sync.read_draft(work)
+    except draft_sync.DraftError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
-    by_id = {(((e.get("identity") or {}).get("set") or {}).get("id")): e for e in draft.get("sets") or []}
+    by_id = {}
+    for i, e in enumerate(draft["sets"]):
+        by_id.setdefault(identitylib.set_id_of(e, i), e)  # a repeated id: the first entry wins, as in sync
     new_id = args.as_id.upper()
     if not (len(new_id) == 1 and "A" <= new_id <= "Z"):
         print(f"error: --as must be one letter A-Z, got {args.as_id!r}", file=sys.stderr)
@@ -731,6 +734,10 @@ def cli_mix(args):
                   file=sys.stderr)
             return 2
         parts[comp] = sid.upper()
+    if len(draft["sets"]) >= identitylib.SETS_MAX:
+        print(f"error: {path}: already holds {len(draft['sets'])} sets, the most a draft can hold; remove one "
+              f"before mixing", file=sys.stderr)
+        return 2
     base = mix_entry(by_id, parts, new_id)
     names = ", ".join(f"{c} from {s}" for c, s in parts.items())
     draft["sets"].append(base)
@@ -744,6 +751,8 @@ def cli_mix(args):
         return 2
     text, failed = _summary(states, board, site_line)
     print(text)
+    print(f"write set {new_id}'s differs_by in sets.json (document language), then: brand.py build {work} "
+          f"--sets {new_id}")
     return 1 if failed else 0
 
 

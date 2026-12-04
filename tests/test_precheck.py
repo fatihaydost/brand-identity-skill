@@ -288,6 +288,13 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(summary_line(r.stdout), "validate: 1 gate, 0 warn")
         self.assertEqual(snapshot(self.tmp), before)
 
+    def test_validate_reports_a_set_that_names_another(self):
+        work = self.init()
+        self.entry("C")["identity"]["set"]["differs_by"] = "Softer than B in every part."
+        self.write_draft()
+        hits = [p for p in precheck.validate(work) if p["id"] == "text.other-set"]
+        self.assertEqual([(p["set"], p["severity"], p["component"]) for p in hits], [("C", "warn", "cohesion")])
+
     def test_import_loads_no_heavy_module(self):
         code = (f"import json, sys; sys.path.insert(0, {SCRIPTS!r}); import precheck; "
                 "print(json.dumps(sorted(sys.modules)))")
@@ -295,6 +302,89 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         loaded = json.loads(r.stdout)
         self.assertEqual([m for m in loaded if m.split(".")[0] in HEAVY], [])
+
+
+def ident(sid, name, mechanism="", differs_by="", concept="", lang="en"):
+    """A minimal identity for set_text_findings: the set's id, name and three text fields, the brand's language."""
+    return {"brand": {"doc_lang": lang}, "set": {"id": sid, "name": name, "mechanism": mechanism,
+                                                  "differs_by": differs_by}, "logo": {"concept": concept}}
+
+
+class SetTextTest(unittest.TestCase):
+    """precheck.set_text_findings (spec 7.10a.3): each set's text is read alone, on its own card."""
+
+    def ids(self, findings, sid=None):
+        return [(f["set"], f["id"]) for f in findings if sid is None or f["set"] == sid]
+
+    def test_text_fields(self):
+        self.assertEqual(precheck.TEXT_FIELDS, ("set.mechanism", "set.differs_by", "logo.concept"))
+
+    def test_another_sets_name_is_flagged(self):
+        found = precheck.set_text_findings({"A": ident("A", "Harbor"),
+                                            "B": ident("B", "Tide", differs_by="Same hexagon as Harbor")})
+        self.assertEqual(self.ids(found), [("B", "text.other-set")])
+        f = found[0]
+        self.assertEqual((f["severity"], f["component"]), ("warn", "cohesion"))
+        self.assertIn("set.differs_by", f["message"])
+
+    def test_set_letter_with_apostrophe_is_flagged(self):
+        found = precheck.set_text_findings({"A": ident("A", "Liman", lang="tr"),
+                                            "B": ident("B", "Gelgit", mechanism="A'daki altıgenin aynısı", lang="tr")})
+        self.assertEqual(self.ids(found), [("B", "text.other-set")])
+        found = precheck.set_text_findings({"A": ident("A", "Harbor"),
+                                            "B": ident("B", "Tide", concept="B’nin altıgeni")})
+        self.assertEqual(found, [], "the set's own letter is not counted")
+        found = precheck.set_text_findings({"A": ident("A", "Harbor", concept="B’nin altıgeni"),
+                                            "B": ident("B", "Tide")})
+        self.assertEqual(self.ids(found), [("A", "text.other-set")])
+
+    def test_mid_sentence_set_letter_is_flagged(self):
+        found = precheck.set_text_findings({"A": ident("A", "Harbor"),
+                                            "B": ident("B", "Tide", differs_by="Softer than A in every part")})
+        self.assertEqual(self.ids(found), [("B", "text.other-set")])
+
+    def test_english_article_at_sentence_start_is_not_flagged(self):
+        found = precheck.set_text_findings({
+            "A": ident("A", "Harbor"), "B": ident("B", "Tide"),
+            "C": ident("C", "Night Ride", mechanism="A hexagon carries the whole idea. A second line.")})
+        self.assertEqual(found, [])
+
+    def test_own_id_and_name_are_not_flagged(self):
+        found = precheck.set_text_findings({
+            "A": ident("A", "Harbor"),
+            "B": ident("B", "Night Ride", mechanism="Night Ride keeps one stroke: in B every part is cool.",
+                       concept="Set B, Night Ride, at night.")})
+        self.assertEqual(found, [])
+
+    def test_japanese_text_does_not_crash_and_is_not_flagged(self):
+        found = precheck.set_text_findings({
+            "A": ident("A", "港", lang="ja"),
+            "B": ident("B", "潮", mechanism="一本の線がすべてを担う。", differs_by="より柔らかく、静かな方向。",
+                       concept="波の上の六角形。", lang="ja")})
+        self.assertEqual(found, [])
+
+    def test_short_names_are_not_matched(self):
+        found = precheck.set_text_findings({"A": ident("A", "Ox"),
+                                            "B": ident("B", "Tide", mechanism="The box and the fox.")})
+        self.assertEqual(found, [])
+
+    def test_second_person_only_in_languages_with_a_list(self):
+        found = precheck.set_text_findings({
+            "A": ident("A", "Liman", differs_by="zaten kullandığınız sans yerine bir slab", lang="tr")})
+        self.assertEqual([(f["set"], f["id"], f["severity"], f["component"]) for f in found],
+                         [("A", "text.second-person", "warn", "cohesion")])
+        found = precheck.set_text_findings({
+            "A": ident("A", "Hafen", differs_by="statt der Sans, die Sie schon benutzen, eine Slab", lang="de")})
+        self.assertEqual(found, [])
+        found = precheck.set_text_findings({"A": ident("A", "Harbor", mechanism="Built for YOUR evening ride")})
+        self.assertEqual(self.ids(found), [("A", "text.second-person")])
+        found = precheck.set_text_findings({"A": ident("A", "Harbor", mechanism="A young yokel")})
+        self.assertEqual(found, [])
+
+    def test_second_person_list_can_be_given(self):
+        found = precheck.set_text_findings({"A": ident("A", "Hafen", mechanism="Für Sie gebaut", lang="de")},
+                                           second_person={"de": ["sie"]})
+        self.assertEqual(self.ids(found), [("A", "text.second-person")])
 
 
 if __name__ == "__main__":

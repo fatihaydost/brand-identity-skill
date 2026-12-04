@@ -351,6 +351,8 @@
   "finding.site.extract": "The site could not be read",
   "finding.i18n.missing": "Some labels are not translated",
   "finding.text-overflow": "Text overflows its box",
+  "finding.text.other-set": "This direction's text names another direction; it is read alone on its card",
+  "finding.text.second-person": "This direction's text addresses the reader",
   "finding.text-contrast": "Text is below its contrast target",
   "finding.font-not-loaded": "A font did not load",
   "finding.font-file-missing": "A font file is missing",
@@ -450,5 +452,6 @@
   "swatch.warns.one": "{n} warning",
   "swatch.warns.other": "{n} warnings",
   "swatch.notes.one": "{n} note",
-  "swatch.notes.other": "{n} notes"
+  "swatch.notes.other": "{n} notes",
+  "lint.second_person": ["you", "your", "yours", "you're", "you've"]
 }

@@ -351,6 +351,8 @@
   "finding.site.extract": "Site okunamadı",
   "finding.i18n.missing": "Bazı etiketler çevrilmemiş",
   "finding.text-overflow": "Metin kutusundan taşıyor",
+  "finding.text.other-set": "Bu yönün metni başka bir yönü anıyor; metin kendi kartında tek başına okunur",
+  "finding.text.second-person": "Bu yönün metni okura sesleniyor",
   "finding.text-contrast": "Metin kontrast hedefinin altında",
   "finding.font-not-loaded": "Bir yazı karakteri yüklenmedi",
   "finding.font-file-missing": "Bir yazı karakteri dosyası eksik",
@@ -450,5 +452,6 @@
   "swatch.warns.one": "{n} uyarı",
   "swatch.warns.other": "{n} uyarı",
   "swatch.notes.one": "{n} not",
-  "swatch.notes.other": "{n} not"
+  "swatch.notes.other": "{n} not",
+  "lint.second_person": ["siz", "sizin", "size", "sizi", "*ınız", "*iniz", "*unuz", "*ünüz"]
 }

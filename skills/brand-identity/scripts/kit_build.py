@@ -44,6 +44,7 @@ import colorlib  # noqa: E402
 import components  # noqa: E402
 import freshness  # noqa: E402
 import identitylib  # noqa: E402
+import precheck  # noqa: E402
 import presentlib as pl  # noqa: E402
 import render_png  # noqa: E402
 import targets  # noqa: E402
@@ -1281,6 +1282,9 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
                          "i18n_missing": list(mine)}
     if not ran and chosen is None:
         res = _result_to(_abs, kit, manifest["result"])
+        # another set's name may have changed since: the text warnings are read again
+        res["findings"] = [f for f in res.get("findings") or [] if f.get("id") not in TEXT_IDS] + \
+            text_findings(set_dir)
         return {"kit": kit, "html": html_path, **res, "skipped": True}
     result, findings, missing = dict(_RESULT_DEFAULTS), [], []
     for name in kit_names:  # an unselected target without a record adds nothing
@@ -1291,6 +1295,7 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
     for rec in ordered.values():
         missing += [key for key in rec.get("i18n_missing") or [] if key not in missing]
     k.tr.missing = missing
+    findings += text_findings(set_dir)
     findings += k.tr.findings("kit")  # one i18n.missing warn for every target's fallbacks
     result["findings"] = findings
     result["passed"] = not any(f.get("severity") == "gate" for f in findings)
@@ -1300,6 +1305,17 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
         "schema": MANIFEST_SCHEMA, "inputs_sha256": top_h, "full": bool(full), "files": files,
         "result": _json(_result_to(_rel, kit, result)), "targets": ordered})
     return {"kit": kit, "html": html_path, **result, "skipped": False, "stale": stale}
+
+
+TEXT_IDS = ("text.other-set", "text.second-person")  # precheck.set_text_findings
+
+
+def text_findings(set_dir):
+    """The set's text warnings (precheck.set_text_findings) against the other set folders of its work folder."""
+    set_dir = os.path.abspath(set_dir)
+    sid = os.path.basename(set_dir)
+    idents = precheck.set_identities(identitylib.work_dir_of(set_dir))
+    return [f for f in precheck.set_text_findings(idents) if f["set"] == sid] if sid in idents else []
 
 
 def _names_arg(value):
@@ -1325,6 +1341,8 @@ def cli_kit(args):
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    for w in text_findings(args.set_dir):  # before the pages: the text can still be fixed (a warning, not a stop)
+        print(f"warn {w['id']}: {w['message']}"[:220])
     try:
         r = build(args.set_dir, full=getattr(args, "full", False), only=only, skip=skip)
     except (identitylib.IdentityError, FileNotFoundError, RuntimeError) as exc:
