@@ -15,7 +15,7 @@ Examples:
   python3 brand.py build brand-identity/moonvault
   python3 brand.py site apply https://example.com brand-identity/moonvault
   python3 brand.py mix brand-identity/moonvault A:type B:palette --as D
-  python3 brand.py kit brand-identity/moonvault/sets/A
+  python3 brand.py kit brand-identity/moonvault A
   python3 brand.py critique --site https://example.com
 """
 import argparse
@@ -417,12 +417,15 @@ def build_parser():
     p.set_defaults(func=_delegate("pipeline", "cli_mix", "brand.py mix"))
 
     p = sub.add_parser("kit", help="brand guidelines kit for the chosen set")
-    p.add_argument("set_dir")
+    p.add_argument("target", help="a set folder (WORK/sets/A), or the work folder")
+    p.add_argument("set_id", nargs="?", metavar="SET", help="the set id when TARGET is the work folder")
+    p.add_argument("--set", dest="set_opt", metavar="X", help="the set id, as SET")
     p.add_argument("--full", action="store_true")
     kit_targets = ", ".join(targets.names("kit"))
     sel = p.add_mutually_exclusive_group()
     sel.add_argument("--only", metavar="A,B", help=f"rebuild only these kit targets ({kit_targets})")
     sel.add_argument("--skip", metavar="A,B", help=f"rebuild every kit target but these ({kit_targets})")
+    p.add_argument("--json", action="store_true")
     p.set_defaults(func=_delegate("kit_build", "cli_kit", "brand.py kit"))
 
     p = sub.add_parser("critique", help="audit an existing identity")

@@ -625,7 +625,7 @@ class TestKit(unittest.TestCase):
         self.assertEqual(len(r["pages"]), 8)  # the warning does not stop the kit
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = kb.cli_kit(argparse.Namespace(set_dir=sd, full=False, only=None, skip=None, json=False))
+            code = kb.cli_kit(argparse.Namespace(target=sd, full=False, only=None, skip=None, json=False))
         self.assertEqual(code, 0)
         lines = out.getvalue().splitlines()
         warn = [i for i, ln in enumerate(lines) if ln.startswith("warn text.other-set: ")]
