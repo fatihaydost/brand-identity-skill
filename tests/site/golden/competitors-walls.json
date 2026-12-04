@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "code": "074e546",
+    "code": "9fb1b2a",
     "platform": "linux",
     "machine": "96a441d72ff5",
     "browser": "/usr/bin/google-chrome-stable",
@@ -174,17 +174,23 @@
             "url": "<FIXTURES>/blocked.html",
             "host": "",
             "status": "blocked",
-            "error": "blocked: page title \"Just a moment...\"",
+            "error": "blocked: page-title",
             "blocked": true,
-            "reason": "page title \"Just a moment...\""
+            "reason": "page-title",
+            "untrusted_text": {
+              "detail": "Just a moment..."
+            }
           },
           {
             "url": "<FIXTURES>/access-denied.html",
             "host": "",
             "status": "blocked",
-            "error": "blocked: page title \"Access Denied\"",
+            "error": "blocked: page-title",
             "blocked": true,
-            "reason": "page title \"Access Denied\""
+            "reason": "page-title",
+            "untrusted_text": {
+              "detail": "Access Denied"
+            }
           }
         ]
       }

@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "code": "074e546",
+    "code": "9fb1b2a",
     "platform": "linux",
     "machine": "96a441d72ff5",
     "browser": "/usr/bin/google-chrome-stable",
@@ -252,7 +252,6 @@
           "lang": "en",
           "themeColor": null,
           "colorScheme": null,
-          "generator": null,
           "darkModeSupport": true
         },
         "untrusted_text": {
@@ -269,6 +268,7 @@
           ],
           "logo_alt": null,
           "logo_text": null,
+          "generator": null,
           "font_families": [
             "Arial",
             "sans-serif"
