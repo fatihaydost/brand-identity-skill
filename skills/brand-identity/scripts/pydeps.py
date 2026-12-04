@@ -1,13 +1,14 @@
 """Python dependencies without a manual install: re-run the calling script inside an environment that has them.
 
 `ensure()` is called at the top of every entry script whose command line needs the font/outline packages
-(brand.py, logo_audit.py, identity_card.py, identity_board.py, kit_build.py). When one of them is missing it
-re-runs the same script with the same arguments:
+(brand.py, logo_audit.py, identity_card.py, identity_board.py, kit_build.py); brand.py skips it for commands that
+need no packages (`needs_packages`). When one of them is missing it re-runs the same script with the same arguments:
 
   1. through `uv run --no-project --with-requirements requirements.txt` (uv found on PATH or in its default install
      folders): an isolated environment that uv builds from its cache, outside any project; nothing is installed
      into the user's Python. A first `uv run` imports the packages so a failure (offline first run) is reported
-     instead of ending the command;
+     instead of ending the command. A success leaves a ready marker (per requirements.txt content), so later runs
+     hop once, without the probe; `brand.py check` always probes and drops the marker when the probe fails;
   2. else through the venv at ${XDG_CACHE_HOME:-~/.cache}/brand-identity/venv when it exists (the pip fallback
      that `brand.py check` prints);
   3. else it does nothing, and `brand.py check` explains what is missing and prints the install lines.
@@ -16,6 +17,7 @@ uv itself is never downloaded or installed here. BRAND_IDENTITY_ENV marks the re
 the environment). Child processes started with sys.executable inherit the environment the script runs in.
 Standard library only; importable on any Python 3 so the hop also works from an older interpreter.
 """
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -31,6 +33,18 @@ MODULES = (
     ("pathops", "skia-pathops>=0.8", "boolean shapes in symbols, false-hole checks"),
 )
 UV_INSTALL_URL = "https://docs.astral.sh/uv/getting-started/installation/"
+# brand.py commands that run on the standard library alone
+LIGHT_COMMANDS = ("init", "next", "schema", "validate")
+
+
+def needs_packages(argv):
+    """Whether a brand.py command line needs the packages: not for help, the light commands or `fonts search`."""
+    if "-h" in argv or "--help" in argv:
+        return False
+    positional = [a for a in argv if not a.startswith("-")]
+    if not positional or positional[0] in LIGHT_COMMANDS:
+        return False
+    return positional[:2] != ["fonts", "search"]
 
 
 def missing():
@@ -64,12 +78,42 @@ def find_uv():
     return None
 
 
+def cache_dir():
+    """The skill's folder in the user cache: %LOCALAPPDATA% on Windows, else ${XDG_CACHE_HOME:-~/.cache}."""
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        return os.path.join(os.environ["LOCALAPPDATA"], "brand-identity")
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "brand-identity")
+
+
 def venv_dir():
     """Where the pip fallback puts its venv (brand.py check prints the commands)."""
-    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        return os.path.join(os.environ["LOCALAPPDATA"], "brand-identity", "venv")
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return os.path.join(base, "brand-identity", "venv")
+    return os.path.join(cache_dir(), "venv")
+
+
+def ready_marker():
+    """Empty file that says uv already built the environment for this requirements.txt (None without one)."""
+    req = requirements()
+    if not req:
+        return None
+    with open(req, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()[:12]
+    return os.path.join(cache_dir(), f"uv-ready-{digest}")
+
+
+def _mark_ready(ok):
+    """Write the ready marker after a good probe, remove it after a failed one (best effort)."""
+    marker = ready_marker()
+    if not marker:
+        return
+    try:
+        if ok:
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            open(marker, "w").close()
+        elif os.path.exists(marker):
+            os.remove(marker)
+    except OSError:
+        pass
 
 
 def venv_python():
@@ -136,7 +180,13 @@ def ensure(script=None, argv=None):
     cmd, kind = None, None
     uv = find_uv()
     if uv:
-        ok, err = uv_ready(uv)
+        marker = ready_marker()
+        positional = [a for a in args if not a.startswith("-")]
+        if marker and os.path.exists(marker) and positional[:1] != ["check"]:
+            ok, err = True, None  # built before: hop once, without the probe (check always probes)
+        else:
+            ok, err = uv_ready(uv)
+            _mark_ready(ok)
         if ok:
             cmd, kind = uv_command(uv, "python", script, *args), "uv"
         else:  # offline first run, no matching Python...: say so, then try the venv, else run as is

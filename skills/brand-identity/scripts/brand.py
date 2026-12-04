@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 
 import pydeps  # noqa: E402
 
-if __name__ == "__main__":
+if __name__ == "__main__" and pydeps.needs_packages(sys.argv[1:]):
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import components  # noqa: E402
