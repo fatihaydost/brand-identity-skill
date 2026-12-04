@@ -1,0 +1,225 @@
+"""Tests for skills/brand-identity/scripts/precheck.py: `brand.py validate WORK`, every draft, brief, palette and
+font-name problem in one run, without a browser."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
+TEMPLATES = os.path.join(ROOT, "skills", "brand-identity", "templates")
+BRAND = os.path.join(SCRIPTS, "brand.py")
+OUTFIT = os.path.join(ROOT, "tests", "fixtures", "fonts", "Outfit[wght].ttf")
+sys.path.insert(0, SCRIPTS)
+
+import brand  # noqa: E402
+import precheck  # noqa: E402
+
+HEAVY = ("fontTools", "pathops", "uharfbuzz", "cdplib", "render_png")
+
+
+def example_draft():
+    with open(os.path.join(TEMPLATES, "sets.example.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def write_json(path, data):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+
+def run_main(*argv):
+    """brand.main in this process: (exit code, stdout)."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = brand.main(list(argv))
+    return code, out.getvalue()
+
+
+def run_brand(*args, env=None):
+    env = {**os.environ, "BRAND_IDENTITY_BROWSER": "/nonexistent", **(env or {})}
+    return subprocess.run([sys.executable, BRAND, *args], capture_output=True, text=True, env=env,
+                          stdin=subprocess.DEVNULL, timeout=120)
+
+
+def snapshot(root):
+    """Relative path -> (st_mtime_ns, st_size) for every file and folder under root."""
+    out = {}
+    for d, dirs, files in os.walk(root):
+        for name in dirs + files:
+            p = os.path.join(d, name)
+            st = os.stat(p)
+            out[os.path.relpath(p, root)] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
+def summary_line(text):
+    lines = [ln for ln in text.splitlines() if ln.startswith("validate: ")]
+    return lines[0] if len(lines) == 1 else None
+
+
+class ValidateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-precheck-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def init(self, *extra):
+        """`brand.py init Ferrow --sets 3` in the temporary folder with the example draft as sets.json."""
+        code, _ = run_main("init", "Ferrow", "--sets", "3", "--langs", "en", "--numbers", "--root", self.tmp, *extra)
+        self.assertEqual(code, 0)
+        self.work = os.path.join(self.tmp, "ferrow")
+        self.draft = example_draft()
+        self.write_draft()
+        return self.work
+
+    def write_draft(self):
+        write_json(os.path.join(self.work, "sets.json"), self.draft)
+
+    def entry(self, sid):
+        return next(e for e in self.draft["sets"] if e["identity"]["set"]["id"] == sid)
+
+    def gates(self, problems):
+        return [p for p in problems if p["severity"] == "gate"]
+
+    def test_three_errors_in_three_places_come_in_one_run(self):
+        work = self.init()
+        self.entry("A")["identity"]["type"]["display"]["family"] = ""
+        self.entry("B")["identity"]["logo"]["clear_space"] = "x"
+        self.write_draft()
+        with open(os.path.join(work, "brief.json"), encoding="utf-8") as fh:
+            brief = json.load(fh)
+        brief["languages"] = "en"
+        write_json(os.path.join(work, "brief.json"), brief)
+
+        problems = precheck.validate(work)
+        gates = self.gates(problems)
+        self.assertEqual(len(gates), 3, gates)
+        got = {(p["set"], p["id"], p["message"].split(":")[0]) for p in gates}
+        self.assertEqual(got, {("A", "identity.contract", "type.display.family"),
+                               ("B", "identity.contract", "logo.clear_space"),
+                               (None, "brief.contract", "languages")})
+
+        code, out = run_main("validate", work)
+        self.assertEqual(code, 1)
+        self.assertIn("A gate identity.contract: type.display.family: ", out)
+        self.assertIn("B gate identity.contract: logo.clear_space: ", out)
+        self.assertIn("- gate brief.contract: languages: ", out)
+        self.assertEqual(summary_line(out), "validate: 3 gate, 0 warn")
+
+        code, out = run_main("validate", work, "--json")
+        data = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["counts"], {"gate": 3, "warn": 0})
+        self.assertEqual(len(data["problems"]), 3)
+
+    def test_unknown_family_is_a_gate_and_names_the_field(self):
+        work = self.init()
+        self.entry("B")["identity"]["type"]["text"]["family"] = "Intr"
+        self.write_draft()
+        problems = precheck.validate(work)
+        self.assertEqual([(p["set"], p["id"], p["severity"]) for p in problems],
+                         [("B", "type.family-unknown", "gate")])
+        self.assertIn('type.text.family "Intr" is not in the catalogue', problems[0]["message"])
+        code, out = run_main("validate", work)
+        self.assertEqual(code, 1)
+        self.assertIn('B gate type.family-unknown: type.text.family "Intr" is not in the catalogue', out)
+
+    def test_family_with_a_missing_file_is_a_gate(self):
+        work = self.init()
+        missing = os.path.join(self.tmp, "no-such-font.ttf")
+        self.entry("A")["identity"]["type"]["display"]["file"] = missing
+        self.write_draft()
+        problems = precheck.validate(work)
+        self.assertEqual([(p["set"], p["id"], p["severity"]) for p in problems], [("A", "type.file-missing", "gate")])
+        self.assertIn("type.display.file", problems[0]["message"])
+        self.assertIn(missing, problems[0]["message"])
+
+    def test_kept_type_with_a_source_file_is_not_checked_against_the_catalogue(self):
+        work = self.init("--state", "type=keep", "--source", f"type={OUTFIT}")
+        for sid in "ABC":
+            ty = self.entry(sid)["identity"]["type"]
+            ty["display"]["family"] = "House Grotesk"
+            ty["text"]["family"] = "House Grotesk"
+        self.write_draft()
+        problems = precheck.validate(work)
+        self.assertEqual([p for p in problems if p["id"].startswith("type.")], [])
+
+    def test_partial_palette_error_is_one_gate(self):
+        work = self.init()
+        self.entry("A")["palette"]["brand"][0]["hex"] = "#12"
+        self.write_draft()
+        problems = precheck.validate(work)
+        self.assertEqual([(p["set"], p["id"], p["severity"]) for p in problems], [("A", "palette.contract", "gate")])
+        self.assertIn("brand[0].hex", problems[0]["message"])
+
+    def test_clean_demo_draft_is_ok(self):
+        work = os.path.join(self.tmp, "demo")
+        shutil.copytree(os.path.join(TEMPLATES, "demo"), work)
+        shutil.copy(os.path.join(TEMPLATES, "sets.example.json"), os.path.join(work, "sets.json"))
+        self.assertEqual(precheck.validate(work), [])
+        code, out = run_main("validate", work)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary_line(out), "validate: ok (3 sets)")
+        code, out = run_main("validate", work, "--json")
+        self.assertEqual(json.loads(out), {"ok": True, "counts": {"gate": 0, "warn": 0}, "problems": []})
+
+    # Review Focus 1: a half-made work folder gets one error line or a report, never a traceback.
+
+    def test_broken_sets_json_is_exit_2_with_one_line(self):
+        work = self.init()
+        with open(os.path.join(work, "sets.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"schema": "brand-identity/sets@1", "sets": [')
+        self.assertEqual([p["id"] for p in precheck.validate(work)], ["draft.file"])
+        r = run_brand("validate", work)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        errors = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.startswith("error:")]
+        self.assertEqual(len(errors), 1, r.stdout + r.stderr)
+        self.assertIn("invalid JSON", errors[0])
+        self.assertIsNone(summary_line(r.stdout))
+
+    def test_missing_sets_json_names_init(self):
+        work = self.init()
+        os.remove(os.path.join(work, "sets.json"))
+        r = run_brand("validate", work)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        errors = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.startswith("error:")]
+        self.assertEqual(len(errors), 1, r.stdout + r.stderr)
+        self.assertIn("brand.py init", errors[0])
+
+    def test_set_folder_removed_by_hand_is_not_a_traceback(self):
+        work = self.init()
+        shutil.rmtree(os.path.join(work, "sets"))
+        r = run_brand("validate", work)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn(r.returncode, (0, 1), r.stderr)
+        self.assertIsNotNone(summary_line(r.stdout), r.stdout)
+
+    def test_runs_without_a_browser_and_writes_nothing(self):
+        work = self.init()
+        self.entry("A")["identity"]["type"]["text"]["family"] = "Intr"  # a problem, so the whole report runs
+        self.write_draft()
+        before = snapshot(self.tmp)
+        r = run_brand("validate", work, env={"PYTHONIOENCODING": "ascii"})
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(summary_line(r.stdout), "validate: 1 gate, 0 warn")
+        self.assertEqual(snapshot(self.tmp), before)
+
+    def test_import_loads_no_heavy_module(self):
+        code = (f"import json, sys; sys.path.insert(0, {SCRIPTS!r}); import precheck; "
+                "print(json.dumps(sorted(sys.modules)))")
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        loaded = json.loads(r.stdout)
+        self.assertEqual([m for m in loaded if m.split(".")[0] in HEAVY], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

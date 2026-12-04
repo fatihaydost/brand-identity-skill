@@ -9,6 +9,7 @@ Examples:
   python3 brand.py init "Moonvault" --sets 3 --site https://example.com
   python3 brand.py fonts search --class sans --exclude-defaults
   python3 brand.py fonts audit "IBM Plex Sans" --langs en,tr --numbers
+  python3 brand.py validate brand-identity/moonvault
   python3 brand.py logos brand-identity/moonvault
   python3 brand.py build brand-identity/moonvault
   python3 brand.py site apply https://example.com brand-identity/moonvault
@@ -71,6 +72,8 @@ def _module(name, what):
         import pipeline as mod
     elif name == "kit_build":
         import kit_build as mod
+    elif name == "precheck":
+        import precheck as mod
     else:
         raise ValueError(f"no delegated command lives in {name!r}")
     return mod
@@ -380,6 +383,11 @@ def build_parser():
     p.add_argument("--full", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_delegate("font_audit", "cli_fonts", "brand.py fonts"))
+
+    p = sub.add_parser("validate", help="every draft, brief, palette and font-name problem at once, no browser")
+    p.add_argument("work")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_delegate("precheck", "cli_validate", "brand.py validate"))
 
     p = sub.add_parser("logos", help="build marks for all sets and render one contact sheet")
     p.add_argument("work")
