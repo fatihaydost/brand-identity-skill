@@ -7,7 +7,10 @@ catalogue (a face that names a file, or a Fontshare, commercial or user face, ne
 coverage, licences and renders stay in `build`. Each set's text is read alone on its own card (spec 7.10a.3):
 set_text_findings warns when it names another set or addresses the reader.
 
-Public API: validate, cli_validate, set_text_findings, set_identities, TEXT_FIELDS.
+`brand.py schema [sets|identity|brief]`: a short field guide (templates/schema-guide.json) for the model writing
+those files: one line per field, then a minimal example.
+
+Public API: validate, cli_validate, set_text_findings, set_identities, TEXT_FIELDS, schema_text, cli_schema.
 """
 import copy
 import json
@@ -24,7 +27,8 @@ import colorlib  # noqa: E402
 import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
 
-__all__ = ["validate", "cli_validate", "set_text_findings", "set_identities", "TEXT_FIELDS"]
+__all__ = ["validate", "cli_validate", "set_text_findings", "set_identities", "TEXT_FIELDS", "schema_text",
+           "cli_schema"]
 
 FACES = ("display", "text")  # the roles every set draws with; mono is optional
 CHECKED_TYPE_MODES = ("new", "refresh")  # a kept or absent type is the user's: not looked up in the catalogue
@@ -35,6 +39,8 @@ TEXT_FIELDS = ("set.mechanism", "set.differs_by", "logo.concept")  # the set's o
 MIN_NAME = 3  # a shorter set name is not looked for (it hides inside ordinary words)
 LINT_KEY = "lint.second_person"  # i18n catalogue list: words (whole) and *suffixes that address the reader
 _I18N_DIR = os.path.join(os.path.dirname(HERE), "assets", "i18n")
+SCHEMA_GUIDE = os.path.join(os.path.dirname(HERE), "templates", "schema-guide.json")
+SCHEMA_KINDS = ("sets", "identity", "brief")
 _APOSTROPHES = "'\u2019"
 _SENTENCE_START = re.compile(r"(?:^|[.!?:]\s+)$")
 
@@ -323,3 +329,42 @@ def cli_validate(args):
             print(f"{p['set'] or '-'} {p['severity']} {p['id']}: {p['message']}")
         print(f"validate: {counts['gate']} gate, {counts['warn']} warn" if problems else f"validate: ok ({n} sets)")
     return 1 if counts["gate"] else 0
+
+
+def _guide(kind):
+    if kind not in SCHEMA_KINDS:
+        raise ValueError(f"unknown schema kind {kind!r}; use one of {', '.join(SCHEMA_KINDS)}")
+    with open(SCHEMA_GUIDE, encoding="utf-8") as fh:
+        return json.load(fh)[kind]
+
+
+def _indented(value, pad="", width=100):
+    """Indented JSON in which an object or list whose one-line form fits in width stays on one line."""
+    flat = json.dumps(value, ensure_ascii=False)
+    if not isinstance(value, (dict, list)) or not value or len(pad) + len(flat) <= width:
+        return flat
+    inner = pad + " "
+    if isinstance(value, dict):
+        items = [f"{inner}{json.dumps(k, ensure_ascii=False)}: {_indented(v, inner, width)}" for k, v in value.items()]
+        return "{\n" + ",\n".join(items) + "\n" + pad + "}"
+    return "[\n" + ",\n".join(inner + _indented(v, inner, width) for v in value) + "\n" + pad + "]"
+
+
+def schema_text(kind="sets"):
+    """The field guide of sets.json, identity.json or brief.json: its about line, one line per field
+    (`path  type  required|optional  note`), then `minimal:` and a minimal example as indented JSON."""
+    g = _guide(kind)
+    lines = [g["about"]]
+    lines += ["  ".join(x for x in field if x) for field in g["fields"]]
+    lines += ["minimal:", _indented(g["minimal"])]
+    return "\n".join(lines) + "\n"
+
+
+def cli_schema(args):
+    """brand.py schema [sets|identity|brief] [--json]: the field guide; --json prints the kind's guide object."""
+    identitylib.utf8_console()
+    if args.json:
+        print(json.dumps(_guide(args.kind), ensure_ascii=False))
+    else:
+        sys.stdout.write(schema_text(args.kind))
+    return 0

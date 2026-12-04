@@ -387,5 +387,79 @@ class SetTextTest(unittest.TestCase):
         self.assertEqual(self.ids(found), [("A", "text.second-person")])
 
 
+def load_guide():
+    with open(os.path.join(TEMPLATES, "schema-guide.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def resolves(data, path):
+    """Whether a guide path names a key present in data. A `[]` segment names a list; when more segments follow,
+    they are looked up in the list's first item."""
+    node = data
+    segs = path.split(".")
+    for i, seg in enumerate(segs):
+        is_list = seg.endswith("[]")
+        key = seg[:-2] if is_list else seg
+        if not isinstance(node, dict) or key not in node:
+            return False
+        node = node[key]
+        if is_list:
+            if not isinstance(node, list):
+                return False
+            if i < len(segs) - 1:
+                if not node:
+                    return False
+                node = node[0]
+    return True
+
+
+class SchemaGuideTest(unittest.TestCase):
+    KINDS = ("sets", "identity", "brief")
+
+    def test_each_guide_fits_in_4096_bytes(self):
+        for kind in self.KINDS:
+            with self.subTest(kind=kind):
+                self.assertLessEqual(len(precheck.schema_text(kind).encode()), 4096)
+
+    def test_minimal_examples_pass_their_validators(self):
+        import identitylib
+        guide = load_guide()
+        self.assertEqual(identitylib.sets_problems({"schema": identitylib.SETS_SCHEMA,
+                                                    "sets": [guide["sets"]["minimal"]]}), [])
+        self.assertEqual(identitylib.brief_problems(guide["brief"]["minimal"]), [])
+        self.assertEqual(identitylib.identity_problems(guide["identity"]["minimal"], partial=True), [])
+
+    def test_every_sets_path_exists_in_the_example_or_the_minimal_set(self):
+        guide = load_guide()
+        first = example_draft()["sets"][0]
+        for path, *_ in guide["sets"]["fields"]:
+            with self.subTest(path=path):
+                self.assertTrue(resolves(first, path) or resolves(guide["sets"]["minimal"], path))
+
+    def test_the_sets_guide_covers_every_key_of_the_example_set(self):
+        paths = [f[0] for f in load_guide()["sets"]["fields"]]
+        first = example_draft()["sets"][0]
+        heads = {p.split(".")[0].removesuffix("[]") for p in paths}
+        ident_keys = {p.split(".")[1].removesuffix("[]") for p in paths if p.startswith("identity.")}
+        self.assertEqual(set(first) - heads, set())
+        self.assertEqual(set(first["identity"]) - ident_keys, set())
+
+    def test_schema_without_a_kind_prints_the_sets_guide(self):
+        code, out = run_main("schema")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), precheck.schema_text("sets").strip())
+        self.assertIn("minimal:", out)
+
+    def test_schema_json_prints_the_kind_object(self):
+        code, out = run_main("schema", "brief", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), load_guide()["brief"])
+
+    def test_unknown_kind_exits_2(self):
+        r = run_brand("schema", "nope")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

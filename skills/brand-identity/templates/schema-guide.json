@@ -1,0 +1,557 @@
+{
+  "sets": {
+    "about": "sets.json (brand-identity/sets@1): {\"schema\", \"sets\": [entry, ...]}; paths are inside one entry",
+    "fields": [
+      [
+        "identity.set.id",
+        "str",
+        "required",
+        "A-Z, unique"
+      ],
+      [
+        "identity.set.name",
+        "str",
+        "required",
+        ""
+      ],
+      [
+        "identity.set.recommended",
+        "bool",
+        "optional",
+        "true on one set"
+      ],
+      [
+        "identity.set.mechanism",
+        "str",
+        "required",
+        "one idea through logo, type, colour; never name another set"
+      ],
+      [
+        "identity.set.expression_move",
+        "str",
+        "required",
+        "the one bold move"
+      ],
+      [
+        "identity.set.differs_by",
+        "str",
+        "optional",
+        "vs competitors, not other sets"
+      ],
+      [
+        "identity.axes",
+        "obj",
+        "required",
+        "2-4 of warm_cool classic_contemporary playful_serious premium_accessible quiet_loud friend_authority: int -2..2"
+      ],
+      [
+        "identity.type.pairing_mode",
+        "str",
+        "required",
+        "single-family|superfamily|contrast|same-designer|data-face"
+      ],
+      [
+        "identity.type.display.family",
+        "str",
+        "required",
+        "catalogue name (brand.py fonts search)"
+      ],
+      [
+        "identity.type.display.source",
+        "str",
+        "required",
+        "google|fontshare|commercial|user; license, weights[] too"
+      ],
+      [
+        "identity.type.display.location",
+        "obj",
+        "optional",
+        "every variable axis {\"wght\": 700}; {} static"
+      ],
+      [
+        "identity.type.display.file",
+        "str|null",
+        "optional",
+        "absolute path; needed unless google"
+      ],
+      [
+        "identity.type.text",
+        "obj",
+        "required",
+        "keys as display"
+      ],
+      [
+        "identity.logo.type",
+        "str",
+        "required",
+        "wordmark|symbol+wordmark|symbol|monogram"
+      ],
+      [
+        "identity.logo.concept",
+        "str",
+        "required",
+        "one sentence; never name another set"
+      ],
+      [
+        "identity.logo.symbol",
+        "str|null",
+        "optional",
+        "\"logo/symbol.svg\" if a symbol (drawn in symbol_svg)"
+      ],
+      [
+        "identity.logo.wordmark.text",
+        "str",
+        "required",
+        "wordmark types"
+      ],
+      [
+        "identity.logo.wordmark.case",
+        "str",
+        "optional",
+        "as-is|upper|lower"
+      ],
+      [
+        "identity.logo.wordmark.tracking",
+        "num",
+        "optional",
+        "1/1000 em, not px"
+      ],
+      [
+        "identity.logo.monogram",
+        "obj|null",
+        "optional",
+        "{\"letters\": \"F\"} for monogram"
+      ],
+      [
+        "identity.logo.colors",
+        "obj",
+        "optional",
+        "svg part id -> role name or brand-1, not hex"
+      ],
+      [
+        "identity.logo.tags",
+        "str[]",
+        "optional",
+        "structure tags (assets/ai-defaults.json)"
+      ],
+      [
+        "identity.logo.defect",
+        "str|null",
+        "optional",
+        "the one defect fixed when the symbol gains anchors"
+      ],
+      [
+        "identity.logo.lockup.symbol_scale",
+        "num",
+        "optional",
+        "symbol height, cap heights (1.25)"
+      ],
+      [
+        "identity.palette_build",
+        "obj",
+        "optional",
+        "strategy family|analogous|complement|mono; light_bg, dark_bg white|neutral-<step>|#hex; neutral_chroma 0..0.045"
+      ],
+      [
+        "identity.card.ground",
+        "str",
+        "optional",
+        "light|dark|role|brand id, not hex"
+      ],
+      [
+        "identity.defaults_used[]",
+        "obj[]",
+        "optional",
+        "{id: ai-defaults.json id, why: reason from the brief}"
+      ],
+      [
+        "identity.rationale[]",
+        "obj[]",
+        "optional",
+        "{claim, evidence: strong|limited|practice|measured|judgement|popular-unsupported}"
+      ],
+      [
+        "palette.name",
+        "str",
+        "required",
+        ""
+      ],
+      [
+        "palette.direction",
+        "str",
+        "optional",
+        "one line"
+      ],
+      [
+        "palette.brand[]",
+        "obj[]",
+        "required",
+        "{id: brand-1.., hex: #rrggbb}"
+      ],
+      [
+        "symbol_svg",
+        "str|null",
+        "optional",
+        "viewBox 0 0 100 100; parts data-color=\"role\", no fill"
+      ],
+      [
+        "symbol_small_svg",
+        "str|null",
+        "optional",
+        "simpler symbol, 16-32 px"
+      ],
+      [
+        "wordmark_detail_svg",
+        "str|null",
+        "optional",
+        "edits to the set wordmark (data-op)"
+      ],
+      [
+        "app_icon_svg",
+        "str|null",
+        "optional",
+        "own app icon, tile included"
+      ],
+      [
+        "misuse_svgs",
+        "obj|null",
+        "optional",
+        "{\"misuse-1\": \"<svg>\"} for logo.misuse[].svg"
+      ]
+    ],
+    "minimal": {
+      "identity": {
+        "set": {
+          "id": "A",
+          "name": "Spoke Line",
+          "mechanism": "One spoke carries mark, type and colour.",
+          "expression_move": "One orange spoke."
+        },
+        "axes": {
+          "warm_cool": 1,
+          "quiet_loud": -1
+        },
+        "type": {
+          "pairing_mode": "single-family",
+          "display": {
+            "family": "Outfit",
+            "source": "google",
+            "license": "OFL-1.1",
+            "weights": [
+              700
+            ]
+          },
+          "text": {
+            "family": "Outfit",
+            "source": "google",
+            "license": "OFL-1.1",
+            "weights": [
+              400
+            ]
+          }
+        },
+        "logo": {
+          "type": "symbol+wordmark",
+          "concept": "A wheel with one spoke.",
+          "symbol": "logo/symbol.svg",
+          "wordmark": {
+            "text": "Ferrow",
+            "case": "lower",
+            "tracking": -20
+          },
+          "colors": {
+            "disc": "primary"
+          },
+          "defect": null,
+          "lockup": {
+            "symbol_scale": 1.25
+          }
+        },
+        "card": {
+          "ground": "light"
+        }
+      },
+      "palette": {
+        "schema": "brand-identity/palette@1",
+        "name": "Spoke Line",
+        "brand": [
+          {
+            "id": "brand-1",
+            "hex": "#14524a"
+          }
+        ]
+      },
+      "symbol_svg": "<svg viewBox=\"0 0 100 100\"><circle id=\"disc\" cx=\"50\" cy=\"50\" r=\"46\" data-color=\"primary\"/></svg>",
+      "app_icon_svg": null,
+      "misuse_svgs": null
+    }
+  },
+  "identity": {
+    "about": "identity.json (brand-identity/identity@1): written by build from sets.json and brief.json; edit those",
+    "fields": [
+      [
+        "schema",
+        "str",
+        "required",
+        "\"brand-identity/identity@1\""
+      ],
+      [
+        "brand.name",
+        "str",
+        "required",
+        "from brief.json"
+      ],
+      [
+        "brand.languages",
+        "str[]",
+        "optional",
+        "language codes [\"en\", \"tr\"]"
+      ],
+      [
+        "brand.doc_lang",
+        "str",
+        "optional",
+        "language of cards and kit; default languages[0]"
+      ],
+      [
+        "set.id",
+        "str",
+        "required",
+        "one capital letter A-Z"
+      ],
+      [
+        "set.name|mechanism|expression_move",
+        "str",
+        "required",
+        "as in sets.json"
+      ],
+      [
+        "components.<logo|type|palette>.mode",
+        "str",
+        "required",
+        "new|refresh|keep|none"
+      ],
+      [
+        "components.<c>.status",
+        "str",
+        "required",
+        "proposed|fixed|not_applicable; keep -> fixed"
+      ],
+      [
+        "components.<c>.source",
+        "str|null",
+        "optional",
+        "path or URL; required for keep and refresh"
+      ],
+      [
+        "axes",
+        "obj",
+        "required",
+        "2-4 axes, int -2..2"
+      ],
+      [
+        "type",
+        "obj",
+        "optional",
+        "as identity.type in sets.json"
+      ],
+      [
+        "logo",
+        "obj",
+        "optional",
+        "as identity.logo in sets.json"
+      ],
+      [
+        "palette",
+        "str",
+        "optional",
+        "relative path \"palette.json\" (an object only in sets.json)"
+      ],
+      [
+        "palette_build",
+        "obj",
+        "optional",
+        "as in sets.json"
+      ],
+      [
+        "card.ground",
+        "str",
+        "optional",
+        "light|dark|role|brand id; never hex"
+      ],
+      [
+        "defaults_used[]",
+        "obj[]",
+        "optional",
+        "{\"id\", \"why\"}"
+      ],
+      [
+        "rationale[]",
+        "obj[]",
+        "optional",
+        "{\"claim\", \"evidence\", \"source\"}"
+      ],
+      [
+        "audit",
+        "obj|null",
+        "optional",
+        "written by build"
+      ],
+      [
+        "derived[].file",
+        "str",
+        "optional",
+        "written by build"
+      ]
+    ],
+    "minimal": {
+      "schema": "brand-identity/identity@1",
+      "brand": {
+        "name": "Ferrow"
+      },
+      "set": {
+        "id": "A"
+      },
+      "components": {
+        "logo": {
+          "mode": "new",
+          "status": "proposed",
+          "source": null,
+          "sha256": null
+        },
+        "type": {
+          "mode": "new",
+          "status": "proposed",
+          "source": null,
+          "sha256": null
+        },
+        "palette": {
+          "mode": "new",
+          "status": "proposed",
+          "source": null,
+          "sha256": null
+        }
+      }
+    }
+  },
+  "brief": {
+    "about": "brief.json (brand-identity/brief@1): written by brand.py init; unknown keys are ignored",
+    "fields": [
+      [
+        "schema",
+        "str",
+        "required",
+        "\"brand-identity/brief@1\""
+      ],
+      [
+        "brand",
+        "str",
+        "required",
+        "brand name (a string here, an object in identity.json)"
+      ],
+      [
+        "tagline",
+        "str",
+        "optional",
+        ""
+      ],
+      [
+        "languages",
+        "str[]",
+        "optional",
+        "codes the brand writes in, [\"en\", \"tr\"]"
+      ],
+      [
+        "doc_lang",
+        "str",
+        "optional",
+        "language of cards and kit (BCP-47)"
+      ],
+      [
+        "sector",
+        "str",
+        "optional",
+        "written in doc_lang; shows on cards"
+      ],
+      [
+        "audience",
+        "str",
+        "optional",
+        ""
+      ],
+      [
+        "numbers",
+        "bool",
+        "optional",
+        "true when the product shows figures"
+      ],
+      [
+        "site",
+        "str|null",
+        "optional",
+        "URL or folder"
+      ],
+      [
+        "attributes",
+        "str[]",
+        "optional",
+        "e.g. [\"warm\", \"local\"]"
+      ],
+      [
+        "competitors",
+        "str[]",
+        "optional",
+        "names or URLs"
+      ],
+      [
+        "axes",
+        "str[]",
+        "optional",
+        "axis names, e.g. [\"warm_cool\"]"
+      ],
+      [
+        "components.<logo|type|palette>",
+        "str",
+        "optional",
+        "mode string: new|refresh|keep|none (an object in identity.json)"
+      ],
+      [
+        "sources.<logo|type|palette>",
+        "str",
+        "optional",
+        "path or URL of the existing asset; needed for keep/refresh"
+      ],
+      [
+        "sets",
+        "int",
+        "optional",
+        "1..4"
+      ],
+      [
+        "copy.sentence",
+        "str|obj",
+        "optional",
+        "real copy; or {\"en\": \"...\", \"tr\": \"...\"}"
+      ],
+      [
+        "copy.nav",
+        "str[]",
+        "optional",
+        "3-4 menu words"
+      ],
+      [
+        "copy.cta",
+        "str",
+        "optional",
+        "call-to-action label"
+      ]
+    ],
+    "minimal": {
+      "schema": "brand-identity/brief@1",
+      "brand": "Ferrow",
+      "languages": [
+        "en"
+      ]
+    }
+  }
+}
