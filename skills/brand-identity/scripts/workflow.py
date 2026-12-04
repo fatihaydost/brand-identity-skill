@@ -4,13 +4,21 @@ the set it builds.
 selection.json is {"schema": "brand-identity/selection@1", "set": "A"}, without a timestamp, rewritten only when the
 pick changes. It records the user's choice; it is not a kit input and never makes a kit stale.
 
+next_step reads a work folder and names the one command to run next (`brand.py next WORK`, and the `next:` line
+every command ends with). The first row that holds wins: no brief -> init; no draft -> schema sets; draft gates ->
+validate; logo sheet older than the draft -> logos; board older than the draft or brief, or a set never built ->
+build; gates in a set's audit -> build --sets; no pick -> STOP; kit older than its set -> kit; else STOP (done).
+
 Standard library and stdlib-only siblings only: importing this module loads no font, outline or browser package.
 
-Public API: SELECTION_SCHEMA, read_selection, write_selection, kit_target.
+Public API: SELECTION_SCHEMA, read_selection, write_selection, kit_target, Step, next_step, next_line, cli_next.
 """
 import json
 import os
+import re
+import shlex
 import sys
+from typing import NamedTuple
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,10 +28,20 @@ if HERE not in sys.path:
 import freshness  # noqa: E402
 import identitylib  # noqa: E402
 
-__all__ = ["SELECTION_SCHEMA", "read_selection", "write_selection", "kit_target"]
+__all__ = ["SELECTION_SCHEMA", "read_selection", "write_selection", "kit_target", "Step", "next_step", "next_line",
+           "cli_next"]
 
 SELECTION_SCHEMA = "brand-identity/selection@1"
 SELECTION_FILE = "selection.json"
+LOGO_SHEET = "logo-sheet.png"  # logo_audit.SHEET_NAME
+BOARD = "board.png"  # identity_board.BOARD_PNG
+BOARD_CACHE = os.path.join(".cache", "board.json")  # identity_board.board_cache
+KIT_MANIFEST = ".manifest.json"  # kit_build.MANIFEST
+LINE_MAX = 240  # bytes of one next: line
+SEP = " · "
+INIT = "init NAME --sets 3 --langs …"
+DRAFT_READS = ("cohesion.md", "type.md", "logo.md", "ai-defaults.md")
+DRAFTED_MODES = ("new", "refresh")  # a component the sets draw (logo sheet, colour card)
 
 
 def _set_ids(work):
@@ -67,3 +85,166 @@ def kit_target(target, set_id):
         there = f"the sets are: {', '.join(ids)}" if ids else "it has no set with an identity.json"
         raise ValueError(f"no set {sid} in {target}; {there}")
     return target, sid
+
+
+# ---------------------------------------------------------------- next step
+
+
+class Step(NamedTuple):
+    command: str  # what follows `brand.py` (e.g. `logos 'my work'`); "" when the agent stops
+    read: tuple  # reference card names to read first
+    stop: bool
+    why: str
+
+
+_AFTER = {  # commands without a work folder
+    "check": Step(INIT, (), False, ""),
+    "fonts": Step("", (), False, "write the chosen families in sets.json"),
+    "schema": Step("validate WORK", (), False, ""),
+}
+
+
+def _mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def _older(path, *than):
+    """True when path is missing or older than any existing file in than."""
+    t = _mtime(path)
+    return t is None or any(o is not None and o > t for o in map(_mtime, than))
+
+
+def _draft_sets(work):
+    """[(set id, entry)] of a readable sets.json; None when it is missing; [] when it cannot be read as a draft."""
+    import draft_sync
+    if not os.path.isfile(os.path.join(work, "sets.json")):
+        return None
+    try:
+        sets = draft_sync.read_draft(work)["sets"]
+    except draft_sync.DraftError:
+        return []
+    return [(identitylib.set_id_of(e, i), e) for i, e in enumerate(sets)]
+
+
+def _mechanism(entry):
+    ident = entry.get("identity") if isinstance(entry, dict) else None
+    st = ident.get("set") if isinstance(ident, dict) else None
+    m = st.get("mechanism") if isinstance(st, dict) else None
+    return isinstance(m, str) and bool(m.strip())
+
+
+def _gates(work, sid):
+    """Gate count of sets/<sid>/identity.json's audit; None when the set has no readable audit (never built)."""
+    try:
+        with open(os.path.join(work, "sets", sid, "identity.json"), encoding="utf-8") as fh:
+            audit = json.load(fh).get("audit")
+        n = audit["counts"]["gate"]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
+def _built_kit(work):
+    """The set id of the newest non-empty WORK/kit/<X>/ folder, or None."""
+    root = os.path.join(work, "kit")
+    found = []
+    for sid in os.listdir(root) if os.path.isdir(root) else []:
+        d = os.path.join(root, sid)
+        if re.fullmatch(r"[A-Z]", sid) and os.path.isdir(d) and os.listdir(d):
+            found.append((_mtime(d) or 0, sid))
+    return max(found)[1] if found else None
+
+
+def _step(work):
+    import draft_sync
+    import precheck
+    W = shlex.quote(work)
+    brief, _errors = draft_sync.read_brief(work)
+    if not brief:
+        return Step(INIT, (), False, "")
+    modes = brief.get("components") if isinstance(brief.get("components"), dict) else {}
+    sets = _draft_sets(work)
+    if sets is None or (sets and not any(_mechanism(e) for _sid, e in sets)):
+        read = DRAFT_READS + (("color.md",) if modes.get("palette", "new") in DRAFTED_MODES else ())
+        return Step("schema sets", read, False,
+                    f"write every set in {shlex.quote(os.path.join(work, 'sets.json'))}, then validate {W}")
+    gates = [f for f in precheck.validate(work) if f["severity"] == "gate"]
+    if gates:
+        return Step(f"validate {W}", (), False, f"{len(gates)} problems in the draft")
+    draft, brief_path = os.path.join(work, "sets.json"), os.path.join(work, "brief.json")
+    if modes.get("logo", "new") in DRAFTED_MODES and _older(os.path.join(work, LOGO_SHEET), draft):
+        return Step(f"logos {W}", (), False, "")
+    build = Step(f"build {W}", (), False, "")
+    if not os.path.isfile(os.path.join(work, BOARD)) or _older(os.path.join(work, BOARD_CACHE), draft, brief_path):
+        return build
+    counts = {sid: _gates(work, sid) for sid, _e in sets}
+    if any(n is None for n in counts.values()):
+        return build
+    failed = [sid for sid, n in counts.items() if n]
+    if failed:
+        return Step(f"build {W} --sets {','.join(failed)}", (), False,
+                    f"fix the gates of {', '.join(failed)} in sets.json first")
+    pick = read_selection(work)
+    if pick is None:
+        done = _built_kit(work)
+        if done is None:
+            return Step("", (), True, "show the board and wait: the user picks a set or asks for a mix; "
+                                      f"then kit {W} X")
+        pick = done
+    elif _older(os.path.join(work, "kit", pick, KIT_MANIFEST), os.path.join(work, "sets", pick, "identity.json")):
+        return Step(f"kit {W} {pick}", ("kit.md",), False, "add 1–2 misuses first")
+    return Step("", (), True, f"the kit is in {shlex.quote(os.path.join(work, 'kit', pick))}")
+
+
+def next_step(work, after=None) -> Step:
+    """The one command to run next in the work folder (as given: relative stays relative). Without a work folder,
+    the fixed row of the command just run (after: check, fonts, schema), else init. Never raises: an unexpected
+    problem is Step("check", (), False, <the error>)."""
+    try:
+        if work is None:
+            return _AFTER.get(after, _AFTER["check"])
+        return _step(work)
+    except Exception as exc:  # noqa: BLE001 - the next: line must never break the command it follows
+        return Step("check", (), False, f"{type(exc).__name__}: {exc}")
+
+
+def _fit(text, room):
+    """text cut to at most room UTF-8 bytes, ending in an ellipsis when cut."""
+    data = text.encode("utf-8")
+    if len(data) <= room:
+        return text
+    return data[:max(room - 3, 0)].decode("utf-8", "ignore") + "…"
+
+
+def next_line(step) -> str:
+    """`next: brand.py CMD · read: a.md, b.md · why`, `next: STOP · why` or `next: why`; one line of at most
+    LINE_MAX bytes (the reading list is dropped, then the reason cut, when the line would be longer)."""
+    one = lambda s: " ".join(str(s).split())  # noqa: E731
+    why = one(step.why)
+    if step.stop:
+        head = "next: STOP"
+    elif step.command:
+        head = f"next: brand.py {one(step.command)}"
+    else:
+        head, why = f"next: {why}", ""
+    line = _fit(head, LINE_MAX)
+    if step.read and len((line + SEP + "read: " + ", ".join(step.read)).encode("utf-8")) <= LINE_MAX:
+        line += SEP + "read: " + ", ".join(step.read)
+    room = LINE_MAX - len((line + SEP).encode("utf-8"))
+    if why and room > 3:
+        line += SEP + _fit(why, room)
+    return line
+
+
+def cli_next(args):
+    """brand.py next WORK [--json]: the next: line of the work folder; --json prints the Step's fields."""
+    identitylib.utf8_console()
+    step = next_step(args.work)
+    if getattr(args, "json", False):
+        print(json.dumps({**step._asdict(), "read": list(step.read)}, ensure_ascii=False))
+    else:
+        print(next_line(step))
+    return 0

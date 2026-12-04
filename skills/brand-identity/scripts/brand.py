@@ -17,6 +17,9 @@ Examples:
   python3 brand.py mix brand-identity/moonvault A:type B:palette --as D
   python3 brand.py kit brand-identity/moonvault A
   python3 brand.py critique --site https://example.com
+  python3 brand.py next brand-identity/moonvault
+
+Every command but critique ends with one `next:` line naming the command to run next (on stderr with --json).
 """
 import argparse
 import importlib.util
@@ -38,6 +41,7 @@ if __name__ == "__main__" and pydeps.needs_packages(sys.argv[1:]):
 import components  # noqa: E402
 import identitylib  # noqa: E402
 import targets  # noqa: E402
+import workflow  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
 
@@ -436,7 +440,43 @@ def build_parser():
     p.add_argument("--langs", default="en")
     p.add_argument("--full", action="store_true")
     p.set_defaults(func=_delegate("pipeline", "cli_critique", "brand.py critique"))
+
+    p = sub.add_parser("next", help="the one command to run next in a work folder")
+    p.add_argument("work")
+    p.add_argument("--json", action="store_true", help="the step's fields: command, read, stop, why")
+    p.set_defaults(func=workflow.cli_next)
     return ap
+
+
+NO_NEXT_LINE = ("critique", "next")  # critique has no next step; next prints its own line
+
+
+def _work_of(args):
+    """The work folder a command names, as given (relative stays relative); None for check, fonts and schema."""
+    if args.cmd == "init":
+        return os.path.join(args.root, slugify(args.name))
+    if args.cmd == "site":
+        t = args.targets
+        return t[0] if args.action == "competitors" else t[-1]
+    if args.cmd == "kit":
+        target = args.target
+        if os.path.isfile(os.path.join(target, "identity.json")):  # a set folder: WORK/sets/X
+            return os.path.dirname(os.path.dirname(os.path.normpath(target))) or os.curdir
+        return target
+    return getattr(args, "work", None)
+
+
+def _print_next(args):
+    """The next: line after a command (stderr with --json, where stdout is one JSON object)."""
+    if args.cmd in NO_NEXT_LINE:
+        return
+    try:
+        line = workflow.next_line(workflow.next_step(_work_of(args), args.cmd))
+        stream = sys.stderr if getattr(args, "json", False) else sys.stdout
+        stream.flush()
+        print(line, file=stream)
+    except Exception:  # noqa: BLE001 - the hint never turns a command's result into a crash
+        pass
 
 
 def main(argv=None):
@@ -448,6 +488,8 @@ def main(argv=None):
         _fail(str(e))
     except subprocess.CalledProcessError as e:
         _fail(f"{' '.join(map(str, e.cmd))} exited with {e.returncode}")
+    finally:  # also after an error exit (_fail, SystemExit)
+        _print_next(args)
 
 
 if __name__ == "__main__":

@@ -447,7 +447,9 @@ class SchemaGuideTest(unittest.TestCase):
     def test_schema_without_a_kind_prints_the_sets_guide(self):
         code, out = run_main("schema")
         self.assertEqual(code, 0)
-        self.assertEqual(out.strip(), precheck.schema_text("sets").strip())
+        guide, _, last = out.strip().rpartition("\n")  # brand.main ends every command with its next: line
+        self.assertEqual(last, "next: brand.py validate WORK")
+        self.assertEqual(guide.strip(), precheck.schema_text("sets").strip())
         self.assertIn("minimal:", out)
 
     def test_schema_json_prints_the_kind_object(self):
