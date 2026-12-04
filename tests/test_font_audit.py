@@ -1,4 +1,6 @@
 """Unit tests for skills/brand-identity/scripts/font_audit.py. Network tests run only with BI_NETWORK_TESTS=1."""
+import contextlib
+import io
 import json
 import logging
 import os
@@ -408,6 +410,177 @@ class TestCLI(TempCache):
         rows = out.strip().splitlines()[1:]
         self.assertTrue(0 < len(rows) <= 13)
         self.assertTrue(all("tnum" in r for r in rows if " · " in r))
+
+
+ARVO_TR = (
+    "Arvo · user · OFL-1.1 · static 400\n"
+    "x/H 0.683 · contrast 0.812 · I/l/1 IoU 0.854 · figures proportional only · langs tr_Latn\n"
+    "GATE  type.coverage.tr_Latn: Arvo lacks Turkish base letters: Ğ İ Ş ğ ş  -> pick a serif that covers "
+    "tr_Latn, e.g. Roboto Slab, Sanchez, Aleo\n"
+    "WARN  type.weights: Arvo has < 2 usable weights as a text face (400); hierarchy will need faux bold\n"
+    "INFO  type.coverage.tr_Latn.extended: Arvo lacks Turkish auxiliary/punctuation characters: "
+    "Ă Ā Ĕ Ē Ĭ Ī Ŏ Ō Œ ẞ Ŭ Ū (+11)\n"
+    "INFO  type.coverage.gf-latin-core: Arvo misses 113/319 GF Latin Core codepoints (reach beyond the brief's "
+    "languages)\n"
+    "INFO  type.web-weight: Arvo: ~13 KB WOFF2 for the brief's characters (per weight file; estimate)\n"
+    "result: FAIL (1 gate, 1 warn, 3 info)\n")
+ARVO_TR_FULL = (
+    "Arvo · user · OFL-1.1 · static 400\n"
+    "x/H 0.683 · contrast 0.812 · I/l/1 IoU 0.854 · figures proportional only · langs tr_Latn\n"
+    "GATE  type.coverage.tr_Latn: Arvo lacks Turkish base letters: Ğ İ Ş ğ ş  -> pick a serif that covers "
+    "tr_Latn, e.g. Roboto Slab, Sanchez, Aleo\n"
+    "WARN  type.weights: Arvo has < 2 usable weights as a text face (400); hierarchy will need faux bold  "
+    "-> use it for display only, or pick a family with 400 and 600/700\n"
+    "INFO  type.coverage.tr_Latn.extended: Arvo lacks Turkish auxiliary/punctuation characters: "
+    "Ă Ā Ĕ Ē Ĭ Ī Ŏ Ō Œ ẞ Ŭ Ū (+11)  -> fine if the brand never writes them (loanwords, names); else another family\n"
+    "INFO  type.coverage.gf-latin-core: Arvo misses 113/319 GF Latin Core codepoints (reach beyond the brief's "
+    "languages)  -> matters only if the brand may add more Latin-script languages\n"
+    "INFO  type.web-weight: Arvo: ~13 KB WOFF2 for the brief's characters (per weight file; estimate)\n"
+    "result: FAIL (1 gate, 1 warn, 3 info)\n"
+    "file: {path}\n")
+OUTFIT_EN_NUMBERS = (
+    "Outfit · user · OFL-1.1 · variable wght\n"
+    "x/H 0.68 · contrast 0.935 · I/l/1 IoU 0.931 · figures tabular via tnum feature · langs en_Latn\n"
+    "WARN  type.confusables: Outfit: I/l look alike at small sizes (IoU 0.93 at 48 px)\n"
+    "INFO  type.coverage.en_Latn.extended: Outfit lacks English auxiliary/punctuation characters: Ĕ Ĭ Ŏ ĕ ĭ ŏ ʻ\n"
+    "INFO  type.web-weight: Outfit: ~28 KB WOFF2 for the brief's characters (one variable file, all weights; "
+    "estimate)\n"
+    "result: PASS (0 gate, 1 warn, 2 info)\n")
+
+
+class TestBatchCLI(TempCache):
+    """`fonts audit` with several families and `fonts search --class a,b`, through brand.py's own parser."""
+
+    def setUp(self):
+        super().setUp()
+        import brand
+        self.parser = brand.build_parser()
+        # a second Arvo and a second Outfit at other paths, so a batch has three or more distinct files
+        self.arvo2 = os.path.join(self.tmp, "arvo2", "Arvo-Regular.ttf")
+        self.outfit2 = os.path.join(self.tmp, "outfit2", "Outfit[wght].ttf")
+        for src, dst, ofl in ((ARVO, self.arvo2, "OFL-Arvo.txt"), (OUTFIT, self.outfit2, "OFL-Outfit.txt")):
+            os.makedirs(os.path.dirname(dst))
+            shutil.copy(src, dst)
+            shutil.copy(os.path.join(FIXTURES, ofl), os.path.dirname(dst))
+
+    def fonts(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        args = self.parser.parse_args(["fonts", *argv])
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = fa.cli_fonts(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_single_family_output_is_unchanged(self):
+        self.assertEqual(self.fonts("audit", ARVO, "--langs", "tr"), (1, ARVO_TR, ""))
+        self.assertEqual(self.fonts("audit", ARVO, "--langs", "tr", "--full"),
+                         (1, ARVO_TR_FULL.format(path=ARVO), ""))
+        self.assertEqual(self.fonts("audit", OUTFIT, "--langs", "en", "--numbers"), (0, OUTFIT_EN_NUMBERS, ""))
+        code, out, _ = self.fonts("audit", ARVO, "--langs", "tr", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["schema"], data["passed"], data["counts"]),
+                         (1, identitylib.AUDIT_SCHEMA, False, {"gate": 1, "warn": 1, "info": 3}))
+        self.assertNotIn("families", data)
+        with mock.patch.object(typelib, "google_family",
+                               side_effect=typelib.FontError("'Nope Sans' is not a Google Fonts family")):
+            self.assertEqual(self.fonts("audit", "Nope Sans"),
+                             (2, "", "error: 'Nope Sans' is not a Google Fonts family\n"))
+
+    def test_three_families_one_call_three_summary_lines(self):
+        code, out, err = self.fonts("audit", ARVO, OUTFIT, self.outfit2, "--langs", "tr")
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "Arvo · user · OFL-1.1 · static 400 · FAIL (1 gate, 1 warn)")
+        self.assertTrue(lines[1].startswith("GATE  type.coverage.tr_Latn: Arvo lacks Turkish base letters"), out)
+        summaries = [ln for ln in lines if ln.startswith("Outfit · user · OFL-1.1 · variable wght · PASS (0 gate, ")]
+        self.assertEqual(len(summaries), 2, out)
+        self.assertEqual(lines[-1], "result: 2 of 3 pass")
+        self.assertNotIn("INFO", out)
+        self.assertLessEqual(len(out.encode("utf-8")), 1200)
+
+    def test_one_failing_family_does_not_fail_the_call(self):
+        code, out, _ = self.fonts("audit", ARVO, OUTFIT, "--langs", "tr")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[-1], "result: 1 of 2 pass")
+
+    def test_all_failing_is_exit_1(self):
+        code, out, _ = self.fonts("audit", ARVO, self.arvo2, "--langs", "tr")
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines()[-1], "result: 0 of 2 pass")
+        self.assertEqual(out.count("· FAIL (1 gate, 1 warn)"), 2, out)
+
+    def test_unknown_family_is_a_fail_line_and_the_rest_run(self):
+        with mock.patch.object(typelib, "google_family",
+                               side_effect=typelib.FontError("'Nope Sans' is not a Google Fonts family")):
+            code, out, err = self.fonts("audit", "Nope Sans", OUTFIT, "--langs", "en")
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("FAIL  Nope Sans not found"), out)
+        self.assertTrue(lines[1].startswith("Outfit · user · OFL-1.1 · variable wght · PASS"), out)
+        self.assertEqual(lines[-1], "result: 1 of 2 pass")
+        code, _, _ = self.fonts("audit", "--langs", "en")
+        self.assertEqual(code, 2)
+
+    def test_json_of_a_batch_parses_and_counts(self):
+        with mock.patch.object(typelib, "google_family",
+                               side_effect=typelib.FontError("'Nope Sans' is not a Google Fonts family")):
+            code, out, _ = self.fonts("audit", ARVO, OUTFIT, "Nope Sans", "--langs", "tr", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["passed"], 1)
+        self.assertEqual(len(data["families"]), 3)
+        arvo, outfit, nope = data["families"]
+        self.assertEqual((arvo["schema"], arvo["passed"], arvo["facts"]["family"]),
+                         (identitylib.AUDIT_SCHEMA, False, "Arvo"))
+        self.assertTrue(outfit["passed"])
+        self.assertFalse(nope["passed"])
+        self.assertIn("not a Google Fonts family", nope["error"])
+
+    def test_full_batch_prints_each_block(self):
+        code, out, _ = self.fonts("audit", ARVO, OUTFIT, "--langs", "tr", "--full")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith(ARVO_TR_FULL.format(path=ARVO)), out)
+        self.assertIn("\nOutfit · user · OFL-1.1 · variable wght\n", out)
+        self.assertIn(f"file: {OUTFIT}\n", out)
+        self.assertEqual(out.splitlines()[-1], "result: 1 of 2 pass")
+
+    @unittest.skipUnless(os.path.isfile(typelib.CATALOG), "catalogue not built")
+    def test_two_classes_are_grouped_with_six_rows_each(self):
+        code, out, err = self.fonts("search", "--class", "sans,serif")
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        heads = [i for i, ln in enumerate(lines) if ln.startswith("== ")]
+        self.assertEqual(len(heads), 2, out)
+        self.assertRegex(lines[heads[0]], r"^== sans \(\d+ families\)$")
+        self.assertRegex(lines[heads[1]], r"^== serif \(\d+ families\)$")
+        sans_rows = [ln for ln in lines[heads[0] + 1:heads[1]] if " · " in ln]
+        serif_rows = [ln for ln in lines[heads[1] + 1:] if " · " in ln]
+        self.assertEqual((len(sans_rows), len(serif_rows)), (6, 6), out)
+        self.assertTrue(all(" · sans-serif · " in r for r in sans_rows), sans_rows)
+        self.assertTrue(all(" · serif · " in r for r in serif_rows), serif_rows)
+        self.assertLessEqual(len(out.encode("utf-8")), 1200)
+        code, out, _ = self.fonts("search", "--class", "sans,serif", "--json")
+        data = json.loads(out)
+        self.assertEqual(sorted(data["classes"]), ["sans", "serif"])
+        self.assertEqual(len(data["classes"]["sans"]["families"]), 6)
+        self.assertGreater(data["classes"]["serif"]["count"], 6)
+        # one class keeps today's shape: up to 12 rows, a count/families/notes object
+        code, out, _ = self.fonts("search", "--class", "serif")
+        self.assertNotIn("== ", out)
+        self.assertEqual(len([ln for ln in out.splitlines()[1:] if " · " in ln]), 12)
+        data = json.loads(self.fonts("search", "--class", "serif", "--json")[1])
+        self.assertEqual(sorted(data), ["count", "families", "notes"])
+
+    def test_unknown_class_in_a_list_is_exit_2(self):
+        code, out, err = self.fonts("search", "--class", "sans,blobby")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("valid classes: sans, serif", err)
+
+    def test_search_query_words_are_joined(self):
+        args = self.parser.parse_args(["fonts", "search", "Roboto", "Slab"])
+        with mock.patch.object(fa, "search", return_value=([], [])) as s, \
+                contextlib.redirect_stdout(io.StringIO()):
+            fa.cli_fonts(args)
+        self.assertEqual(s.call_args[0][0], "Roboto Slab")
 
 
 @unittest.skipUnless(NETWORK, "network test (BI_NETWORK_TESTS=1)")

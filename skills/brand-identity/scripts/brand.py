@@ -376,7 +376,7 @@ def build_parser():
 
     p = sub.add_parser("fonts", help="search the font catalogue or audit a family")
     p.add_argument("action", choices=["search", "audit"])
-    p.add_argument("query", nargs="?")
+    p.add_argument("query", nargs="*", help="search: words of a name; audit: one or more families or font files")
     p.add_argument("--class", dest="klass",
                    help="sans, serif, slab, mono, display, handwriting, geometric, grotesque, neo-grotesque, humanist, "
                         "rounded, didone, transitional, old-style, condensed, wide (aliases: grotesk, neo-grotesk, "
