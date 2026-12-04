@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "code": "af7ba40",
+    "code": "074e546",
     "platform": "linux",
     "machine": "96a441d72ff5",
     "browser": "/usr/bin/google-chrome-stable",
@@ -33,9 +33,15 @@
             "url": "<FIXTURES>/cafe.html",
             "host": "",
             "status": "ok",
-            "title": "Kahve Durağı | Specialty coffee",
-            "siteName": null,
-            "description": "Small-batch roastery and café",
+            "untrusted_text": {
+              "title": "Kahve Durağı | Specialty coffee",
+              "description": "Small-batch roastery and café",
+              "siteName": null,
+              "font_families": [
+                "system-ui",
+                "sans-serif"
+              ]
+            },
             "lang": "en",
             "themeColor": "#1f5f7a",
             "darkModeSupport": false,
