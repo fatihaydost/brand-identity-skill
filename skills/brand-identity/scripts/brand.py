@@ -513,10 +513,12 @@ def _print_next(args):
 
 class _Watch:
     """A stream that passes every write through and remembers what it saw: whether anything reached stdout, and the
-    first `error: ...` message on stderr (brand.py's, a module's or argparse's `prog: error: ...`)."""
+    first `error: ...` message on stderr (brand.py's, a module's or argparse's `prog: error: ...`). `passthrough` is
+    the stream itself, for a child tool's relayed diagnostics: they reach the user but are not this command's error."""
 
     def __init__(self, stream):
         self._stream, self.wrote, self.error = stream, False, None
+        self.passthrough = stream
 
     def write(self, text):
         if text.strip():

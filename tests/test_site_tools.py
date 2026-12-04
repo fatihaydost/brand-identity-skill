@@ -981,6 +981,50 @@ class TestSiteTextIsData(unittest.TestCase):
         self.assertRegex(b["untrusted_text"]["detail"], PAGE_MARK)
         self.assertNotRegex(json.dumps({k: v for k, v in b.items() if k != "untrusted_text"}), PAGE_MARK)
 
+    def assert_json_error_is_the_wrappers(self, r, code, start):
+        """brand.py site ... --json: the error object carries site_preview's own fail() message, whole (not the
+        relayed site tool's line, not clipped); the relayed diagnostics still reach stderr."""
+        self.assertEqual(r.returncode, code, r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        obj = json.loads(lines[0])
+        self.assertIs(obj["ok"], False)
+        self.assertTrue(obj["error"].startswith(start), obj["error"])
+        self.assertNotIn("site_preview.py", obj["error"])
+        self.assertIn(f"error: {obj['error']}", r.stderr)
+        return obj
+
+    def test_json_errors_are_the_wrappers_messages(self):
+        work = tempfile.mkdtemp()
+        try:
+            r = run_brand("site", "extract", work, "http://127.0.0.1:9/" + "long-path/" * 30, "--json")
+            obj = self.assert_json_error_is_the_wrappers(r, 1, "site_palette.py extract failed (exit 1)")
+            self.assertTrue(obj["error"].endswith(sp.MOCK_FALLBACK), obj["error"])
+            self.assertIn("brand.py site apply WORK mock", obj["error"])
+            self.assertRegex(r.stderr, r"error: could not load http://127\.0\.0\.1:9/")  # the relayed child line
+            r = run_brand("site", "extract", work, Path(WALL_TITLE).as_uri(), "--json")
+            obj = self.assert_json_error_is_the_wrappers(r, 5, "the site blocks automated browsers")
+            self.assertTrue(obj["error"].endswith(sp.MOCK_FALLBACK), obj["error"])
+            self.assertIn("blocks automated browsers (page-title)", r.stderr)
+            self.assert_page_text_is_prefixed(r)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    @needs_openssl
+    def test_json_certificate_error_is_the_wrappers_hint(self):
+        class T(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+        tls, work = _TlsServer(T), tempfile.mkdtemp()
+        try:
+            r = run_brand("site", "extract", work, tls.base + "/", "--json")
+            obj = self.assert_json_error_is_the_wrappers(r, 6, sp.CERT_HINT)
+            self.assertEqual(obj["error"], sp.CERT_HINT)
+        finally:
+            tls.close()
+            shutil.rmtree(work, ignore_errors=True)
+
     def test_json_moves_the_lines_to_stderr(self):
         r = run_brand("site", "extract", self.work, Path(INJECTION_FIXTURE).as_uri(), "--json")
         self.assertEqual(r.returncode, 0, r.stderr)

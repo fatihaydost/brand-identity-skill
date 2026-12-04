@@ -196,9 +196,12 @@ def _relay(args, timeout):
     reader.start()
     timer = threading.Timer(timeout, lambda: (killed.append(True), proc.kill()))
     timer.start()
+    # past brand.py's --json watcher (its passthrough), as the inherited stderr did: the child's error line is a
+    # diagnostic for the user, the command's error is the fail() message below
+    err = getattr(sys.stderr, "passthrough", sys.stderr)
     try:
         for raw in proc.stderr:
-            log(tool_line(raw.decode("utf-8", errors="replace").rstrip("\r\n")))
+            print(tool_line(raw.decode("utf-8", errors="replace").rstrip("\r\n")), file=err, flush=True)
         proc.wait()
         reader.join()
     finally:
