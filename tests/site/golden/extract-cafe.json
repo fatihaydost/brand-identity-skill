@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "code": "69cfa00",
+    "code": "3650738",
     "platform": "linux",
     "machine": "96a441d72ff5",
     "browser": "/usr/bin/google-chrome-stable",
@@ -545,7 +545,8 @@
           "font_families": [
             "system-ui",
             "sans-serif"
-          ]
+          ],
+          "final_url": "<FIXTURES>/cafe.html"
         },
         "shots": {
           "desktop": "current/desktop.png",

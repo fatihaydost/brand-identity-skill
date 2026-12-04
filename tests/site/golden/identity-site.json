@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "code": "69cfa00",
+    "code": "3650738",
     "platform": "linux",
     "machine": "96a441d72ff5",
     "browser": "/usr/bin/google-chrome-stable",
@@ -480,7 +480,8 @@
             "sans-serif",
             "ui-monospace",
             "monospace"
-          ]
+          ],
+          "final_url": "<FIXTURES>/identity-site.html"
         },
         "shots": {
           "desktop": "current/desktop.png",
