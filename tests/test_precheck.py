@@ -158,6 +158,82 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual([(p["set"], p["id"], p["severity"]) for p in problems], [("A", "palette.contract", "gate")])
         self.assertIn("brand[0].hex", problems[0]["message"])
 
+    def test_missing_palette_of_a_new_palette_is_a_gate(self):
+        work = self.init()
+        self.entry("A")["palette"] = None
+        self.write_draft()
+        problems = precheck.validate(work)
+        self.assertEqual([(p["set"], p["id"], p["severity"]) for p in problems], [("A", "palette.contract", "gate")])
+        self.assertEqual(run_main("validate", work)[0], 1)
+
+    def test_missing_palette_of_no_palette_is_not_a_gate(self):
+        work = self.init("--state", "palette=none")
+        self.entry("A")["palette"] = None
+        self.write_draft()
+        self.assertEqual(self.gates(precheck.validate(work)), [])
+
+    def font_file(self, rel, *places):
+        """face A.display.file = rel; a copy of the fixture font at rel under each of places."""
+        for base in places:
+            os.makedirs(os.path.dirname(os.path.join(base, rel)), exist_ok=True)
+            shutil.copy(OUTFIT, os.path.join(base, rel))
+        self.entry("A")["identity"]["type"]["display"]["file"] = rel
+        self.write_draft()
+
+    def in_folder(self, path):
+        os.makedirs(path, exist_ok=True)
+        old = os.getcwd()
+        os.chdir(path)
+        self.addCleanup(os.chdir, old)
+
+    def type_problems(self, work):
+        return [(p["set"], p["id"], p["severity"]) for p in precheck.validate(work) if p["id"].startswith("type.")]
+
+    def test_relative_file_found_from_both_folders_is_clean(self):
+        work = self.init()
+        cwd = os.path.join(self.tmp, "cwd")
+        self.in_folder(cwd)
+        self.font_file(os.path.join("fonts", "Own.ttf"), cwd, os.path.join(work, "sets", "A"))
+        self.assertEqual(self.type_problems(work), [])
+
+    def test_relative_file_found_from_one_folder_is_a_warn(self):
+        work = self.init()
+        self.in_folder(os.path.join(self.tmp, "cwd"))
+        self.font_file(os.path.join("fonts", "Own.ttf"), os.path.join(work, "sets", "A"))
+        problems = [p for p in precheck.validate(work) if p["id"].startswith("type.")]
+        self.assertEqual([(p["set"], p["id"], p["severity"]) for p in problems], [("A", "type.file-relative", "warn")])
+        self.assertIn("absolute path", problems[0]["message"])
+
+    def test_relative_file_only_in_the_work_folder_is_a_gate(self):
+        work = self.init()
+        self.in_folder(os.path.join(self.tmp, "cwd"))
+        self.font_file(os.path.join("fonts", "Own.ttf"), work)
+        self.assertEqual(self.type_problems(work), [("A", "type.file-missing", "gate")])
+
+    def test_fontshare_face_without_a_file_is_a_gate(self):
+        work = self.init()
+        face = self.entry("B")["identity"]["type"]["text"]
+        face.update({"family": "Aktura", "source": "fontshare", "license": "ITF-FFL-2.0", "file": None})
+        self.write_draft()
+        problems = [p for p in precheck.validate(work) if p["id"].startswith("type.")]
+        self.assertEqual([(p["set"], p["id"], p["severity"]) for p in problems], [("B", "type.file-missing", "gate")])
+        self.assertIn("type.text.file", problems[0]["message"])
+
+    def test_site_logo_is_the_kept_logo_source_after_init_force(self):
+        """Ruling 1 follow-up: site/logo.svg, brief logo=keep without a source, init --force -> validate sees it."""
+        work = self.init("--state", "logo=keep")
+        self.assertIn("components.logo.source", [p["message"].split(":")[0] for p in precheck.validate(work)])
+        os.makedirs(os.path.join(work, "site"))
+        with open(os.path.join(work, "site", "logo.svg"), "w", encoding="utf-8") as fh:
+            fh.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>')
+        code, _ = run_main("init", "Ferrow", "--sets", "3", "--langs", "en", "--numbers", "--root", self.tmp,
+                           "--state", "logo=keep", "--force")
+        self.assertEqual(code, 0)
+        r = run_brand("validate", work)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("components.logo.source", r.stdout)
+        self.assertIsNotNone(summary_line(r.stdout), r.stdout)
+
     def test_clean_demo_draft_is_ok(self):
         work = os.path.join(self.tmp, "demo")
         shutil.copytree(os.path.join(TEMPLATES, "demo"), work)

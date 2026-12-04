@@ -3,8 +3,8 @@
 No browser, no font download, no fontTools: the draft is synced in memory (draft_sync.sync(write=False), which
 writes nothing), each prefixed error becomes one finding, each set's draft palette is checked with
 colorlib.validate_palette, and the display and text faces of a new or refreshed type are looked up in the font
-catalogue (or, when a face names a file, the file must exist). Contrast, glyph coverage, licences and renders stay
-in `build`.
+catalogue (a face that names a file, or a Fontshare, commercial or user face, needs that file). Contrast, glyph
+coverage, licences and renders stay in `build`.
 
 Public API: validate, cli_validate.
 """
@@ -26,6 +26,7 @@ __all__ = ["validate", "cli_validate"]
 
 FACES = ("display", "text")  # the roles every set draws with; mono is optional
 CHECKED_TYPE_MODES = ("new", "refresh")  # a kept or absent type is the user's: not looked up in the catalogue
+FILE_SOURCES = ("fontshare", "commercial", "user")  # never downloaded: build needs the face's file
 NO_PALETTE = "no palette in sets.json"  # draft_sync's note when colours fall back to placeholders
 _RANK = {"gate": 0, "warn": 1, "info": 2}
 
@@ -34,6 +35,18 @@ def _finding(id, component, severity, message, set_id):
     f = identitylib.finding(id, component, severity, message)
     f["set"] = set_id
     return f
+
+
+def _mode(rec, component):
+    comps = (rec["identity"] or {}).get("components")
+    entry = comps.get(component) if isinstance(comps, dict) else None
+    return (entry.get("mode") or "new", entry.get("source")) if isinstance(entry, dict) else ("new", None)
+
+
+def _palette_needed(rec):
+    """Build gates a missing palette (palette.missing) for a new palette and a refresh without a source."""
+    mode, source = _mode(rec, "palette")
+    return mode == "new" or (mode == "refresh" and not source)
 
 
 def _record_findings(rec):
@@ -49,7 +62,7 @@ def _record_findings(rec):
             own = rest.startswith("sets[")  # an entry's own shape; the rest (e.g. the schema) is the file's
             out.append(_finding("sets.contract", "cohesion", "gate", rest, sid if own else None))
         elif prefix == "palette":
-            sev = "warn" if rest.startswith(NO_PALETTE) else "gate"
+            sev = "warn" if rest.startswith(NO_PALETTE) and not _palette_needed(rec) else "gate"
             out.append(_finding("palette.contract", "palette", sev, rest, sid))
         else:  # a component's sync hook, or a draft key it rejected (misuse_svgs.<name>)
             out.append(_finding("sets.contract", "cohesion", "gate", err, sid))
@@ -74,21 +87,27 @@ def _palette_findings(entry, sid):
     return []
 
 
-def _file_exists(path, set_dir, work):
-    p = os.path.expanduser(path)
+def _file_finding(role, file, set_dir, sid):
+    """Build opens a relative file from the current folder (typelib), logos and cards from the set folder."""
+    p = os.path.expanduser(file)
     if os.path.isabs(p):
-        return os.path.isfile(p)
-    # build opens it from the current folder; cards and the site preview from the set folder
-    return any(os.path.isfile(os.path.join(base, p)) for base in (os.getcwd(), set_dir, work))
+        found = [os.path.isfile(p)]
+    else:
+        found = [os.path.isfile(os.path.join(base, p)) for base in (os.getcwd(), set_dir)]
+    if not any(found):
+        return [_finding("type.file-missing", "type", "gate", f'type.{role}.file "{file}" not found', sid)]
+    if not all(found):
+        where = "the current folder" if found[0] else "the set folder"
+        return [_finding("type.file-relative", "type", "warn",
+                         f'type.{role}.file "{file}" is found only from {where}; give an absolute path', sid)]
+    return []
 
 
-def _type_findings(rec, work):
-    """Can each display/text face of a new or refreshed type be found: its file, else the catalogue."""
-    ident = rec["identity"] or {}
-    comp = (ident.get("components") or {}).get("type") if isinstance(ident.get("components"), dict) else None
-    mode = comp.get("mode") if isinstance(comp, dict) else "new"
-    ty = ident.get("type")
-    if mode not in CHECKED_TYPE_MODES or not isinstance(ty, dict):
+def _type_findings(rec):
+    """Can each display/text face of a new or refreshed type be found: its file, else (a Google family) the
+    catalogue. A fontshare, commercial or user face needs its file, as typelib.resolve_font says."""
+    ty = (rec["identity"] or {}).get("type")
+    if _mode(rec, "type")[0] not in CHECKED_TYPE_MODES or not isinstance(ty, dict):
         return []
     import typelib  # stdlib-only, but its catalogue is only needed here
     out = []
@@ -97,10 +116,13 @@ def _type_findings(rec, work):
         if not isinstance(face, dict):
             continue
         fam, file = face.get("family"), face.get("file")
+        src = str(face.get("source") or "google").lower()
         if isinstance(file, str) and file.strip():
-            if not _file_exists(file, rec["set_dir"], work):
-                out.append(_finding("type.file-missing", "type", "gate",
-                                    f'type.{role}.file "{file}" not found (family "{fam}")', rec["id"]))
+            out += _file_finding(role, file, rec["set_dir"], rec["id"])
+        elif src in FILE_SOURCES:
+            out.append(_finding("type.file-missing", "type", "gate",
+                                f'type.{role}.file: a {src} face ("{fam}") needs the file of the licensed copy',
+                                rec["id"]))
         elif isinstance(fam, str) and fam.strip() and typelib.catalog_entry(fam) is None:
             out.append(_finding("type.family-unknown", "type", "gate",
                                 f'type.{role}.family "{fam}" is not in the catalogue (fonts search finds families)',
@@ -133,7 +155,7 @@ def _check(work):
             if own_palette and f["id"] == "palette.contract":
                 continue  # the in-memory build failed on the same palette error
             add(f)
-        for f in _type_findings(rec, work):
+        for f in _type_findings(rec):
             add(f)
     problems.sort(key=lambda f: (_RANK[f["severity"]], f["set"] is None, f["set"] or ""))
     return problems, len(records)
