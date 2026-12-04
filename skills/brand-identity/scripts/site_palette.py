@@ -113,15 +113,19 @@ class Blocked(Exception):
 _INVISIBLE_ID = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 
-def clean_id(v):
-    """A page-chosen identifier kept as measured (a URL): control, bidi and zero-width characters removed, at most 80
-    characters; a data: URL becomes "data:<mime> (N bytes)"."""
+URL_MAX = 2048
+
+
+def clean_url(v):
+    """A page-chosen URL kept as measured (logo src, favicon): control, bidi and zero-width characters removed; an
+    http(s) or file URL up to URL_MAX characters, a data: URL as "data:<mime> (N bytes)", anything else None."""
     if not isinstance(v, str):
         return v
     m = re.match(r"^data:([^;,]*)", v, re.I)
     if m:
         return f"data:{_INVISIBLE_ID.sub('', m.group(1))[:40]} ({len(v.encode('utf-8'))} bytes)"
-    return _INVISIBLE_ID.sub("", v)[:80]
+    v = _INVISIBLE_ID.sub("", v)
+    return v if re.match(r"^(https?|file):", v, re.I) and len(v) <= URL_MAX else None
 
 
 def detail_line(label, detail):
@@ -660,9 +664,9 @@ def cmd_extract(S, url, out, mode="light", quiet=False, dark="auto"):
                   "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by "
                           "editing \"roles\"), then set \"rolesConfirmed\": true."}
         result.update(built)
-        logo = dict(raw["logo"], src=clean_id(raw["logo"].get("src"))) if truthy(raw.get("logo")) else raw.get("logo", UNDEFINED)
+        logo = dict(raw["logo"], src=clean_url(raw["logo"].get("src"))) if truthy(raw.get("logo")) else raw.get("logo", UNDEFINED)
         result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": raw.get("fonts", UNDEFINED),
-                       "logo": logo, "favicon": clean_id(raw.get("favicon", UNDEFINED)),
+                       "logo": logo, "favicon": clean_url(raw.get("favicon", UNDEFINED)),
                        "signals": raw.get("signals", UNDEFINED), "untrusted_text": raw.get("untrusted_text", UNDEFINED),
                        "shots": {"desktop": "current/desktop.png", "mobile": "current/mobile.png",
                                  "full": "current/full.png", "header": "current/header.png"}})
@@ -741,7 +745,7 @@ def hex_ok(v):
     return isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", js_trim(v)) is not None
 
 
-_JS_WS = "\t\n\v\f\r                  　﻿"
+_JS_WS = "\t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 
 def js_trim(s):

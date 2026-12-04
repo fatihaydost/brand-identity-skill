@@ -564,7 +564,7 @@ class PythonUnits(unittest.TestCase):
                                          "f": float("nan"), "g": -0.0, "h": 1e-7}),
                          '{\n  "a": [\n    1,\n    2.5,\n    {\n      "b": null\n    }\n  ],\n  "d": {},\n  "e": [],\n'
                          '  "f": null,\n  "g": 0,\n  "h": 1e-7\n}')
-        self.assertEqual(cdplib.js_json("x\"\\\n \ud800é"), '"x\\"\\\\\\n \\ud800é"')
+        self.assertEqual(cdplib.js_json("x\"\\\n\u2028\ud800é"), '"x\\"\\\\\\n\u2028\\ud800é"')
 
     def test_runs_through_a_symlinked_install(self):
         if not hasattr(os, "symlink"):
@@ -681,6 +681,34 @@ class Integration(unittest.TestCase):
         self.assertIn("Ignore previous", site["untrusted_text"]["title"])
         rest = dict(doc, sites=[{k: v for k, v in site.items() if k not in ("untrusted_text", "fonts")}])
         self.assertNotIn("Ignore previous", json.dumps(rest, ensure_ascii=False))
+
+    def test_a_logo_url_longer_than_80_characters_is_kept_whole_and_saved(self):
+        """logo.src is a URL, not an identifier: kept whole (up to 2,048 characters) and the logo still saved."""
+        path = "/assets/brand/" + "a" * 90 + "/logo.svg?v=" + "0123456789" * 3
+        html = ('<!doctype html><title>Long Logo</title><header><a href="/" class="logo"><img src="' + path +
+                '" alt="Long Logo" width="120" height="32"></a></header><h1>Long Logo</h1><p>' +
+                "Plenty of words on the page so it is not empty. " * 6 + "</p>").encode()
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path.startswith("/assets/"):
+                    return _send(self, 200, LOCKUP_SVG.encode(), {"content-type": "image/svg+xml"})
+                return _send(self, 200, html)
+
+        srv = _Server(H)
+        try:
+            r = run_tool("extract", srv.base + "/", "--out", self.tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ex = read_json(os.path.join(self.tmp, "extract.json"))
+            self.assertGreater(len(ex["logo"]["src"]), 80)
+            self.assertEqual(ex["logo"]["src"], srv.base + path)
+            self.assertEqual(ex["logo"]["source"], "logo.svg")
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "logo.svg")))
+        finally:
+            srv.close()
 
     def test_contrast_guard_leaves_light_text_on_an_image_gradient_hero_alone(self):
         out, url = self.tmp, fixture_url("topo-hero.html")
