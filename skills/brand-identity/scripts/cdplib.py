@@ -128,6 +128,16 @@ class NavigationError(RuntimeError):
         self.detail = detail
 
 
+class PageError(RuntimeError):
+    """A script evaluated in a page threw. The message is the tool's code (`page.evaluate: page-error`); the thrown
+    message (its first line) is the page's own text, untrusted, in `detail`: print it only as data, never as is."""
+    code = "page-error"
+
+    def __init__(self, detail):
+        super().__init__(f"page.evaluate: {self.code}")
+        self.detail = detail
+
+
 # ----------------------------------------------------------------------------- values across the protocol
 
 class _Undefined:
@@ -1360,7 +1370,7 @@ class Page:
     # -- evaluation
     def evaluate(self, fn_source, arg=None, timeout=180, world="main", frame_id=None, session=None):
         """Call a function (its source) with `arg` in the main world of the main frame (or `frame_id`/`world`).
-        Raises RuntimeError('page.evaluate: ...') when it throws."""
+        Raises PageError when it throws (the thrown message only in its detail)."""
         params = {"expression": call_expression(fn_source, arg), "awaitPromise": True, "returnByValue": True}
         s = session or self.session
         if world != "main" or frame_id:
@@ -1372,7 +1382,7 @@ class Page:
         if r.get("exceptionDetails"):
             d = r["exceptionDetails"]
             text = ((d.get("exception") or {}).get("description") or d.get("text") or "error").splitlines()[0]
-            raise RuntimeError(f"page.evaluate: {text}")
+            raise PageError(text)
         return from_tree((r.get("result") or {}).get("value"))
 
     def evaluate_in_all_frames(self, fn_source, arg=None, world="utility"):

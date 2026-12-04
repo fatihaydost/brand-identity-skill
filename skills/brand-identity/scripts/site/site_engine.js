@@ -364,7 +364,8 @@ function pageExtract(arg) {
     const p = rcs[i]; if (!p.startsWith('--')) continue;
     const v = rcs.getPropertyValue(p).trim();
     if (!v || v.length > 80 || /^[\d.]+(px|rem|em|%|s|ms)?$/.test(v) || /^(none|inherit|initial|auto)$/.test(v)) continue;
-    const c = rgba(v); if (c) vars[cleanId(p)] = { value: v, hex: hex(c), alpha: +c.a.toFixed(3) };
+    // the value is the colour the tool parsed, in the tool's own form: never the page's string (words may follow it)
+    const c = rgba(v); if (c) vars[cleanId(p)] = { value: L.format({ r: Math.round(c.r), g: Math.round(c.g), b: Math.round(c.b) }, c.a), hex: hex(c), alpha: +c.a.toFixed(3) };
   }
   const inlineCss = [...document.querySelectorAll('style')].map(s => s.textContent).join('\n');
 

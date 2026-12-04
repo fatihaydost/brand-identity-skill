@@ -34,6 +34,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -87,6 +88,33 @@ def site_text(value, cap: int = 60) -> str:
     if len(s) > cap:
         s = s[:cap - 1] + "…"
     return '"' + s.replace('"', "'") + '"'
+
+
+_HOST_RE = re.compile(r"^([a-z0-9-]+(\.[a-z0-9-]+)*\.?|[0-9a-f:.]*:[0-9a-f:.]*)$")  # a name, an IPv4 or an IPv6
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url):
+    """scheme://host[:port] of a URL, lowercased, the default port dropped; None when it has no plain host."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        port = u.port
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower()
+    if not u.scheme or not _HOST_RE.match(host):
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    scheme = u.scheme.lower()
+    return f"{scheme}://{host}" + (f":{port}" if port and port != _DEFAULT_PORTS.get(scheme) else "")
+
+
+def redirect_origin(requested, final):
+    """The origin (scheme + host + port) the page ended on when it differs from the requested URL's, else None.
+    Only the origin: the page chooses the rest of its URL (history.replaceState), so its path is never printed."""
+    o = _origin(final)
+    return o if o and o != _origin(requested) else None
 
 
 def _site_text_line(items, lead=""):
@@ -769,8 +797,12 @@ def _site_extract(args, work, url):
              ignore_cert_errors=getattr(args, "ignore_cert_errors", False))
     ex = read_json(os.path.join(out, "extract.json"))
     roles, det = ex.get("roles") or {}, ex.get("roleDetails") or {}
-    lines = [f"extract {ex.get('url') or url} -> {os.path.join(out, 'extract.json')} (roles are a proposal; "
+    asked = ex.get("requestedUrl") or url
+    lines = [f"extract {asked} -> {os.path.join(out, 'extract.json')} (roles are a proposal; "
              "confirm, fix 'roles', set \"rolesConfirmed\": true)"]
+    moved = redirect_origin(asked, (ex.get("untrusted_text") or {}).get("final_url"))
+    if moved:
+        lines.append(f"redirected to {moved}")
     if ex.get("status") == "empty":
         lines.append("WARNING: " + (ex.get("notes") or ["page looks empty; pass the full URL"])[0][:200])
     items = [f"{k} {v}" + (f" {det[k]['confidence']:.2f}" if k in det else "") for k, v in roles.items()]
@@ -826,7 +858,8 @@ def competitor_lines(d, out):
         r, f = st.get("roles") or {}, st.get("fonts") or {}
         host = st.get("host") or os.path.basename((st.get("url") or "").rstrip("/"))
         dom = r.get("primary") or next((c.get("hex") for c in st.get("topColors") or [] if c.get("hex")), None) or "-"
-        lines.append(f"  {host[:24]:<24} · ok · {dom}")
+        moved = redirect_origin(st.get("url"), (st.get("untrusted_text") or {}).get("final_url"))
+        lines.append(f"  {host[:24]:<24} · ok · {dom}" + (f" · redirected to {moved}" if moved else ""))
         texts.append(_site_text_line([("heading font", _first_family(f.get("heading"))),
                                       ("body font", _first_family(f.get("paragraph") or f.get("body")))], f"{host} "))
     for e in errors:

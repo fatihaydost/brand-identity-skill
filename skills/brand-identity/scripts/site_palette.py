@@ -114,16 +114,19 @@ _INVISIBLE_ID = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-
 
 
 URL_MAX = 2048
+DATA_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,30}/[a-z0-9][a-z0-9.+-]{0,30}$", re.I)
 
 
 def clean_url(v):
     """A page-chosen URL kept as measured (logo src, favicon): control, bidi and zero-width characters removed; an
-    http(s) or file URL up to URL_MAX characters, a data: URL as "data:<mime> (N bytes)", anything else None."""
+    http(s) or file URL up to URL_MAX characters, a data: URL as "data:<mime> (N bytes)" (the mime lowercased, kept
+    only when it is a type/subtype: "data: (N bytes)" otherwise), anything else None."""
     if not isinstance(v, str):
         return v
     m = re.match(r"^data:([^;,]*)", v, re.I)
     if m:
-        return f"data:{_INVISIBLE_ID.sub('', m.group(1))[:40]} ({len(v.encode('utf-8'))} bytes)"
+        mime = m.group(1).lower() if DATA_MIME_RE.match(m.group(1)) else ""
+        return f"data:{mime} ({len(v.encode('utf-8'))} bytes)"
     v = _INVISIBLE_ID.sub("", v)
     return v if re.match(r"^(https?|file):", v, re.I) and len(v) <= URL_MAX else None
 
@@ -659,7 +662,8 @@ def cmd_extract(S, url, out, mode="light", quiet=False, dark="auto"):
     else:
         raw, built = read_scheme(S, url, out, "light", logo=True)
         shoot_mobile(S, url, os.path.join(out, "current", "mobile.png"), "light")
-        result = {"schema": "brand-identity/extract@1", "url": raw["url"], "requestedUrl": url, "extractedAt": now_iso(),
+        # url is the URL asked for; the one the page ended on (redirects, history.replaceState) is the page's own text
+        result = {"schema": "brand-identity/extract@1", "url": url, "requestedUrl": url, "extractedAt": now_iso(),
                   "rolesAreProposal": True,
                   "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by "
                           "editing \"roles\"), then set \"rolesConfirmed\": true."}
@@ -667,7 +671,8 @@ def cmd_extract(S, url, out, mode="light", quiet=False, dark="auto"):
         logo = dict(raw["logo"], src=clean_url(raw["logo"].get("src"))) if truthy(raw.get("logo")) else raw.get("logo", UNDEFINED)
         result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": raw.get("fonts", UNDEFINED),
                        "logo": logo, "favicon": clean_url(raw.get("favicon", UNDEFINED)),
-                       "signals": raw.get("signals", UNDEFINED), "untrusted_text": raw.get("untrusted_text", UNDEFINED),
+                       "signals": raw.get("signals", UNDEFINED),
+                       "untrusted_text": dict(raw.get("untrusted_text") or {}, final_url=raw["url"]),
                        "shots": {"desktop": "current/desktop.png", "mobile": "current/mobile.png",
                                  "full": "current/full.png", "header": "current/header.png"}})
         with open(os.path.join(out, "current", "desktop.png"), "rb") as fh:
@@ -1193,9 +1198,10 @@ def _one_competitor(S, url, out):
             info = page.evaluate(S.src["pageInfo"])
             parked = S.eng.call("parkedReason", dict({"requested": url}, **info))
             if truthy(parked):
-                return dict({"url": url, "host": host, "status": "parked", "finalUrl": info["final"],
-                             "reason": parked["reason"], "error": f"parked: {parked['reason']}"},
-                            **({"untrusted_text": {"detail": parked["detail"]}} if parked.get("detail") else {}))
+                return {"url": url, "host": host, "status": "parked", "reason": parked["reason"],
+                        "error": f"parked: {parked['reason']}",
+                        "untrusted_text": dict({"detail": parked["detail"]} if parked.get("detail") else {},
+                                               final_url=info["final"])}
             if resp and resp["status"] >= 400:
                 raise RuntimeError(f"HTTP {js_str(resp['status'])}")
             shot = f"competitors/{S.eng.call('slugify', host)}.png"
@@ -1205,8 +1211,9 @@ def _one_competitor(S, url, out):
             stats = S.eng.call("competitorStats", b)
             sig, f, ut = raw["signals"], raw["fonts"], raw["untrusted_text"]
             return {
-                "url": raw["url"], "host": host, "status": "ok",
-                "untrusted_text": {k: ut[k] for k in ("title", "description", "siteName", "font_families")},
+                "url": url, "host": host, "status": "ok",
+                "untrusted_text": dict({k: ut[k] for k in ("title", "description", "siteName", "font_families")},
+                                       final_url=raw["url"]),
                 "lang": sig.get("lang", UNDEFINED), "themeColor": sig.get("themeColor", UNDEFINED),
                 "darkModeSupport": sig.get("darkModeSupport", UNDEFINED),
                 "roles": b["roles"], "confidence": {k: v["confidence"] for k, v in b["roleDetails"].items()},
@@ -1224,11 +1231,12 @@ def _one_competitor(S, url, out):
             # the cause only: a competitor that cannot be read is not a reason to switch the user's preview to mocks
             blocked = getattr(e, "blocked", False)
             r = {"url": url, "host": host, "status": "blocked" if blocked else "error",
-                 "error": f"blocked: {e.reason}" if blocked else _cause(e)}
+                 "error": f"blocked: {e.reason}" if blocked else
+                 e.code if isinstance(e, cdplib.PageError) else _cause(e)}
             if blocked:
                 r.update(blocked=True, reason=e.reason)
-                if e.detail:
-                    r["untrusted_text"] = {"detail": e.detail}
+            if (blocked or isinstance(e, cdplib.PageError)) and e.detail:
+                r["untrusted_text"] = {"detail": e.detail}
             return r
     finally:
         page.close()
@@ -1295,7 +1303,6 @@ def cmd_competitors(S, urls, out, concurrency=3):
            "errors": [dict({"url": r["url"], "host": r.get("host", UNDEFINED), "status": r["status"],
                             "error": r.get("error", UNDEFINED), "blocked": truthy(r.get("blocked")),
                             "reason": r.get("reason", UNDEFINED)},
-                           **({"finalUrl": r["finalUrl"]} if truthy(r.get("finalUrl")) else {}),
                            **({"untrusted_text": r["untrusted_text"]} if "untrusted_text" in r else {}))
                       for r in results if r["status"] != "ok"]}
     write_json(os.path.join(out, "competitors.json"), doc)
@@ -1595,6 +1602,8 @@ def main(argv=None):
         return e.code
     except Exception as e:  # noqa: BLE001
         log(f"error: {e}")
+        if isinstance(e, cdplib.PageError) and e.detail:
+            log(detail_line(e.code, e.detail))
         return 1
     finally:
         # also on Ctrl+C / SystemExit: a browser on the websocket port (Windows) would outlive us otherwise
