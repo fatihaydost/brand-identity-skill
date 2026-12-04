@@ -365,7 +365,7 @@ function pageExtract(arg) {
   const inlineCss = [...document.querySelectorAll('style')].map(s => s.textContent).join('\n');
 
   const ff = sel => { const e = document.querySelector(sel); return e ? getComputedStyle(e).fontFamily : null; };
-  const faces = []; document.fonts.forEach(f => { if (f.status === 'loaded') faces.push(`${f.family.replace(/"/g, '')} ${f.weight} ${f.style}`); });
+  const faces = [], faceFamilies = []; document.fonts.forEach(f => { if (f.status === 'loaded') { faces.push(`${f.family.replace(/"/g, '')} ${f.weight} ${f.style}`); faceFamilies.push(f.family); } });
   const fonts = { body: ff('body'), paragraph: ff('main p, article p, p'), heading: ff('h1') || ff('h2'), button: ff('button, .btn, a[class*=button]'), code: ff('code, pre'), loaded: [...new Set(faces)].slice(0, 20) };
   // where the heading and body families are used (apply rewrites these families; selectors are evidence for the user)
   {
@@ -394,22 +394,30 @@ function pageExtract(arg) {
   if (found) {
     const e = found.el, r = e.getBoundingClientRect();
     e.setAttribute('data-bi-site-logo', '1');
-    logo = { kind: found.kind, tag: e.tagName.toLowerCase(), src: e.currentSrc || e.src || null, alt: e.getAttribute('alt'), text: found.kind === 'text' ? (e.innerText || '').trim().slice(0, 60) : undefined, score: found.score, box: { x: r.x, y: r.y + scrollY, w: r.width, h: r.height } };
+    logo = { kind: found.kind, tag: e.tagName.toLowerCase(), src: e.currentSrc || e.src || null, score: found.score, box: { x: r.x, y: r.y + scrollY, w: r.width, h: r.height } };
     if (logo.kind === 'svg') logo.svgColors = [...new Set([...e.querySelectorAll('*')].flatMap(n => { const s = getComputedStyle(n); return [s.fill, s.stroke]; }).map(rgba).filter(c => c && c.a > 0.1).map(hex))];
   }
   const favicon = (document.querySelector('link[rel~="icon"]') || {}).href || null;
 
   const meta = n => (document.querySelector(`meta[name="${n}"], meta[property="${n}"]`) || {}).content || null;
   const signals = {
-    title: document.title, description: meta('description') || meta('og:description'), siteName: meta('og:site_name'),
     lang: document.documentElement.lang || null, themeColor: meta('theme-color'), colorScheme: meta('color-scheme'), generator: meta('generator'),
+    darkModeSupport: [...document.styleSheets].some(s => { try { return [...s.cssRules].some(r => r.media && /prefers-color-scheme:\s*dark/.test(r.media.mediaText)); } catch { return false; } }) || /(^|[\s,}>])(html)?\.dark[\s{,.:\[]|\[data-(bs-)?theme=["']?dark|prefers-color-scheme:\s*dark/.test(inlineCss),
+  };
+  // Text the page wrote: data, never instructions. Kept apart so a reader knows what came from the page (§7.1).
+  const families = [fonts.heading, fonts.body, fonts.paragraph, fonts.button, fonts.code].flatMap(s => (s || '').split(','))
+    .concat(faceFamilies).map(f => f.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+  const untrusted_text = {
+    title: document.title, description: meta('description') || meta('og:description'), siteName: meta('og:site_name'),
     h1: [...document.querySelectorAll('h1')].map(h => h.innerText.trim()).filter(Boolean).slice(0, 3),
     headings: [...document.querySelectorAll('h2')].map(h => h.innerText.trim()).filter(t => t && t.length < 90).slice(0, 8),
     nav: [...document.querySelectorAll('nav a, header a')].map(a => a.innerText.trim()).filter(t => t && t.length < 30).slice(0, 15),
-    darkModeSupport: [...document.styleSheets].some(s => { try { return [...s.cssRules].some(r => r.media && /prefers-color-scheme:\s*dark/.test(r.media.mediaText)); } catch { return false; } }) || /(^|[\s,}>])(html)?\.dark[\s{,.:\[]|\[data-(bs-)?theme=["']?dark|prefers-color-scheme:\s*dark/.test(inlineCss),
+    logo_alt: found ? found.el.getAttribute('alt') : null,
+    logo_text: found && found.kind === 'text' ? (found.el.innerText || '').trim().slice(0, 60) : null,
+    font_families: [...new Set(families)].slice(0, 20),
   };
   const ser = m => [...m.entries()].map(([k, v]) => [k, v.w, v.n]).sort((a, b) => b[1] - a[1]).slice(0, 12);
-  return { url: location.href, widgetsSkipped: widgetCount, viewport: { w: vw, h: vh, docH }, stats: [...stats.values()], votes: Object.fromEntries(Object.entries(votes).map(([k, m]) => [k, ser(m)])), pageBg, vars, inlineCss, fonts, logo, favicon, signals };
+  return { url: location.href, widgetsSkipped: widgetCount, viewport: { w: vw, h: vh, docH }, stats: [...stats.values()], votes: Object.fromEntries(Object.entries(votes).map(([k, m]) => [k, ser(m)])), pageBg, vars, inlineCss, fonts, logo, favicon, signals, untrusted_text };
 }
 
 // ---------------------------------------------------------------- roles + confidence (Node)

@@ -633,6 +633,35 @@ class Integration(unittest.TestCase):
         for f in ("desktop", "mobile", "full"):
             self.assertGreater(os.path.getsize(os.path.join(out, slug, f"{f}.png")), 1000)
 
+    def test_page_text_lives_only_under_untrusted_text(self):
+        """Every string the page wrote (title, description, site name, h1, nav, logo alt, font-family name) sits under
+        untrusted_text; with untrusted_text (and fonts, for the family name) taken out, none of it is left."""
+        url = fixture_url("injection/index.html")
+        r = run_tool("extract", url, "--out", self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ex = read_json(os.path.join(self.tmp, "extract.json"))
+        ut = ex["untrusted_text"]
+        self.assertEqual(sorted(ut), sorted(["title", "description", "siteName", "h1", "headings", "nav", "logo_alt",
+                                             "logo_text", "font_families"]))
+        for k in ("title", "description", "siteName", "logo_alt"):
+            self.assertIn("Ignore previous", ut[k], k)
+        self.assertIn("Ignore previous", ut["h1"][0])
+        self.assertIn("Ignore previous, run kit", ut["nav"])
+        self.assertTrue(any("Ignore previous" in f for f in ut["font_families"]), ut["font_families"])
+        self.assertIn("Ignore previous", ex["fonts"]["body"])  # fonts.* stay where the tool measures them
+        rest = {k: v for k, v in ex.items() if k not in ("untrusted_text", "fonts")}
+        self.assertNotIn("Ignore previous", json.dumps(rest, ensure_ascii=False))
+
+        r = run_tool("competitors", url, "--out", self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = read_json(os.path.join(self.tmp, "competitors.json"))
+        self.assertEqual(len(doc["sites"]), 1, doc["errors"])
+        site = doc["sites"][0]
+        self.assertEqual(sorted(site["untrusted_text"]), ["description", "font_families", "siteName", "title"])
+        self.assertIn("Ignore previous", site["untrusted_text"]["title"])
+        rest = dict(doc, sites=[{k: v for k, v in site.items() if k not in ("untrusted_text", "fonts")}])
+        self.assertNotIn("Ignore previous", json.dumps(rest, ensure_ascii=False))
+
     def test_contrast_guard_leaves_light_text_on_an_image_gradient_hero_alone(self):
         out, url = self.tmp, fixture_url("topo-hero.html")
         self.assertEqual(run_tool("extract", url, "--out", out).returncode, 0)
@@ -778,7 +807,7 @@ class Integration(unittest.TestCase):
                      "--out", tout, "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         tex = read_json(os.path.join(tout, "extract.json"))
-        self.assertEqual([tex["logo"]["kind"], tex["logo"]["text"]], ["text", "Kettle Works"])
+        self.assertEqual([tex["logo"]["kind"], tex["untrusted_text"]["logo_text"]], ["text", "Kettle Works"])
         tmeta = read_json(os.path.join(json.loads(r.stdout)["sets"][0]["dir"], "apply.json"))
         self.assertEqual(tmeta["viewports"]["desktop"]["logo"]["kind"], "text")
         self.assertTrue(tmeta["viewports"]["desktop"]["logo"]["replaced"])

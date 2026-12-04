@@ -606,7 +606,8 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
             code = e.code if isinstance(e.code, int) else 1
         except Exception as e:  # noqa: BLE001
             code, buf = 1, io.StringIO(str(e))
-        last = (buf.getvalue().strip().splitlines() or [""])[-1][:120]
+        last = ([x for x in buf.getvalue().strip().splitlines() if not x.startswith(site_preview.SITE_TEXT_PREFIX)]
+                or [""])[-1][:120]  # never a line of the page's own text in the build summary
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
     # once, after the site shots it shows; a --sets force redraws the board but not the other sets' cards
     board = _board(work, cards, rerender=force and not sets, redraw_board=force)

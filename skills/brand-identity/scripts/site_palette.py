@@ -640,7 +640,7 @@ def cmd_extract(S, url, out, mode="light", quiet=False, dark="auto"):
         result.update(built)
         result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": raw.get("fonts", UNDEFINED),
                        "logo": raw.get("logo", UNDEFINED), "favicon": raw.get("favicon", UNDEFINED),
-                       "signals": raw.get("signals", UNDEFINED),
+                       "signals": raw.get("signals", UNDEFINED), "untrusted_text": raw.get("untrusted_text", UNDEFINED),
                        "shots": {"desktop": "current/desktop.png", "mobile": "current/mobile.png",
                                  "full": "current/full.png", "header": "current/header.png"}})
         with open(os.path.join(out, "current", "desktop.png"), "rb") as fh:
@@ -1175,10 +1175,10 @@ def _one_competitor(S, url, out):
             raw = page.evaluate(S.src["pageExtract"], {"LIB": S.src["COLOR_LIB_SRC"], "LOGO": S.src["LOGO_SRC"]})
             b = S.eng.call("buildRoles", raw, page.stylesheet_texts())
             stats = S.eng.call("competitorStats", b)
-            sig, f = raw["signals"], raw["fonts"]
+            sig, f, ut = raw["signals"], raw["fonts"], raw["untrusted_text"]
             return {
-                "url": raw["url"], "host": host, "status": "ok", "title": sig.get("title", UNDEFINED),
-                "siteName": sig.get("siteName", UNDEFINED), "description": sig.get("description", UNDEFINED),
+                "url": raw["url"], "host": host, "status": "ok",
+                "untrusted_text": {k: ut[k] for k in ("title", "description", "siteName", "font_families")},
                 "lang": sig.get("lang", UNDEFINED), "themeColor": sig.get("themeColor", UNDEFINED),
                 "darkModeSupport": sig.get("darkModeSupport", UNDEFINED),
                 "roles": b["roles"], "confidence": {k: v["confidence"] for k, v in b["roleDetails"].items()},
