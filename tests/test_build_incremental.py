@@ -160,7 +160,13 @@ class Incremental(unittest.TestCase):
         self.assertEqual(only(self.snap_noop, idents), only(self.snap_cold, idents))
 
     def test_noop_build_writes_no_file(self):
-        self.assertEqual(self.snap_noop, self.snap_cold)
+        """Only the board record's modification time moves (touched so `brand.py next` sees the build as done);
+        its size, like every other file's mtime and size, stays."""
+        record = ".cache/board.json"
+        noop, cold = dict(self.snap_noop), dict(self.snap_cold)
+        self.assertGreater(noop[record][0], cold[record][0])
+        self.assertEqual(noop.pop(record)[1], cold.pop(record)[1])
+        self.assertEqual(noop, cold)
 
     def test_noop_build_skips_set_builds(self):
         cold, noop = json.loads(self.cold.stdout), json.loads(self.noop.stdout)

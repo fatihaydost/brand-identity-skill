@@ -1375,6 +1375,11 @@ def cli_kit(args):
     except (identitylib.IdentityError, FileNotFoundError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    if not r.get("stale"):  # finished: `brand.py next` reads the manifest's mtime against identity.json
+        try:  # rewritten only when its content changes; the hash in it is not touched
+            os.utime(os.path.join(r["kit"], MANIFEST))
+        except OSError:
+            pass
     gates = [f for f in r["findings"] if f["severity"] == "gate"]
     if chosen is not None:
         print(f"kit: {r['kit']} (rebuilt: {', '.join(chosen)})", file=out)

@@ -611,7 +611,20 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
     # once, after the site shots it shows; a --sets force redraws the board but not the other sets' cards
     board = _board(work, cards, rerender=force and not sets, redraw_board=force)
     board["skipped"] = skipped + (board.get("skipped") or [])
+    if not board.get("error"):
+        _touch_board_record(work)
     return states, board, site_line
+
+
+def _touch_board_record(work):
+    """Make .cache/board.json newer than sets.json and brief.json after a build that drew or kept the board: the
+    record is rewritten only when the board changes, and `brand.py next` compares its mtime with the inputs'.
+    The hash in it (what the board cache decides) is not changed."""
+    import identity_board
+    try:
+        os.utime(identity_board.board_cache(work))
+    except OSError:
+        pass  # no record (the board's inputs could not be hashed): next asks for a build again, as it should
 
 
 def _summary(states, board, site_line, full=False):

@@ -20,8 +20,10 @@ BRAND = os.path.join(SCRIPTS, "brand.py")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(ROOT, "tools"))
 
 from fake_components import offline as _offline, restore as _restore  # noqa: E402
+import bench_build  # noqa: E402
 import brand  # noqa: E402
 import kit_build as kb  # noqa: E402
 import render_png as rp  # noqa: E402
@@ -463,6 +465,72 @@ class NextLineFromBrand(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(b"Traceback", r.stderr)
         self.assertTrue(r.stdout.startswith(b"next: brand.py init NAME"), r.stdout)
+
+
+
+def resave(path):
+    """Write the file again with the same content: only its modification time moves."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+@unittest.skipUnless(BROWSER and HAS_FT, "needs a Chromium-based browser and fontTools")
+class NextAfterRealCommands(unittest.TestCase):
+    """A command that finishes leaves the record next reads newer than its inputs, also when it skipped the work:
+    an input saved again without a change must not keep next on the same row. In process, offline."""
+
+    @classmethod
+    def setUpClass(cls):
+        _offline()
+        cls.tmp = tempfile.mkdtemp(prefix="bi-next-real-")
+        code, out, err = in_process("init", "Ferrow", "--sets", "1", "--langs", "en", "--root", cls.tmp)
+        assert code == 0, out + err
+        cls.base = os.path.join(cls.tmp, "ferrow")
+        with open(os.path.join(cls.base, "sets.json"), "w", encoding="utf-8") as fh:
+            json.dump(bench_build.offline_draft(1), fh)
+        for cmd in ("logos", "build"):
+            code, out, err = in_process(cmd, cls.base)
+            assert code == 0, f"{cmd}: {out}{err}"
+
+    @classmethod
+    def tearDownClass(cls):
+        _restore()
+        shutil.rmtree(cls.tmp, True)
+
+    def setUp(self):
+        self.work = os.path.join(tempfile.mkdtemp(prefix="w-", dir=self.tmp), "ferrow")
+        shutil.copytree(self.base, self.work)
+        self.W = shlex.quote(self.work)
+
+    def run_ok(self, *argv):
+        code, out, err = in_process(*argv)
+        self.assertEqual(code, 0, out + err)
+
+    def test_logos_after_a_resaved_draft_moves_past_row_4(self):
+        resave(os.path.join(self.work, "sets.json"))
+        self.assertEqual(workflow.next_step(self.work).command, f"logos {self.W}")
+        self.run_ok("logos", self.work)
+        self.assertFalse(workflow.next_step(self.work).command.startswith("logos "))
+
+    def test_build_after_a_resaved_draft_moves_past_row_5(self):
+        resave(os.path.join(self.work, "sets.json"))
+        self.run_ok("logos", self.work)
+        self.assertEqual(workflow.next_step(self.work).command, f"build {self.W}")
+        self.run_ok("build", self.work)  # nothing to redraw: the board record is not rewritten
+        step = workflow.next_step(self.work)
+        self.assertNotEqual(step.command, f"build {self.W}")
+        self.assertEqual((step.command, step.stop), ("", True), step)  # row 7: the user picks
+
+    def test_kit_after_a_resaved_identity_moves_past_row_8(self):
+        self.run_ok("kit", self.work, "A")
+        resave(os.path.join(self.work, "sets", "A", "identity.json"))
+        self.assertEqual(workflow.next_step(self.work).command, f"kit {self.W} A")
+        self.run_ok("kit", self.work, "A")  # up to date: the manifest is not rewritten
+        step = workflow.next_step(self.work)
+        self.assertEqual((step.command, step.stop), ("", True), step)
+        self.assertEqual(step.why, f"the kit is in {shlex.quote(os.path.join(self.work, 'kit', 'A'))}")
 
 
 @unittest.skipUnless(BROWSER and HAS_FT, "needs a Chromium-based browser and fontTools")
