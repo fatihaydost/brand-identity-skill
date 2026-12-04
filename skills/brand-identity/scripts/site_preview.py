@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import unicodedata
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -117,6 +118,17 @@ def redirect_origin(requested, final):
     return o if o and o != _origin(requested) else None
 
 
+TOOL_LINE_MAX = 300
+
+
+def tool_line(text, cap: int = TOOL_LINE_MAX) -> str:
+    """One line of the tool's own diagnostics (the site tool's stderr, an error string in its JSON), cleaned at the
+    boundary in case a page's words reached it: line breaks a space, C0/C1, bidirectional and zero-width characters
+    dropped, clipped to cap characters with …. No quotes and no prefix: it stays a tool line."""
+    s = _INVISIBLE.sub("", _LINE_BREAKS.sub(" ", ("" if text is None else str(text)).replace("\r\n", "\n")))
+    return s[:cap - 1] + "…" if len(s) > cap else s
+
+
 def _site_text_line(items, lead=""):
     """SITE_TEXT_PREFIX + lead + 'label "value" · ...' for the (label, value) pairs with a value, or None."""
     parts = [f"{label} {site_text(v)}" for label, v in items if v]
@@ -154,8 +166,7 @@ def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
     ignore_cert_errors: pass --ignore-cert-errors (the browser accepts an untrusted certificate; the user's own site)."""
     if ignore_cert_errors:
         args = [*args, "--ignore-cert-errors"]
-    proc = subprocess.run([sys.executable, SITE_TOOL, *args], stdout=subprocess.PIPE, stderr=None,
-                          stdin=subprocess.DEVNULL, timeout=timeout)
+    proc = _relay(args, timeout)
     out = proc.stdout.decode("utf-8", errors="replace").strip()
     if proc.returncode == 5:
         fail("the site blocks automated browsers (bot wall / captcha; see blocked.json). Ask the user for screenshots "
@@ -173,6 +184,30 @@ def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
         return json.loads(out)
     except json.JSONDecodeError:
         fail(f"site_palette.py {args[0]} printed something that is not JSON: {out[:200]}")
+
+
+def _relay(args, timeout):
+    """Run site_palette.py; its stderr is relayed line by line as it comes, each line through tool_line (the one
+    boundary every diagnostic of the site tool crosses). Returns a CompletedProcess with stdout as bytes."""
+    proc = subprocess.Popen([sys.executable, SITE_TOOL, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL)
+    chunks, killed = [], []
+    reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()), daemon=True)
+    reader.start()
+    timer = threading.Timer(timeout, lambda: (killed.append(True), proc.kill()))
+    timer.start()
+    try:
+        for raw in proc.stderr:
+            log(tool_line(raw.decode("utf-8", errors="replace").rstrip("\r\n")))
+        proc.wait()
+        reader.join()
+    finally:
+        timer.cancel()
+        proc.stdout.close()
+        proc.stderr.close()
+    if killed:
+        raise subprocess.TimeoutExpired(proc.args, timeout)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, b"".join(chunks))
 
 
 def require_site():
@@ -801,8 +836,8 @@ def _site_extract(args, work, url):
     lines = [f"extract {asked} -> {os.path.join(out, 'extract.json')} (roles are a proposal; "
              "confirm, fix 'roles', set \"rolesConfirmed\": true)"]
     moved = redirect_origin(asked, (ex.get("untrusted_text") or {}).get("final_url"))
-    if moved:
-        lines.append(f"redirected to {moved}")
+    if moved:  # the origin is the site's choice: a site text line
+        lines.append(f"{SITE_TEXT_PREFIX}redirected to {site_text(moved)}")
     if ex.get("status") == "empty":
         lines.append("WARNING: " + (ex.get("notes") or ["page looks empty; pass the full URL"])[0][:200])
     items = [f"{k} {v}" + (f" {det[k]['confidence']:.2f}" if k in det else "") for k, v in roles.items()]
@@ -859,7 +894,9 @@ def competitor_lines(d, out):
         host = st.get("host") or os.path.basename((st.get("url") or "").rstrip("/"))
         dom = r.get("primary") or next((c.get("hex") for c in st.get("topColors") or [] if c.get("hex")), None) or "-"
         moved = redirect_origin(st.get("url"), (st.get("untrusted_text") or {}).get("final_url"))
-        lines.append(f"  {host[:24]:<24} · ok · {dom}" + (f" · redirected to {moved}" if moved else ""))
+        lines.append(f"  {host[:24]:<24} · ok · {dom}")
+        if moved:
+            texts.append(_site_text_line([("redirected to", moved)], f"{host} "))
         texts.append(_site_text_line([("heading font", _first_family(f.get("heading"))),
                                       ("body font", _first_family(f.get("paragraph") or f.get("body")))], f"{host} "))
     for e in errors:

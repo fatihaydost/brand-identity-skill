@@ -110,6 +110,15 @@ class Blocked(Exception):
         self.blocked, self.reason, self.url, self.detail = True, reason, url, detail
 
 
+class SiteError(RuntimeError):
+    """A failure the tool names with a code (navigation-timeout, navigation-interrupted); detail: the page's own
+    words (the URL it ended on), untrusted text. Like cdplib.PageError, which has the same two attributes."""
+
+    def __init__(self, msg, code, detail=None):
+        super().__init__(msg)
+        self.code, self.detail = code, detail
+
+
 _INVISIBLE_ID = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 
@@ -129,6 +138,17 @@ def clean_url(v):
         return f"data:{mime} ({len(v.encode('utf-8'))} bytes)"
     v = _INVISIBLE_ID.sub("", v)
     return v if re.match(r"^(https?|file):", v, re.I) and len(v) <= URL_MAX else None
+
+
+def coded(e):
+    """(code, detail) of an error that keeps the page's words apart (page-error, navigation-*), else None."""
+    return (e.code, e.detail) if isinstance(e, (cdplib.PageError, SiteError)) else None
+
+
+def tool_line(text):
+    """An error string the tool writes to JSON: control, bidi and zero-width characters removed, at most 300."""
+    from site_preview import tool_line as clean
+    return clean(text) if isinstance(text, str) else text
 
 
 def detail_line(label, detail):
@@ -355,6 +375,9 @@ def open_page(S, page, url, check_block=True):
         if e.detail:  # where a timed-out load stopped (stderr only; the error line stays as it was)
             log(f"note: {url}: {e.detail}")
         first = str(e).splitlines()[0].rstrip(".")
+        if e.code:  # the URL the page ended on is the site's: kept apart as the detail
+            raise SiteError(f"could not load {url}: {first} ({e.code}). If the site blocks headless browsers, "
+                            f"ask the user for screenshots. {NO_SITE_FALLBACK}", e.code, e.page_url) from None
         if CERT_ERROR_RE.search(str(e)):
             raise CertError(f"could not load {url}: {first}. The site's TLS certificate is not trusted; for your own "
                             f"local site with a self-signed certificate, run again with --ignore-cert-errors.") from None
@@ -1229,17 +1252,23 @@ def _one_competitor(S, url, out):
                 "screenshot": shot}
         except Exception as e:  # noqa: BLE001
             # the cause only: a competitor that cannot be read is not a reason to switch the user's preview to mocks
-            blocked = getattr(e, "blocked", False)
-            r = {"url": url, "host": host, "status": "blocked" if blocked else "error",
-                 "error": f"blocked: {e.reason}" if blocked else
-                 e.code if isinstance(e, cdplib.PageError) else _cause(e)}
-            if blocked:
-                r.update(blocked=True, reason=e.reason)
-            if (blocked or isinstance(e, cdplib.PageError)) and e.detail:
-                r["untrusted_text"] = {"detail": e.detail}
-            return r
+            return _error_record(url, host, e)
     finally:
         page.close()
+
+
+def _error_record(url, host, e):
+    """A competitor that failed: the error is the tool's words (a code where the page's words are involved); the
+    page's words go under untrusted_text.detail."""
+    blocked, c = getattr(e, "blocked", False), coded(e)
+    r = {"url": url, "host": host, "status": "blocked" if blocked else "error",
+         "error": f"blocked: {e.reason}" if blocked else c[0] if c else _cause(e)}
+    if blocked:
+        r.update(blocked=True, reason=e.reason)
+    detail = e.detail if blocked else c[1] if c else None
+    if detail:
+        r["untrusted_text"] = {"detail": detail}
+    return r
 
 
 def cmd_competitors(S, urls, out, concurrency=3):
@@ -1301,7 +1330,7 @@ def cmd_competitors(S, urls, out, concurrency=3):
            "sites": [r for r in results if r["status"] == "ok"],
            # parked / blocked / failed sites are listed, never measured: they stay out of the competitor map
            "errors": [dict({"url": r["url"], "host": r.get("host", UNDEFINED), "status": r["status"],
-                            "error": r.get("error", UNDEFINED), "blocked": truthy(r.get("blocked")),
+                            "error": tool_line(r.get("error", UNDEFINED)), "blocked": truthy(r.get("blocked")),
                             "reason": r.get("reason", UNDEFINED)},
                            **({"untrusted_text": r["untrusted_text"]} if "untrusted_text" in r else {}))
                       for r in results if r["status"] != "ok"]}
@@ -1589,7 +1618,7 @@ def main(argv=None):
         try:
             os.makedirs(a["out"], exist_ok=True)
             write_json(os.path.join(a["out"], "blocked.json"), dict(
-                {"schema": "brand-identity/blocked@1", "url": e.url, "blocked": True, "reason": e.reason},
+                {"schema": "brand-identity/blocked@1", "url": e.url, "blocked": True, "reason": tool_line(e.reason)},
                 **({"untrusted_text": {"detail": e.detail}} if e.detail else {}), at=now_iso()))
         except (OSError, TypeError):
             pass
@@ -1602,8 +1631,9 @@ def main(argv=None):
         return e.code
     except Exception as e:  # noqa: BLE001
         log(f"error: {e}")
-        if isinstance(e, cdplib.PageError) and e.detail:
-            log(detail_line(e.code, e.detail))
+        c = coded(e)
+        if c and c[1]:
+            log(detail_line(*c))
         return 1
     finally:
         # also on Ctrl+C / SystemExit: a browser on the websocket port (Windows) would outlive us otherwise

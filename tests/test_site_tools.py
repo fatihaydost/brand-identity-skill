@@ -314,6 +314,19 @@ class TestIdentityInputs(unittest.TestCase):
                 ("http://a.test/", "", None)]:
             self.assertEqual(sp.redirect_origin(requested, final), want, (requested, final))
 
+    def test_tool_line_cleans_and_clips_without_quotes(self):
+        for raw, want in [("ok line", "ok line"),
+                          ("a\u202eb", "ab"),
+                          ("first\nsecond\r\nthird", "first second third"),
+                          ("tab\there\u2028x\u200b\x00y\x9f", "tab here xy"),
+                          ('say "hi"', 'say "hi"'),
+                          ("", "")]:
+            self.assertEqual(sp.tool_line(raw), want, raw)
+        long = sp.tool_line("x" * 1000)
+        self.assertEqual(len(long), 300)
+        self.assertTrue(long.endswith("…"))
+        self.assertEqual(sp.tool_line(None), "")
+
     def test_site_text_cleans_clips_and_quotes(self):
         cases = [("a\nb", '"a b"'), ("a\r\n\tb", '"a b"'), ("a\u202eb\u2066c\u2069", '"abc"'),
                  ("a\u200bb\u200dc\ufeffd\u2060e", '"abcde"'), ("a\x00b\x1bc\x7fd\x85e\x9ff", '"abcd ef"'),
@@ -411,6 +424,23 @@ class TestSiteToolChecks(unittest.TestCase):
         with open(stub, "w") as fh:
             fh.write(code)
         sp.SITE_TOOL = stub
+
+    def test_run_site_relays_the_site_tools_stderr_through_tool_line(self):
+        tmp = tempfile.mkdtemp()
+        saved = sp.SITE_TOOL
+        try:
+            self._stub(tmp, "import sys\nsys.stderr.buffer.write(('error: a\\u202eb\\rc ' + 'x' * 1000 + '\\n')"
+                            ".encode())\nprint('{\"ok\": 1}')\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(sp.run_site(["extract", "https://x.test/", "--out", tmp]), {"ok": 1})
+            line = err.getvalue().rstrip("\n")
+            self.assertTrue(line.startswith("error: ab c xxx"), line[:40])
+            self.assertEqual(len(line), 300)
+            self.assertNotRegex(line, RAW_CONTROL)
+        finally:
+            sp.SITE_TOOL = saved
+            shutil.rmtree(tmp)
 
     def test_run_site_passes_ignore_cert_errors_last(self):
         tmp = tempfile.mkdtemp()
@@ -912,7 +942,10 @@ class TestSiteTextIsData(unittest.TestCase):
         self.assertRegex(self.competitors.stdout, r"\n  [^\n]* · error, skipped: page-error \(page text below\)\n")
         moved = next(x for x in doc["sites"] if x["url"] == self.moved_url)
         self.assertRegex(moved["untrusted_text"]["final_url"], PAGE_MARK)
-        self.assertRegex(self.competitors.stdout, rf"\n  [^\n]* · ok · [^\n]* · redirected to {re.escape(self.site.base)}\n")
+        # the origin is the site's choice: only on a site text line, quoted
+        self.assertRegex(self.competitors.stdout, "\n" + re.escape(sp.SITE_TEXT_PREFIX) +
+                         rf'\S+ redirected to "{re.escape(self.site.base)}"\n')
+        self.assertNotRegex(self.competitors.stdout, r"\n  [^\n]*redirected to")
         strip = lambda x: {k: v for k, v in x.items() if k not in ("untrusted_text", "fonts")}  # noqa: E731
         rest = dict(doc, sites=[strip(x) for x in doc["sites"]], errors=[strip(x) for x in doc["errors"]])
         self.assertNotRegex(json.dumps(rest, ensure_ascii=False), PAGE_MARK)
@@ -930,7 +963,7 @@ class TestSiteTextIsData(unittest.TestCase):
                                        ensure_ascii=False), PAGE_MARK)
         lines = r.stdout.splitlines()
         self.assertTrue(lines[0].startswith(f"extract {self.moved_url} -> "), lines[0])
-        self.assertIn(f"redirected to {self.site.base}", lines)
+        self.assertIn(f'{sp.SITE_TEXT_PREFIX}redirected to "{self.site.base}"', lines)
 
     def test_a_page_script_error_is_a_code_with_the_message_as_site_text(self):
         r = self.thrown
