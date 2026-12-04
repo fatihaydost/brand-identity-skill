@@ -6,7 +6,7 @@ Each set's identity is the pipeline's own keys from identity.json (schema, brand
 draft's other keys, the brief's brand fields and component modes/sources, merged before it is checked, so a key
 dropped from sets.json leaves the identity and a source written in brief.json counts in the same build.
 
-Public API: sync, sync_logo, merge_identity, read_draft, read_brief, DraftError.
+Public API: sync, sync_logo, merge_identity, component_states, read_draft, read_brief, DraftError.
 """
 import copy
 import json
@@ -22,7 +22,7 @@ if HERE not in sys.path:
 import components  # noqa: E402
 import identitylib  # noqa: E402
 
-__all__ = ["sync", "sync_logo", "merge_identity", "read_draft", "read_brief", "DraftError"]
+__all__ = ["sync", "sync_logo", "merge_identity", "component_states", "read_draft", "read_brief", "DraftError"]
 
 PIPELINE_KEYS = ("schema", "brand", "components", "derived", "audit")
 # brief.json key -> identity brand key
@@ -107,23 +107,41 @@ def merge_identity(base, draft_identity, brief, work):
     brief = brief if isinstance(brief, dict) else {}
     b = merged["brand"]
     if isinstance(b, dict):
+        bad = [p.path for p in identitylib.brief_problems(brief)]  # a bad field is the brief's error, not copied
         for src, dst in BRAND_FIELDS:
-            if brief.get(src) not in (None, "", [], {}):
+            if brief.get(src) not in (None, "", [], {}) and \
+                    not any(p == src or p.startswith(src + ".") for p in bad):
                 b[dst] = copy.deepcopy(brief[src])
-    comps = merged["components"]
-    if isinstance(comps, dict):
-        modes = brief.get("components") if isinstance(brief.get("components"), dict) else {}
-        sources = brief.get("sources") if isinstance(brief.get("sources"), dict) else {}
-        site_logo = os.path.isfile(os.path.join(work, "site", "logo.svg"))
-        for c in identitylib.COMPONENTS:
-            old = comps.get(c) if isinstance(comps.get(c), dict) else {}
-            mode = modes[c] if modes.get(c) in identitylib.MODES else (old.get("mode") or "new")
-            source = sources.get(c) or old.get("source")
-            if c == "logo" and mode in ("keep", "refresh", "none") and not source and site_logo:
-                source = "site/logo.svg"  # saved by `site extract`; the user's own mark
-            if not (old and old.get("mode") == mode and old.get("source") == source):
-                comps[c] = identitylib.component_entry(mode, source)
+    if isinstance(merged["components"], dict):
+        merged["components"].update(component_states(brief, merged["components"], work))
     return merged
+
+
+def component_states(brief, old, work):
+    """{component: components entry} after the brief: the brief is the full authority for the mode and source of
+    every component it names (a source missing from brief.sources is dropped; the one exception is a kept,
+    refreshed or absent logo without a source while WORK/site/logo.svg exists: that file is the source). A
+    component the brief does not name (no brief, or a v1.0 brief without `components`) keeps its old entry. An
+    entry whose mode and source do not change is returned as it was (status, sha256)."""
+    brief = brief if isinstance(brief, dict) else {}
+    old = old if isinstance(old, dict) else {}
+    modes = brief.get("components") if isinstance(brief.get("components"), dict) else {}
+    sources = brief.get("sources") if isinstance(brief.get("sources"), dict) else {}
+    out = {}
+    for c in identitylib.COMPONENTS:
+        prev = old.get(c) if isinstance(old.get(c), dict) else {}
+        if modes.get(c) in identitylib.MODES:
+            mode, source = modes[c], sources.get(c) or None
+            if c == "logo" and mode in ("keep", "refresh", "none") and not source and \
+                    os.path.isfile(os.path.join(work, "site", "logo.svg")):
+                source = "site/logo.svg"  # saved by `site extract`; the user's own mark
+        else:
+            mode, source = prev.get("mode") or "new", prev.get("source")
+        if prev and prev.get("mode") == mode and prev.get("source") == source:
+            out[c] = prev
+        else:
+            out[c] = identitylib.component_entry(mode, source)
+    return out
 
 
 def _write(path, text):
@@ -159,10 +177,8 @@ def sync_logo(entry, rec, write):
         if write and isinstance(svg, str) and svg:
             _write_if_changed(target, svg, rec)
     # kit misuse drawings (logo.misuse[].svg): {"misuse-1": "<svg ...>"} -> logo/misuse-1.svg; sanitised by the kit
-    mis = entry.get("misuse_svgs") or {}
-    if not isinstance(mis, dict):
-        rec["errors"].append("misuse_svgs: an object {\"misuse-1\": \"<svg ...>\"}")
-        mis = {}
+    mis = entry.get("misuse_svgs")
+    mis = mis if isinstance(mis, dict) else {}  # not an object: sets_problems reports it
     for name, svg in mis.items():
         if not re.fullmatch(r"misuse-[A-Za-z0-9_-]{1,40}", str(name)) or not isinstance(svg, str) or not svg.strip():
             rec["errors"].append(f"misuse_svgs.{name}: keys are misuse-<n> and values SVG text")

@@ -183,12 +183,14 @@ def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc
     }
 
 
-def _sync_components(path, states, sources):
-    """Bring the component modes and sources of one set's identity.json into line with the brief.
+def _apply_states(path, brief, work):
+    """Bring the component modes and sources of one set's identity.json into line with the brief, by the rule the
+    build's merge uses (draft_sync.component_states).
 
     An entry whose mode and source already match is left as it is (status, sha256). Returns one line per change
     ("logo new -> none"), or a single "warn: ..." line when the file cannot be read or the result does not validate
     (the file is then left untouched)."""
+    import draft_sync
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -198,12 +200,12 @@ def _sync_components(path, states, sources):
         return [f"warn: {path} not updated: expected a JSON object"]
     comps = data.get("components") if isinstance(data.get("components"), dict) else {}
     lines = []
-    for c in components.names("set"):
-        mode, source = states.get(c, "new"), sources.get(c)
+    for c, entry in draft_sync.component_states(brief, comps, work).items():
         old = comps.get(c) if isinstance(comps.get(c), dict) else {}
+        mode, source = entry["mode"], entry["source"]
         if old.get("mode") == mode and old.get("source") == source:
             continue
-        comps[c] = identitylib.component_entry(mode, source)
+        comps[c] = entry
         if old.get("mode") != mode:
             lines.append(f"{c} {old.get('mode')} -> {mode}")
         if old.get("source") != source:
@@ -303,7 +305,7 @@ def cmd_init(args):
         print(f"set: {p}")
     if old_brief:
         for sdir in identitylib.set_dirs(work):
-            for line in _sync_components(os.path.join(sdir, "identity.json"), states, sources):
+            for line in _apply_states(os.path.join(sdir, "identity.json"), brief, work):
                 print(f"set {os.path.basename(sdir)}: {line}")
     return 0
 

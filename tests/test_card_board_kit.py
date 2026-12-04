@@ -192,6 +192,14 @@ class TestDemoData(unittest.TestCase):
         ident["audit"] = {"findings": [error, note]}
         self.assertEqual(pl.shown_findings(ident), [error])
 
+    def test_a_build_error_of_a_set_with_only_kept_components_is_shown(self):
+        ident = copy.deepcopy(pl.load_set(identitylib.set_dirs(DEMO)[0])["identity"])
+        for c, entry in ident["components"].items():
+            entry["mode"] = "none" if c == "logo" else "keep"
+        error = {"id": "build.error", "component": "cohesion", "severity": "gate"}  # pipeline._failed_state's
+        ident["audit"] = {"findings": [error]}
+        self.assertEqual(pl.shown_findings(ident), [error])
+
     def test_number_format_and_tracking_scope(self):
         self.assertEqual(pl.format_number(3815.07, "en"), "3,815.07")
         self.assertEqual(pl.format_number(3815.07, "tr"), "3.815,07")
