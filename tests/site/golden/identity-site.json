@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "code": "09d9145",
+    "code": "4e2809a",
     "platform": "linux",
     "machine": "96a441d72ff5",
     "browser": "/usr/sbin/google-chrome-stable",
@@ -430,15 +430,15 @@
           },
           "files": [
             {
-              "family": "Site Slab",
-              "role": "heading",
-              "url": "file://<ROOT>/tests/fixtures/fonts/Arvo-Regular.ttf",
-              "format": "ttf"
-            },
-            {
               "family": "Site Sans",
               "role": "body",
               "url": "file://<ROOT>/tests/fixtures/fonts/Outfit[wght].ttf",
+              "format": "ttf"
+            },
+            {
+              "family": "Site Slab",
+              "role": "heading",
+              "url": "file://<ROOT>/tests/fixtures/fonts/Arvo-Regular.ttf",
               "format": "ttf"
             }
           ]
