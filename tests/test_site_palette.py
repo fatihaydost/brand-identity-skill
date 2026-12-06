@@ -779,6 +779,61 @@ class Integration(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_extract_lists_the_web_font_files_of_the_body_and_heading_families(self):
+        """fonts.files: the @font-face src URLs of the body and heading families; a data: src is never listed."""
+        r = run_tool("extract", fixture_url("webfont/index.html"), "--out", self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        files = read_json(os.path.join(self.tmp, "extract.json"))["fonts"]["files"]
+        self.assertEqual(files[0], {"family": "Web Sans", "role": "body",
+                                    "url": fixture_url("webfont/Outfit-Variable.woff2"), "format": "woff2"})
+        self.assertEqual(len(files), 1, files)  # the heading's face is a data: URL
+        self.assertFalse(any(f["url"].startswith("data:") for f in files), files)
+
+    def test_an_unreadable_stylesheet_falls_back_to_the_font_files_the_page_loaded(self):
+        """A cross-origin style sheet without CORS cannot be read: the font files the page loaded are listed when
+        their file name names a heading or body family the page loaded; a file named after neither is skipped.
+        Chrome lists no timing for what an unreadable sheet loads, so the page preloads its fonts here (as sites
+        that care about font loading do): those are the files the fallback can see."""
+        with open(os.path.join(FIXTURES, "webfont", "Outfit-Variable.woff2"), "rb") as fh:
+            font = fh.read()
+        css = ('@font-face { font-family: "Web Sans"; src: url("/fonts/WebSans-Regular.woff2") format("woff2"); }\n'
+               '@font-face { font-family: "Other Face"; src: url("/fonts/zz-123.woff2") format("woff2"); }\n'
+               'body { font-family: "Web Sans", sans-serif; } h1 { font-family: "Other Face", serif; }').encode()
+
+        class Assets(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path.startswith("/fonts/"):  # fonts may cross origins (CORS), the style sheet may not
+                    return _send(self, 200, font, {"content-type": "font/woff2", "access-control-allow-origin": "*"})
+                return _send(self, 200, css, {"content-type": "text/css"})
+
+        assets = _Server(Assets)
+        preload = "".join(f'<link rel="preload" as="font" crossorigin href="{assets.base}/fonts/{f}">'
+                          for f in ("WebSans-Regular.woff2", "zz-123.woff2"))
+        html = ('<!doctype html><title>Cross Origin</title><link rel="stylesheet" href="' + assets.base +
+                '/style.css">' + preload + '<h1>Cross Origin Co</h1><p>' +
+                "Plenty of words on the page so it is not empty. " * 6 + '</p>').encode()
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                return _send(self, 200, html)
+
+        page = _Server(Page)
+        try:
+            r = run_tool("extract", page.base + "/", "--out", self.tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            files = read_json(os.path.join(self.tmp, "extract.json"))["fonts"]["files"]
+            self.assertEqual(files, [{"family": "Web Sans", "role": "body",
+                                      "url": assets.base + "/fonts/WebSans-Regular.woff2", "format": "woff2"}])
+        finally:
+            page.close()
+            assets.close()
+
     def test_contrast_guard_leaves_light_text_on_an_image_gradient_hero_alone(self):
         out, url = self.tmp, fixture_url("topo-hero.html")
         self.assertEqual(run_tool("extract", url, "--out", out).returncode, 0)

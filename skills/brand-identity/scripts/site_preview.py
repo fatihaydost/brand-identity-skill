@@ -35,7 +35,9 @@ import subprocess
 import sys
 import threading
 import unicodedata
+import urllib.error
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -522,11 +524,13 @@ LOCKUP_TYPES = ("wordmark", "symbol+wordmark")
 _LOGO_SKIP = re.compile(r"(^|[-_.])(black|mono|one-?colou?r|outline|sheet|contact|test|small|favicon|16|24|32)([-_.]|$)", re.I)
 
 
-def _cap(lines, full=False):
-    lines = [x for x in lines if x is not None]
-    if full or len(lines) <= SUMMARY_LINES:
-        return "\n".join(lines)
-    return "\n".join(lines[:SUMMARY_LINES - 1] + [f"... {len(lines) - SUMMARY_LINES + 1} more lines (--full)"])
+def _cap(lines, full=False, tail=()):
+    """At most SUMMARY_LINES lines (all with full); the tail lines are always kept, after the capped ones."""
+    lines, tail = [x for x in lines if x is not None], list(tail)
+    room = max(SUMMARY_LINES - len(tail), 2)
+    if full or len(lines) <= room:
+        return "\n".join(lines + tail)
+    return "\n".join(lines[:room - 1] + [f"... {len(lines) - room + 1} more lines (--full)"] + tail)
 
 
 def _first_family(stack):
@@ -827,6 +831,179 @@ def _confirm_items(ex):
     return items, names
 
 
+FONT_MAX_BYTES = 5 * 1024 * 1024
+FONT_TIMEOUT = 20
+FONT_NOTICE = ("{name}: downloaded from {url}. Licence not known: confirm you may use it. Kept only as the source of "
+               "a keep/refresh component; the kit does not ship it.")
+_HEX6 = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+class _FontRefused(Exception):
+    """A site font not saved; the message is the tool's own reason (never the server's words)."""
+
+
+def _font_file_name(url, fmt):
+    """The saved name: the URL path's last part (percent-decoded; / and \\ both separate), every character outside
+    [A-Za-z0-9._-] as '-', no '..' and no leading dot; 'site-font' when nothing is left; .<format> added when the
+    name has no font extension."""
+    try:
+        path = urllib.parse.urlsplit(url).path
+    except ValueError:
+        path = ""
+    last = re.split(r"[/\\]", urllib.parse.unquote(path))[-1]
+    name = re.sub(r"\.{2,}", ".", re.sub(r"[^A-Za-z0-9._-]", "-", last)).lstrip(".")
+    if not re.search(r"[A-Za-z0-9]", name):
+        name = "site-font"
+    if fmt and not re.search(r"\.(woff2?|ttf|otf)$", name, re.I):
+        name += f".{fmt}"
+    if len(name) > 100:
+        stem, dot, ext = name.rpartition(".")
+        name = (stem[:90] + dot + ext) if dot and len(ext) <= 8 else name[:100]
+    return name
+
+
+def _fetch_font(url, page_url):
+    """The font file's bytes: http(s) with typelib's verifying TLS context (whatever --ignore-cert-errors said to
+    the browser), 20 s, at most 5 MB, no https -> http redirect; a file: URL only from a local page and inside its
+    folder. Raises _FontRefused with the tool's reason."""
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme == "file":
+        try:
+            page = urllib.parse.urlsplit(page_url or "")
+            if page.scheme.lower() != "file":
+                raise _FontRefused("a file: URL from a remote page")
+            folder = os.path.dirname(os.path.realpath(urllib.request.url2pathname(page.path)))
+            path = os.path.realpath(urllib.request.url2pathname(urllib.parse.urlsplit(url).path))
+        except ValueError:
+            raise _FontRefused("unreadable file: URL") from None
+        if not path.startswith(folder + os.sep):
+            raise _FontRefused("file: outside the local page folder")
+        if not os.path.isfile(path):
+            raise _FontRefused("file not found")
+        if os.path.getsize(path) > FONT_MAX_BYTES:
+            raise _FontRefused("larger than 5 MB")
+        with open(path, "rb") as fh:
+            return fh.read()
+    if scheme not in ("http", "https"):
+        raise _FontRefused("not an http(s) or file URL")
+    import ssl
+    from typelib import https_context, USER_AGENT
+
+    class Redirects(urllib.request.HTTPRedirectHandler):
+        max_redirections = 5
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not re.match(r"^https?://", newurl, re.I):
+                raise _FontRefused("redirected to another scheme")
+            if req.full_url.lower().startswith("https:") and not newurl.lower().startswith("https:"):
+                raise _FontRefused("redirected from https to http")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=https_context()), Redirects())
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
+    try:
+        with opener.open(req, timeout=FONT_TIMEOUT) as resp:
+            size = resp.headers.get("content-length")
+            if size and size.isdigit() and int(size) > FONT_MAX_BYTES:
+                raise _FontRefused("larger than 5 MB")
+            chunks, total = [], 0
+            while total <= FONT_MAX_BYTES:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            body = b"".join(chunks)
+    except urllib.error.HTTPError as e:
+        raise _FontRefused(f"HTTP {e.code}") from None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLCertVerificationError):
+            raise _FontRefused("TLS certificate not trusted") from None
+        if isinstance(e.reason, TimeoutError):
+            raise _FontRefused(f"timed out after {FONT_TIMEOUT} s") from None
+        raise _FontRefused("connection failed") from None
+    except ssl.SSLCertVerificationError:
+        raise _FontRefused("TLS certificate not trusted") from None
+    except TimeoutError:
+        raise _FontRefused(f"timed out after {FONT_TIMEOUT} s") from None
+    except (OSError, ValueError):
+        raise _FontRefused("connection failed") from None
+    if len(body) > FONT_MAX_BYTES:
+        raise _FontRefused("larger than 5 MB")
+    if not body:
+        raise _FontRefused("empty response")
+    return body
+
+
+def _save_font(work, name, url, body):
+    """WORK/source/fonts/<name> and its line in NOTICE.txt (a line for the same name is replaced)."""
+    folder = os.path.join(work, "source", "fonts")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name), "wb") as fh:
+        fh.write(body)
+    notice = os.path.join(folder, "NOTICE.txt")
+    try:
+        with open(notice, encoding="utf-8") as fh:
+            old = [ln for ln in fh.read().splitlines() if ln and not ln.startswith(f"{name}: ")]
+    except OSError:
+        old = []
+    with open(notice, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(old + [FONT_NOTICE.format(name=name, url=url)]) + "\n")
+
+
+def source_proposal(work: str, extract: dict, download=True) -> dict:
+    """What site extract proposes as sources for a refresh: the body face's first file (else the heading's),
+    saved as WORK/source/fonts/<safe name> with NOTICE.txt when download, and the palette (primary, then accent;
+    a repeated colour dropped, at most 5). line: the brand.py init flags for what was really kept, or None.
+    {"type": {"path", "family", "url"} | None, "palette": [hex], "line": str | None, "notes": [str]}"""
+    roles = (extract or {}).get("roles") or {}
+    palette = []
+    for k in ("primary", "accent"):
+        v = roles.get(k)
+        if isinstance(v, str) and _HEX6.match(v) and (not palette or palette[-1].lower() != v.lower()):
+            palette.append(v)
+    palette = palette[:5]
+    files = [f for f in (((extract or {}).get("fonts") or {}).get("files") or [])
+             if isinstance(f, dict) and isinstance(f.get("url"), str)]
+    pick = next((f for f in files if f.get("role") == "body"), None) or \
+        next((f for f in files if f.get("role") == "heading"), None)
+    typ, notes = None, []
+    if pick:
+        name = _font_file_name(pick["url"], pick.get("format"))
+        try:
+            if download:
+                _save_font(work, name, pick["url"], _fetch_font(pick["url"], (extract or {}).get("url")))
+            typ = {"path": f"source/fonts/{name}", "family": pick.get("family"), "url": pick["url"]}
+        except _FontRefused as e:
+            notes.append(f"the site's font file could not be saved ({e})")
+        except OSError:
+            notes.append("the site's font file could not be saved (could not write it)")
+    flags = ([f"--state type=refresh --source type={typ['path']}"] if typ else []) + \
+        ([f"--source palette={','.join(palette)}"] if palette else [])
+    return {"type": typ, "palette": palette, "line": " ".join(flags) or None, "notes": notes}
+
+
+def _proposal_lines(prop):
+    """The source: line (no page text: the saved file's name is reduced to safe characters), the note when the
+    font was not saved, and the init: line with the flags."""
+    parts = ([f"type -> {prop['type']['path']} (from the site; licence not known)"] if prop["type"] else []) + \
+        ([f"palette {','.join(prop['palette'])}"] if prop["palette"] else [])
+    lines = [f"source: {' · '.join(parts)}"] if parts else []
+    lines += [f"note: {n}" for n in prop["notes"]]
+    if prop["line"]:
+        lines.append(f"init: {prop['line']}  (add to brand.py init; --force if the folder exists)")
+    return lines
+
+
+def _proposal_json(prop):
+    """The proposal as --json prints it on stdout: the family name and the URL the page chose sit under
+    untrusted_text, as in extract.json; type keeps only the saved path."""
+    typ = prop["type"]
+    return {"type": {"path": typ["path"]} if typ else None, "palette": prop["palette"], "line": prop["line"],
+            "notes": prop["notes"],
+            "untrusted_text": {"family": typ.get("family"), "url": typ.get("url")} if typ else {}}
+
+
 def _site_extract(args, work, url):
     out = os.path.join(work, "site")
     os.makedirs(out, exist_ok=True)
@@ -865,8 +1042,9 @@ def _site_extract(args, work, url):
     for n in (ex.get("notes") or [])[1 if ex.get("status") == "empty" else 0:][:3]:
         lines.append("note: " + n[:170])
     lines.append(f"shots: {out}/current/(desktop|mobile|full|header).png")
-    print(_cap(lines, args.full), file=_human_out(args))
-    return os.path.join(out, "extract.json")
+    proposal = source_proposal(work, ex)
+    print(_cap(lines, args.full, tail=_proposal_lines(proposal)), file=_human_out(args))
+    return os.path.join(out, "extract.json"), proposal
 
 
 def _site_competitors(args, work, urls):
@@ -1042,21 +1220,24 @@ def _human_out(args):
     return sys.stderr if getattr(args, "json", False) else sys.stdout
 
 
-def _site_json(args, code, path, gates):
+def _site_json(args, code, path, gates, **extra):
     if getattr(args, "json", False):
-        print(json.dumps({"ok": code == 0, "action": args.action, "path": path, "gates": gates}, ensure_ascii=False))
+        print(json.dumps({"ok": code == 0, "action": args.action, "path": path, "gates": gates, **extra},
+                         ensure_ascii=False))
     return code
 
 
 def cli_site(args):
     """brand.py site extract WORK URL | competitors WORK URL... | apply WORK [URL|mock[:t1,t2]] [--sets A,B]
-    (extract and apply also take URL WORK). --json: {ok, action, path, gates} on stdout, the summary on stderr."""
+    (extract and apply also take URL WORK). --json: {ok, action, path, gates} on stdout (extract adds proposal, see
+    source_proposal), the summary on stderr."""
     if colorlib is not None and hasattr(colorlib, "setup_utf8_console"):
         colorlib.setup_utf8_console()
     work, urls = split_targets(args.action, args.targets)
     work = os.path.abspath(work)
     if args.action == "extract":
-        return _site_json(args, 0, _site_extract(args, work, urls[0]), 0)
+        path, proposal = _site_extract(args, work, urls[0])
+        return _site_json(args, 0, path, 0, proposal=_proposal_json(proposal))
     if args.action == "competitors":
         return _site_json(args, 0, _site_competitors(args, work, urls), 0)
     url = urls[0] if urls else None

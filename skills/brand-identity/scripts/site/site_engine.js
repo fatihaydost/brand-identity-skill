@@ -392,6 +392,59 @@ function pageExtract(arg) {
     }
     fonts.roles = roles;
   }
+  // the web font files of the body and heading families (a site font kept or refreshed starts from its file):
+  // @font-face src URLs (resolved here, against the sheet), best format first, http(s) and file: only; a sheet the
+  // page does not let us read (CORS) falls back to the font files the page loaded, given to a family the page
+  // loaded when the file's name holds the family's name, else skipped
+  {
+    const first = s => (s || '').split(',')[0].trim().replace(/^["']|["']$/g, '');
+    const key = s => String(s || '').replace(/^["']|["']$/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = [['body', first(fonts.paragraph || fonts.body)], ['heading', first(fonts.heading)]].filter(([, f]) => key(f));
+    const roleOf = fam => (want.find(([, f]) => key(f) === key(fam)) || [])[0] || null;
+    const RANK = ['woff2', 'woff', 'ttf', 'otf'];
+    const HINT = { woff2: 'woff2', woff: 'woff', truetype: 'ttf', opentype: 'otf' };
+    const extOf = u => { const m = /\.([a-z0-9]+)$/i.exec(u.pathname); return m ? m[1].toLowerCase() : ''; };
+    const files = [], seen = new Set();
+    const add = (fam, role, raw, base, hint) => {
+      let u; try { u = new URL(raw, base); } catch { return; }
+      if (!/^(https?|file):$/.test(u.protocol)) return;  // data:, blob: and the rest are not files to save
+      const h = (hint || '').toLowerCase().replace(/-variations$/, '');
+      const format = hint ? HINT[h] : (RANK.includes(extOf(u)) ? extOf(u) : null);
+      if (format === undefined || (!hint && /^(eot|svgz?)$/.test(extOf(u)))) return;  // a format no kit tool reads
+      if (seen.has(role + ' ' + u.href)) return;
+      seen.add(role + ' ' + u.href);
+      files.push({ family: cleanId(fam), role, url: u.href, format });
+    };
+    const SRC = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]*))\s*\)(?:\s*format\(\s*["']?([^"')]*)["']?\s*\))?/g;
+    let unreadable = false;
+    const walk = (rules, base) => {
+      for (const r of rules) {
+        if (r.type === CSSRule.FONT_FACE_RULE) {
+          const fam = r.style.getPropertyValue('font-family').trim().replace(/^["']|["']$/g, ''), role = roleOf(fam);
+          if (!role) continue;
+          for (const m of r.style.getPropertyValue('src').matchAll(SRC)) add(fam, role, (m[1] ?? m[2] ?? m[3] ?? '').replace(/\\(.)/g, '$1'), base, m[4]);
+        } else if (r.type === CSSRule.IMPORT_RULE) {
+          if (r.styleSheet) sheet(r.styleSheet);
+        } else if (r.cssRules) walk(r.cssRules, base);
+      }
+    };
+    const sheet = s => { let rules; try { rules = s.cssRules; } catch { rules = null; } if (!rules) { unreadable = true; return; } walk(rules, s.href || document.baseURI); };
+    for (const s of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) sheet(s);
+    if (unreadable) {
+      const loaded = [...new Set(faceFamilies.map(f => f.replace(/^["']|["']$/g, '')))].filter(f => roleOf(f) && key(f));
+      for (const e of performance.getEntriesByType('resource')) {
+        let u; try { u = new URL(e.name); } catch { continue; }
+        if (!RANK.includes(extOf(u))) continue;
+        let last = u.pathname.split('/').pop() || '';
+        try { last = decodeURIComponent(last); } catch { /* keep it encoded */ }
+        const name = key(last.replace(/\.[a-z0-9]+$/i, ''));
+        const fam = loaded.find(f => name.includes(key(f)));
+        if (fam) add(fam, roleOf(fam), e.name, document.baseURI, null);
+      }
+    }
+    files.sort((a, b) => (a.format ? RANK.indexOf(a.format) : 4) - (b.format ? RANK.indexOf(b.format) : 4));
+    fonts.files = files.slice(0, 4);
+  }
 
   // logo: img / svg / text / css-background candidates near the top, scored (logoFinder)
   let logo = null;

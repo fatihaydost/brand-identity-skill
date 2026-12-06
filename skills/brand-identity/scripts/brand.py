@@ -157,7 +157,8 @@ def _print_json(args, code, **fields):
 # ---------------------------------------------------------------- init
 
 def _source_path(comp, val, work):
-    """--source value -> path relative to the work folder. palette=#hex,#hex writes a locked partial palette."""
+    """--source value -> a path: absolute, or relative to the current folder, else to the work folder (absolute in
+    the brief). palette=#hex,#hex writes a locked partial palette (source/palette-kept.json)."""
     if comp == "palette" and val.strip().startswith("#"):
         hexes = [h.strip() for h in val.split(",") if h.strip()]
         names = ("Primary", "Accent", "Ground", "Extra 1", "Extra 2")
@@ -171,6 +172,8 @@ def _source_path(comp, val, work):
             fh.write("\n")
         return "source/palette-kept.json"
     p = os.path.abspath(os.path.expanduser(val))
+    if not os.path.exists(p) and not os.path.isabs(os.path.expanduser(val)):
+        p = os.path.abspath(os.path.join(work, val))  # e.g. source/fonts/x.woff2, saved there by site extract
     if not os.path.exists(p):
         _fail(f"--source {comp}: {val} not found")
     return p

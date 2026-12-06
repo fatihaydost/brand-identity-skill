@@ -692,7 +692,11 @@ def cmd_extract(S, url, out, mode="light", quiet=False, dark="auto"):
                           "editing \"roles\"), then set \"rolesConfirmed\": true."}
         result.update(built)
         logo = dict(raw["logo"], src=clean_url(raw["logo"].get("src"))) if truthy(raw.get("logo")) else raw.get("logo", UNDEFINED)
-        result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": raw.get("fonts", UNDEFINED),
+        fonts = raw.get("fonts", UNDEFINED)
+        if isinstance(fonts, dict) and isinstance(fonts.get("files"), list):  # page-chosen URLs, kept like the logo's
+            kept = [dict(f, url=clean_url(f.get("url"))) for f in fonts["files"]]
+            fonts = dict(fonts, files=[f for f in kept if f["url"] and not f["url"].startswith("data:")])
+        result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": fonts,
                        "logo": logo, "favicon": clean_url(raw.get("favicon", UNDEFINED)),
                        "signals": raw.get("signals", UNDEFINED),
                        "untrusted_text": dict(raw.get("untrusted_text") or {}, final_url=raw["url"]),
