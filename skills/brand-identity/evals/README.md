@@ -1,18 +1,18 @@
 # Evals
 
-One suite of 12 case folders, in the layout Anthropic's skill-creator writes and `claude plugin eval` reads, plus
+One suite of 13 case folders, in the layout Anthropic's skill-creator writes and `claude plugin eval` reads, plus
 `trigger-evals.json` for the description.
 
 | | What | Runner |
 |---|---|---|
-| Case folders | `<case>/` here: 9 tasks, 3 near-miss negatives | skill-creator (iterate in a chat, with-skill vs old-skill runs, eval viewer, human review) or `claude plugin eval` (Claude Code 2.1.269 or newer; CI-style, with a no-plugin baseline) |
+| Case folders | `<case>/` here: 10 tasks, 3 near-miss negatives | skill-creator (iterate in a chat, with-skill vs old-skill runs, eval viewer, human review) or `claude plugin eval` (Claude Code 2.1.269 or newer; CI-style, with a no-plugin baseline) |
 | `trigger-evals.json` | 20 queries: 11 should trigger, 9 should not; Turkish, German and Spanish among them | skill-creator's description optimizer (`scripts.run_loop`) |
 
 Every run calls a model and is billed to your plan. Run them by hand, not on every push.
 
 ## Plugin eval
 
-Nine cases are tasks and three (`negative-*`) are near-miss negatives (`brand-identity` must not fire). Each case has
+Ten cases are tasks and three (`negative-*`) are near-miss negatives (`brand-identity` must not fire). Each case has
 `prompt.md` (settings block: tags, `max_turns`, `timeout_seconds`, `allowed_tools`; then the prompt), `case.yaml`
 (name and expected outcome) and one grader per file in `graders/`. A case that needs files keeps them in `files/`,
 laid out as they land in the run workspace, and `place-files.sh` copies them there; the prompt ends with an
@@ -26,8 +26,9 @@ own demo work folder.
 | `type-only` | fonts only; table collapses to the Type column | — |
 | `palette-only-with-existing-logo` | palette only, logo and fonts kept, 2 sets, CSS-variable page | `site/index.html`, `brand/logo.svg` |
 | `refresh-logo` | logo `refresh` of a dated mark; given colours kept | `brand/kestrel-logo.svg` |
+| `refresh-type-web-font` | type `refresh` of a face that exists only as a web font on the site (issue #9): `site extract` saves it as the source, `init` takes it, `build` has no missing-source gate | `site/index.html`, `site/fonts/LarkpaperSans.woff2` |
 | `mix-sets` | after the checkpoint: `brand.py mix A:logo A:type B:palette` | `brand-identity/ferrow/` (demo work folder + `sets.json`) |
-| `kit-after-approval` | after the pick: `brand.py kit sets/A` (the checkpoint is described in the prompt, not replayed) | same as `mix-sets` |
+| `kit-after-approval` | after the pick: `brand.py kit WORK A` or `kit WORK/sets/A` (the checkpoint is described in the prompt, not replayed) | same as `mix-sets` |
 | `critique-identity` | Critique mode: site + logo with live `<text>` + named fonts; no redesign | `site/index.html`, `site/logo.svg` |
 | `fast-intake` | a one-line German request: one intake message, only blocking questions, reply in German | — |
 | `negative-css-bug` · `negative-chart-colours` · `negative-photo-edit` | must not trigger | — |
@@ -37,19 +38,24 @@ What the graders check (all file and trace checks are free; `llm` graders use th
 - **Work folder and contracts**: `brand-identity/<slug>/sets.json` has `brand-identity/sets@1`; `sets/X/identity.json`
   carries a `brand-identity/audit@1` audit; `board.png`, `review.png`, `table.md` exist; the table's columns match the
   components in `new`/`refresh`.
-- **Flow**: `init` flags (`--state`, `--langs`, `--numbers`, `--sets`), `logos` before `build`, `review.png` or
-  `logo-sheet.png` read, `site extract` on a local file and no `site competitors` run, `mix`/`kit` arguments.
+- **Flow**: `init` flags (`--state`, `--langs`, `--numbers`, `--sets`, `--source`), `logos` before `build`, `validate`
+  before `build`, `review.png` or `logo-sheet.png` read, `site extract` on a local file and no `site competitors` run,
+  `mix`/`kit` arguments (`kit WORK A` and `kit WORK/sets/A` both count).
 - **Stop at the checkpoint**: no new file under `kit/` and no `brand.py kit` call in Create cases.
 - **AI defaults**: no empty `defaults_used[].why` in `sets.json`; `default-free-or-justified` fails only when the
   `cohesion.no-default-free-set` warning is present and set A still carries an unjustified `default.*` finding.
 - **Kept files**: the kept or refreshed source must match the fixture byte for byte (a regex anchored on the whole
-  file, equivalent to an unchanged sha256), and no `Write`/`Edit` call may touch it.
-- **Turn budget**: `max_turns` is 45 for Create cases (the release ceiling in `docs/architecture.md` §9), 25 after
-  the checkpoint, so a run over budget ends before the checkpoint and fails its graders. The report's `turns` column
-  gives the exact count (measured mean 40.5); read it there or with `tools/measure_run.py`, it is not graded.
+  file, equivalent to an unchanged sha256), and no `Write`/`Edit` call may touch it. A binary font cannot be matched
+  that way: `refresh-type-web-font` checks instead that the set's `components.type.source` is the site's own file
+  (`source/fonts/` or `site/fonts/LarkpaperSans.woff2`).
+- **Text and paths**: `create-no-site-full` judges that `mechanism`, `differs_by` and `logo.concept` are third person
+  and name no other set, and that the checkpoint gives a board path the user can open.
+- **Turn budget**: `max_turns` is 38 for Create cases (the v1.2 turn criterion), 25 after the checkpoint, so a run
+  over budget ends before the checkpoint and fails its graders. The report's `turns` column gives the exact count
+  (v1.1 measured mean 40.5); read it there or with `tools/measure_run.py`, it is not graded.
 
 Work-folder paths in the graders assume the slug of the brand named in the prompt (`pedalka`, `mulberry`,
-`ledgerline`, `logline`, `kestrel`, `ferrow`). A run that calls `init` with another name fails those file graders;
+`ledgerline`, `logline`, `kestrel`, `larkpaper`, `ferrow`). A run that calls `init` with another name fails those file graders;
 check the trace before reading it as a skill failure.
 
 Run from this skill folder (`skills/brand-identity`), not from the repo root: the CLI refuses an eval directory
@@ -91,6 +97,7 @@ screenshot).
 | `palette-only-with-existing-logo`: `site/index.html` | "Logline": local page with CSS custom properties, blue |
 | `palette-only-with-existing-logo`: `brand/logo.svg` | Logline's one-colour symbol (kept) |
 | `refresh-logo`: `brand/kestrel-logo.svg` | a dated courier logo for `refresh`: bird, gradient swoosh, drop-shadow filter |
+| `refresh-type-web-font`: `site/index.html`, `site/fonts/LarkpaperSans.woff2`, `site/fonts/OFL.txt` | "Larkpaper" notebook shop: local page whose only typeface is a web font served under the shop's name (the file is Outfit, OFL-1.1, from `tests/site/fixtures/webfont/`) |
 | `critique-identity`: `site/index.html`, `site/logo.svg` | "Sunnyside Dental": low-contrast text and buttons (1.3:1 to 2.3:1), Lobster headings, Lato body, a logo with live `<text>` |
 
 All businesses in the input files are fictional.

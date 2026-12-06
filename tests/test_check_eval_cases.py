@@ -101,7 +101,7 @@ class CheckEvalCases(unittest.TestCase):
     def test_cli_exit_codes(self):
         clean = subprocess.run([sys.executable, SCRIPT, EVALS], capture_output=True, text=True)
         self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
-        self.assertIn("12 cases ok", clean.stdout)
+        self.assertIn("13 cases ok", clean.stdout)
         evals = self.copy_cases()
         drop_schema_version(evals)
         broken = subprocess.run([sys.executable, SCRIPT, evals], capture_output=True, text=True)
