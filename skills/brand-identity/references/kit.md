@@ -1,12 +1,12 @@
 # Kit
 
-The guideline kit for the chosen set (`brand.py kit SET_DIR [--full]`), and where professionals look for
-precedent. Read after the user's pick. Tags: `[strong]` `[limited]` `[practice]`.
+The guideline kit for the chosen set (`brand.py kit WORK X [--full]`, `--only`/`--skip a,b` for
+parts), and where professionals look for precedent. Tags: `[strong]` `[limited]` `[practice]`.
 
 ## Anatomy
 The order has barely changed in 50 years: idea → logo (rationale, versions, clear space, minimum size, on colour,
 misuse) → colour (codes, proportions, approved pairs) → type (families, hierarchy, fallback) → grid → applications
-→ files. Consistent across the eight guides below. `[practice]`
+→ files. `[practice]`
 
 | Guide | Worth copying |
 |---|---|
@@ -24,7 +24,8 @@ Three lessons: **clear space comes from the mark's own part** (cap height, a let
 social avatar, dark mode, share of frame. `[practice]`
 
 ## Pages (v1 minimum, one job each)
-1 Cover · 2 Brand idea (mechanism, axes, three words) · 3 Logo: primary, construction, clear-space grid ·
+1 Cover · 2 Brand idea (mechanism, axes, three words; printed as written) · 3 Logo: primary, construction,
+clear-space grid ·
 4 Versions + minimum sizes · 5 Logo on colour (2×2) + 4–6 misuses · 6 Colour: proportion bands, 80/50/20
 tints, HEX/RGB/OKLCH, Lab D50, "ask your printer for CMYK/Pantone with their profile" · 7 Type: roles, weight
 columns, giant "Aa", scale, features, licence line, embed code · 8 Applications: business card, avatar, site
