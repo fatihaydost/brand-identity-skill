@@ -8,7 +8,8 @@ README.md) are not. Per case:
   name        ^[a-z][a-z0-9-]*$ and not a reserved word (results, mocks, node_modules, files, true, false, null)
   prompt.md   starts with a --- settings block, keys within tags/max_turns/timeout_seconds/allowed_tools, body not empty
   case.yaml   schema_version "1.1", name = folder name, expected_outcome filled
-  graders/    at least one *.md, each with a --- block; type: llm needs focus: trace and weight: 1; a type: regex
+  graders/    at least one *.md, each with a --- block; type: llm needs a focus (trace, last_message,
+              files or { source: file, path }) and weight: 1; a type: regex
               pattern must compile with Python's re
   scaffold    files/ needs context.scaffold_script: place-files.sh; a named scaffold_script must exist
 --scaffold also runs each scaffold_script with bash in a temporary folder (60 s limit): the files on the prompt's
@@ -233,8 +234,9 @@ def check_case(case, scaffold):
                 problems.append(f"graders/{grader}: regex pattern does not compile: {exc}")
                 continue
         graders.append((grader, settings))
-        if settings.get("type") == "llm" and (settings.get("focus") != "trace" or settings.get("weight") != 1):
-            problems.append(f"graders/{grader}: llm block needs focus: trace and weight: 1")
+        if settings.get("type") == "llm" and (not llm_focus_ok(settings.get("focus")) or settings.get("weight") != 1):
+            problems.append(f"graders/{grader}: llm block needs a focus ({' | '.join(LLM_FOCUS)} | "
+                            "{ source: file, path: … }) and weight: 1")
 
     context = meta.get("context")
     script = context.get("scaffold_script") if isinstance(context, dict) else None
@@ -245,6 +247,17 @@ def check_case(case, scaffold):
     elif script and scaffold:
         problems.extend(check_scaffold(case, script, body, graders))
     return problems
+
+
+LLM_FOCUS = ("trace", "last_message", "files")
+
+
+def llm_focus_ok(focus):
+    """The focus values `claude plugin eval` takes for an llm grader: a named source or one file of the run."""
+    if isinstance(focus, dict):
+        return focus.get("source") == "file" and isinstance(focus.get("path"), str) and bool(focus["path"]) \
+            and set(focus) == {"source", "path"}
+    return focus in LLM_FOCUS
 
 
 def check(evals_dir, scaffold=False):

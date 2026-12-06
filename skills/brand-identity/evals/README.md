@@ -33,13 +33,14 @@ own demo work folder.
 | `fast-intake` | a one-line German request: one intake message, only blocking questions, reply in German | — |
 | `negative-css-bug` · `negative-chart-colours` · `negative-photo-edit` | must not trigger | — |
 
-What the graders check (all file and trace checks are free; `llm` graders use the judge model):
+What the graders check (all file and trace checks are free; `llm` graders use the judge model and read the final
+message, `focus: last_message`, or the one file they name):
 
 - **Work folder and contracts**: `brand-identity/<slug>/sets.json` has `brand-identity/sets@1`; `sets/X/identity.json`
   carries a `brand-identity/audit@1` audit; `board.png`, `review.png`, `table.md` exist; the table's columns match the
   components in `new`/`refresh`.
 - **Flow**: `init` flags (`--state`, `--langs`, `--numbers`, `--sets`, `--source`), `logos` before `build`, `validate`
-  before `build`, `review.png` or `logo-sheet.png` read, `site extract` on a local file and no `site competitors` run,
+  before `build` (in `create-no-site-full`, `brand.py` called directly or through a shell function, alias or variable), `review.png` or `logo-sheet.png` read, `site extract` on a local file and no `site competitors` run,
   `mix`/`kit` arguments (`kit WORK A` and `kit WORK/sets/A` both count).
 - **Stop at the checkpoint**: no new file under `kit/` and no `brand.py kit` call in Create cases.
 - **AI defaults**: no empty `defaults_used[].why` in `sets.json`; `default-free-or-justified` fails only when the

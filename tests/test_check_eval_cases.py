@@ -1,5 +1,7 @@
 """tools/check_eval_cases.py: the skill-creator eval case folders keep the layout the runners read."""
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,7 +43,7 @@ def empty_expected_outcome(evals):
 
 
 def drop_llm_focus(evals):
-    edit(os.path.join(evals, "create-site-keep-logo", "graders", "checkpoint-message.md"), "focus: trace\n", "")
+    edit(os.path.join(evals, "create-site-keep-logo", "graders", "checkpoint-message.md"), "focus: last_message\n", "")
 
 
 def drop_scaffold_script(evals):
@@ -51,6 +53,11 @@ def drop_scaffold_script(evals):
 def broken_regex(evals):
     edit(os.path.join(evals, "create-site-keep-logo", "graders", "sets-json-schema.md"),
          "pattern: '\"schema\"", "pattern: '(\"schema\"")
+
+
+def bad_llm_focus(evals):
+    edit(os.path.join(evals, "create-site-keep-logo", "graders", "checkpoint-message.md"), "focus: last_message\n",
+         "focus: transcript\n")
 
 
 def bad_case_name(evals):
@@ -87,6 +94,7 @@ class CheckEvalCases(unittest.TestCase):
             (drop_schema_version, "case.yaml"),
             (empty_expected_outcome, "expected_outcome"),
             (drop_llm_focus, "llm block"),
+            (bad_llm_focus, "llm block"),
             (drop_scaffold_script, "scaffold"),
             (bad_case_name, "case name"),
             (broken_regex, "does not compile"),
@@ -107,6 +115,83 @@ class CheckEvalCases(unittest.TestCase):
         broken = subprocess.run([sys.executable, SCRIPT, evals], capture_output=True, text=True)
         self.assertEqual(broken.returncode, 1, broken.stdout + broken.stderr)
         self.assertIn("case.yaml", broken.stdout)
+
+
+    def test_llm_focus_forms(self):
+        for focus in ("trace", "files", "{ source: file, path: brand-identity/x/sets.json }"):
+            with self.subTest(focus):
+                evals = self.copy_cases()
+                edit(os.path.join(evals, "create-site-keep-logo", "graders", "checkpoint-message.md"),
+                     "focus: last_message\n", f"focus: {focus}\n")
+                self.assertEqual(cec.check(evals), [])
+
+
+CREATE = os.path.join(EVALS, "create-no-site-full", "graders")
+BRAND = "python3 /skill/scripts/brand.py"
+
+
+def grader_patterns(name):
+    """The input_match patterns of one tool_used or tool_order grader of create-no-site-full."""
+    with open(os.path.join(CREATE, name + ".md"), encoding="utf-8") as fh:
+        settings = cec.front(fh.read())[0]
+    if settings["type"] == "tool_used":
+        return [settings["input_match"]]
+    return [settings["before"]["input_match"], settings["after"]["input_match"]]
+
+
+def forms(command):
+    """The CLI tests input_match against the tool input: the raw command or its JSON form, so both must agree."""
+    return command, json.dumps({"command": command, "description": "run it"})
+
+
+class BrandCommandGraders(unittest.TestCase):
+    """build-ran, logos-ran, logos-before-build and validate-before-build accept brand.py called directly or
+    through a shell function, an alias or a variable, and only for the command they name."""
+
+    def pattern(self, command):
+        names = {"build": ("build-ran", 0), "logos": ("logos-ran", 0), "validate": ("validate-before-build", 0)}
+        grader, index = names[command]
+        found = grader_patterns(grader)[index]
+        self.assertTrue(all(found == p for g in ("build-ran", "logos-before-build", "validate-before-build")
+                            for p in grader_patterns(g) if p.endswith(command + r"\b")), "graders disagree")
+        return found
+
+    def test_accepted_forms(self):
+        for command in ("build", "logos", "validate"):
+            pattern = self.pattern(command)
+            for text in (
+                f"{BRAND} {command} brand-identity/pedalka",
+                f'python3 "/skill/scripts/brand.py" {command} .',
+                f'b(){{ {BRAND} "$@"; }}; b {command} . 2>&1 | tail -40',
+                f'b() {{ {BRAND} "$@"; }}\ncd w && b {command} .',
+                f'b(){{ {BRAND} "$@"; }}; b validate . && b logos . && b {command} .',
+                f'cat > sets.json <<EOF\n{{}}\nEOF\nb(){{ {BRAND} "$@"; }}; b {command} .',
+                f"alias bi='{BRAND}'; bi {command} .",
+                f"cd w\nalias bi='{BRAND}'\nbi {command} .",
+                f'cd w\nB="{BRAND}"\n$B {command} .',
+                f'B="{BRAND}"; $B {command} .',
+                f'B="{BRAND}"; ${{B}} {command} .',
+            ):
+                with self.subTest(command=command, text=text):
+                    for form in forms(text):
+                        self.assertTrue(re.search(pattern, form), form)
+
+    def test_rejected_forms(self):
+        for command in ("build", "logos", "validate"):
+            pattern = self.pattern(command)
+            other = "fonts" if command != "fonts" else "check"
+            for text in (
+                f"{BRAND} {other} --help",
+                f'b(){{ {BRAND} "$@"; }}; b {other} . ; echo {command}',
+                f'b(){{ python3 other.py "$@"; }}; b {command} .',
+                f'b(){{ {BRAND} "$@"; }}; ls -b {command}',
+                f'b(){{ {BRAND} "$@"; }}; web {command}',
+                f"npm run {command}",
+                f'B="{BRAND}"; $C {command} .',
+            ):
+                with self.subTest(command=command, text=text):
+                    for form in forms(text):
+                        self.assertFalse(re.search(pattern, form), form)
 
 
 if __name__ == "__main__":
