@@ -278,10 +278,10 @@ it in brief.json (an edit in identity.json is overwritten by the next build).
   when a package is missing and uv is found it re-runs the same command through `uv run --no-project
   --with-requirements requirements.txt` (cached, isolated, never installed into the user's Python; a first `uv run`
   probes the imports, isolated (`python -I`, so the current folder is not on the import path), and an offline
-  failure there is reported, not fatal); else it uses the venv at
-  `${XDG_CACHE_HOME:-~/.cache}/brand-identity/venv` when present. `BRAND_IDENTITY_ENV` marks the re-run (no second
-  hop). uv is never installed by the scripts. `brand.py check` lists what is missing and prints the address of uv's
-  installation page and a pip-in-a-venv line (PEP 668 safe); no silent fallbacks.
+  failure there is reported, not fatal); else it uses the venv at `${XDG_CACHE_HOME:-~/.cache}/brand-identity/venv`
+  when present. `BRAND_IDENTITY_ENV` marks the re-run (no second hop). uv is never installed by the scripts.
+  `brand.py check` lists what is missing and prints the address of uv's installation page and a pip-in-a-venv line
+  (PEP 668 safe); no silent fallbacks.
 - Every command: `--help` with examples; stdout ≤ 1.2 KB by default (`--full`, `--json`); diagnostics → stderr;
   non-zero exit on failure; UTF-8 console fix.
 - Network only for fonts (Google Fonts CSS/files, GitHub raw google/fonts) and site work; cache under

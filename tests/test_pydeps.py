@@ -23,7 +23,7 @@ FAKE_UV = textwrap.dedent("""\
         fh.write(" ".join(sys.argv[1:]) + "\\n")
     args = sys.argv[1:]
     cmd = args[args.index("python") + 1:]
-    if cmd[:1] == ["-I"]:
+    while cmd[:1] != ["-c"] and cmd[:1] and cmd[0].startswith("-"):
         cmd = cmd[1:]
     if cmd[:1] == ["-c"]:
         sys.exit(0)
@@ -124,7 +124,8 @@ SHADOW = textwrap.dedent("""\
     """)
 
 
-@unittest.skipUnless(shutil.which("uv"), "uv not found")
+@unittest.skipUnless(shutil.which("uv") and os.environ.get("BI_NETWORK_TESTS") == "1",
+                     "needs uv and BI_NETWORK_TESTS=1")
 class RealProbe(unittest.TestCase):
     def test_probe_never_imports_from_the_current_folder(self):
         tmp = tempfile.mkdtemp()
