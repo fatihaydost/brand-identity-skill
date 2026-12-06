@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Security: the dependency probe no longer imports from the current folder.** The import check that runs before
+  the first `uv run` now starts Python isolated (`-I`), so a file in your project named like a standard module
+  (`timeit.py`, `calendar.py`, ...) is neither run nor able to make the check fail.
 - **Contract errors in one run:** `build` and `logos` report every contract problem of identity.json, sets.json
   and brief.json at once, one line per problem, instead of stopping at the first one.
 - **`brief.json` is checked and applied:** the brief is validated, and a component mode or source edited by hand in

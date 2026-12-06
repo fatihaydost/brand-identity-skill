@@ -1,10 +1,12 @@
 """pydeps: entry scripts fetch their Python packages through uv (or the fallback venv) instead of a manual pip install."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -21,6 +23,8 @@ FAKE_UV = textwrap.dedent("""\
         fh.write(" ".join(sys.argv[1:]) + "\\n")
     args = sys.argv[1:]
     cmd = args[args.index("python") + 1:]
+    while cmd[:1] != ["-c"] and cmd[:1] and cmd[0].startswith("-"):
+        cmd = cmd[1:]
     if cmd[:1] == ["-c"]:
         sys.exit(1 if os.environ.get("FAKE_UV_PROBE_FAILS") else 0)
     sys.exit(subprocess.run([sys.executable, *cmd]).returncode)
@@ -106,6 +110,15 @@ class Hop(unittest.TestCase):
         self.assertIn("-c", calls[0])
         self.assertTrue(calls[1].endswith(f"python {self.script} a b c"), calls[1])
         self.assertIn("--no-project", calls[1])
+
+    def test_import_probe_runs_python_isolated(self):
+        with mock.patch.dict(os.environ, FAKE_UV_LOG=self.log):
+            ok, err = pydeps.uv_ready(os.path.join(self.tmp, "uv"))
+        self.assertEqual((ok, err), (True, None))
+        with open(self.log, encoding="utf-8") as fh:
+            calls = fh.read().splitlines()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(" python -I -c import ", calls[0])
 
     def test_without_uv_or_venv_the_script_runs_as_is(self):
         r = self.run_probe(os.path.dirname(sys.executable))
@@ -200,6 +213,46 @@ class BrandHop(unittest.TestCase):
         self.assertEqual(len(again), 2, again)  # marker gone: the next heavy command probes again
         self.assertIn("-c", again[0])
 
+    def test_every_probe_through_uv_runs_python_isolated(self):
+        self.brand("build", self.work)
+        build = self.calls()
+        self.brand("check")
+        check = self.calls()
+        for probe in (build[0], check[0]):
+            self.assertIn(" python -I -c import ", probe)
+
+
+# A file in the user's folder named like a standard module fontTools imports; when imported it leaves a marker and
+# ends the interpreter, so a probe that is not isolated both shows the import and fails.
+SHADOW = textwrap.dedent("""\
+    import os
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "MARKER"), "w").close()
+    raise SystemExit(3)
+    """)
+
+
+@unittest.skipUnless(shutil.which("uv") and os.environ.get("BI_NETWORK_TESTS") == "1",
+                     "needs uv and BI_NETWORK_TESTS=1")
+class RealProbe(unittest.TestCase):
+    def test_probe_never_imports_from_the_current_folder(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "timeit.py"), "w", encoding="utf-8") as fh:
+            fh.write(SHADOW)
+        cache = os.path.join(tmp, "cache")
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        try:
+            # the probe as ensure() runs it: uv_ready, then the ready marker follows its answer
+            with mock.patch.object(pydeps, "cache_dir", return_value=cache):
+                result = pydeps.uv_ready(shutil.which("uv"))
+                pydeps._mark_ready(result[0])
+                marker = pydeps.ready_marker()
+        finally:
+            os.chdir(cwd)
+        self.assertFalse(os.path.exists(os.path.join(tmp, "MARKER")), "timeit.py in the current folder was imported")
+        self.assertEqual(os.path.exists(marker), result[0], "a failed probe must not leave a ready marker")
+        self.assertEqual(result, (True, None))
 
 if __name__ == "__main__":
     unittest.main()
