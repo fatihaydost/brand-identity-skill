@@ -92,7 +92,7 @@ def uv_ready(uv):
     (False, uv's last error line). Separate from the re-run so a failure (offline first run) is reported here."""
     probe = "import fontTools, brotli, uharfbuzz, pathops"
     try:
-        r = subprocess.run(uv_command(uv, "python", "-c", probe), capture_output=True, text=True,
+        r = subprocess.run(uv_command(uv, "python", "-I", "-c", probe), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=900)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
