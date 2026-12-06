@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "code": "3650738",
+    "code": "09d9145",
     "platform": "linux",
     "machine": "96a441d72ff5",
-    "browser": "/usr/bin/google-chrome-stable",
+    "browser": "/usr/sbin/google-chrome-stable",
     "browser_version": "Google Chrome 158.0.8127.88"
   },
   "result": {
@@ -494,7 +494,8 @@
                 "footer"
               ]
             }
-          }
+          },
+          "files": []
         },
         "logo": {
           "kind": "svg",
