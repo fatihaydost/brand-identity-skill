@@ -4,7 +4,7 @@ The guideline kit for the chosen set (`brand.py kit WORK X [--full]`, `--only`/`
 parts), and where professionals look for precedent. Tags: `[strong]` `[limited]` `[practice]`.
 
 ## Anatomy
-The order has barely changed in 50 years: idea → logo (rationale, versions, clear space, minimum size, on colour,
+Order, stable for 50 years: idea → logo (rationale, versions, clear space, minimum size, on colour,
 misuse) → colour (codes, proportions, approved pairs) → type (families, hierarchy, fallback) → grid → applications
 → files. `[practice]`
 
@@ -32,8 +32,9 @@ columns, giant "Aa", scale, features, licence line, embed code · 8 Applications
 header. `--full` adds grid, iconography, imagery, dark mode, accessibility. Pages for `none` components drop out;
 `keep` components are documented as they are.
 
-Rules: show only what was approved, never invent mission statements or stats; no unlabelled placeholder;
-`clear_space.inferred: true` is stated as "derived, adjust after use".
+Rules: show only what was approved, never invent mission statements or stats. Before the kit, replace
+placeholder or demo text (`Demo data:`, empty fields) and say so; reword approved text
+only after asking. `clear_space.inferred: true` is stated as "derived, adjust after use".
 
 **Misuse page** (`logo.misuse`, 4–6 items): 3–4 generic, drawn from the real mark (`{"do": "stretch"}`, `rotate`,
 `recolour`, `effects`, `outline`, `low-contrast`, `crowd`, `rearrange` for symbol+wordmark) and 1–2 only this mark
@@ -45,7 +46,7 @@ warn (`kit.misuse.generic`).
 
 **Language:** labels follow `brand.doc_lang`; for a language without `assets/i18n/<lang>.json`, translate
 `en.json` into `<work>/i18n.json` (`"_lang"` set). Template fixed, the brand's
-fonts and palette paint it; quiet ground, 12-column grid, top meta strip, as in the reference pages. `[practice]`
+fonts and palette paint it.
 
 Outputs: page PNGs, one PDF (fonts embedded, OFL allows it), `kit/<SET>/logo/` SVG + PNG variants, `kit/<SET>/tokens/`, and
 `kit/<SET>/fonts.md` with sources, licences and links instead of font files (see `type.md`).
