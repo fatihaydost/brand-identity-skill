@@ -277,7 +277,8 @@ it in brief.json (an edit in identity.json is overwritten by the next build).
 - `pydeps.ensure()` at the top of the entry scripts (brand.py, logo_audit, identity_card, identity_board, kit_build):
   when a package is missing and uv is found it re-runs the same command through `uv run --no-project
   --with-requirements requirements.txt` (cached, isolated, never installed into the user's Python; a first `uv run`
-  probes the imports so an offline failure is reported, not fatal); else it uses the venv at
+  probes the imports, isolated (`python -I`, so the current folder is not on the import path), and an offline
+  failure there is reported, not fatal); else it uses the venv at
   `${XDG_CACHE_HOME:-~/.cache}/brand-identity/venv` when present. `BRAND_IDENTITY_ENV` marks the re-run (no second
   hop). uv is never installed by the scripts. `brand.py check` lists what is missing and prints the address of uv's
   installation page and a pip-in-a-venv line (PEP 668 safe); no silent fallbacks.

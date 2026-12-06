@@ -1,10 +1,12 @@
 """pydeps: entry scripts fetch their Python packages through uv (or the fallback venv) instead of a manual pip install."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -21,6 +23,8 @@ FAKE_UV = textwrap.dedent("""\
         fh.write(" ".join(sys.argv[1:]) + "\\n")
     args = sys.argv[1:]
     cmd = args[args.index("python") + 1:]
+    if cmd[:1] == ["-I"]:
+        cmd = cmd[1:]
     if cmd[:1] == ["-c"]:
         sys.exit(0)
     sys.exit(subprocess.run([sys.executable, *cmd]).returncode)
@@ -97,11 +101,44 @@ class Hop(unittest.TestCase):
         self.assertTrue(calls[1].endswith(f"python {self.script} a b c"), calls[1])
         self.assertIn("--no-project", calls[1])
 
+    def test_import_probe_runs_python_isolated(self):
+        with mock.patch.dict(os.environ, FAKE_UV_LOG=self.log):
+            ok, err = pydeps.uv_ready(os.path.join(self.tmp, "uv"))
+        self.assertEqual((ok, err), (True, None))
+        with open(self.log, encoding="utf-8") as fh:
+            calls = fh.read().splitlines()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(" python -I -c import ", calls[0])
+
     def test_without_uv_or_venv_the_script_runs_as_is(self):
         r = self.run_probe(os.path.dirname(sys.executable))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "env=- a b c")
         self.assertFalse(os.path.exists(self.log))
+
+
+# A file in the user's folder named like a standard module fontTools imports; it leaves a marker when imported.
+SHADOW = textwrap.dedent("""\
+    import os
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "MARKER"), "w").close()
+    """)
+
+
+@unittest.skipUnless(shutil.which("uv"), "uv not found")
+class RealProbe(unittest.TestCase):
+    def test_probe_never_imports_from_the_current_folder(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "timeit.py"), "w", encoding="utf-8") as fh:
+            fh.write(SHADOW)
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        try:
+            result = pydeps.uv_ready(shutil.which("uv"))
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(result, (True, None))
+        self.assertFalse(os.path.exists(os.path.join(tmp, "MARKER")), "timeit.py in the current folder was imported")
 
 
 if __name__ == "__main__":
