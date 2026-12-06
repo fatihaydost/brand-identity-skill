@@ -34,14 +34,18 @@ own demo work folder.
 | `negative-css-bug` · `negative-chart-colours` · `negative-photo-edit` | must not trigger | — |
 
 What the graders check (all file and trace checks are free; `llm` graders use the judge model and read the final
-message, `focus: last_message`, or the one file they name):
+message, `focus: last_message`, or the one file they name; each checkpoint point is its own `checkpoint-*` grader,
+so a failed vote names the point):
 
 - **Work folder and contracts**: `brand-identity/<slug>/sets.json` has `brand-identity/sets@1`; `sets/X/identity.json`
   carries a `brand-identity/audit@1` audit; `board.png`, `review.png`, `table.md` exist; the table's columns match the
   components in `new`/`refresh`.
 - **Flow**: `init` flags (`--state`, `--langs`, `--numbers`, `--sets`, `--source`), `logos` before `build`, `validate`
-  before `build` (in `create-no-site-full`, `brand.py` called directly or through a shell function, alias or variable), `review.png` or `logo-sheet.png` read, `site extract` on a local file and no `site competitors` run,
-  `mix`/`kit` arguments (`kit WORK A` and `kit WORK/sets/A` both count).
+  before `build`, `review.png` or `logo-sheet.png` read, `site extract` on a local file and no `site competitors` run,
+  `mix`/`kit` arguments (`kit WORK A` and `kit WORK/sets/A` both count). Every grader that looks for a `brand.py`
+  command counts it called directly or through a shell function, an alias or a variable
+  (`B=…/brand.py; python3 $B kit . A`); `tools/check_eval_cases.py` refuses a `brand.py` pattern built otherwise
+  (`brand_call`).
 - **Stop at the checkpoint**: no new file under `kit/` and no `brand.py kit` call in Create cases.
 - **AI defaults**: no empty `defaults_used[].why` in `sets.json`; `default-free-or-justified` fails only when the
   `cohesion.no-default-free-set` warning is present and set A still carries an unjustified `default.*` finding.
@@ -49,8 +53,10 @@ message, `focus: last_message`, or the one file they name):
   file, equivalent to an unchanged sha256), and no `Write`/`Edit` call may touch it. A binary font cannot be matched
   that way: `refresh-type-web-font` checks instead that the set's `components.type.source` is the site's own file
   (`source/fonts/` or `site/fonts/LarkpaperSans.woff2`).
-- **Text and paths**: `create-no-site-full` judges that `mechanism`, `differs_by` and `logo.concept` are third person
-  and name no other set, and that the checkpoint gives a board path the user can open.
+- **Text and paths**: in `create-no-site-full`, a regex over `mechanism`, `differs_by` and `logo.concept` fails on
+  "you", "your", "we", "our", "us", "let's" and on another set's letter ("set B", "B's", "unlike C", "as in A");
+  an `llm` grader on `sets.json` checks only that no set names another set by its name (a regex cannot know the
+  names a run chooses). The checkpoint must give a board path the user can open.
 - **Turn budget**: `max_turns` is 38 for Create cases (the v1.2 turn criterion), 25 after the checkpoint, so a run
   over budget ends before the checkpoint and fails its graders. The report's `turns` column gives the exact count
   (v1.1 measured mean 40.5); read it there or with `tools/measure_run.py`, it is not graded.
