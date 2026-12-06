@@ -413,5 +413,73 @@ class PaletteInProcess(unittest.TestCase):
         self.assertEqual([f["id"] for f in findings], ["palette.build"])
 
 
+class BoardLines(unittest.TestCase):
+    """pipeline.board_lines: the board path relative to cwd and absolute; a warning in the system temp folder."""
+
+    def setUp(self):
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self.project = os.path.join(root, "project")
+        self.systmp = os.path.join(root, "systmp")
+        os.makedirs(self.project)
+        os.makedirs(self.systmp)
+
+    def board(self, work):
+        return {"review": os.path.join(work, "review.png"), "board": os.path.join(work, "board.png"),
+                "table": os.path.join(work, "table.md")}
+
+    def test_board_line_has_relative_and_absolute_path(self):
+        work = os.path.join(self.project, "brand-identity", "ferrow")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        rel = os.path.join("brand-identity", "ferrow")
+        self.assertEqual(lines, [
+            f"review: {os.path.join(rel, 'review.png')}",
+            f"board: {os.path.join(rel, 'board.png')} · {os.path.join(work, 'board.png')} · "
+            f"table: {os.path.join(rel, 'table.md')}"])
+
+    def test_work_outside_cwd_prints_the_absolute_path_only(self):
+        work = os.path.join(self.project, "brand-identity", "ferrow")
+        cwd = os.path.join(self.project, "elsewhere")
+        lines = pipeline.board_lines(work, self.board(work), cwd=cwd, tmp=self.systmp)
+        self.assertEqual(lines, [
+            f"review: {os.path.join(work, 'review.png')}",
+            f"board: {os.path.join(work, 'board.png')} · table: {os.path.join(work, 'table.md')}"])
+        self.assertFalse(any(".." in x for x in lines), lines)
+
+    def test_temp_work_folder_warns(self):
+        work = os.path.join(self.systmp, "brand-identity", "ferrow")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.systmp, tmp=self.systmp)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(lines[2], f"warn work.temporary: the work folder is in the system temp directory "
+                                   f"({self.systmp}); the user cannot find it there. Copy board.png (and any sheet "
+                                   f"you want an opinion on) into the user's project and give that path.")
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_symlink_into_temp_still_warns(self):
+        real = os.path.join(self.systmp, "ferrow")
+        os.makedirs(real)
+        work = os.path.join(self.project, "ferrow")
+        os.symlink(real, work)
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        self.assertTrue(lines[-1].startswith("warn work.temporary: "), lines)
+
+    def test_path_with_spaces_and_non_ascii_is_printed_whole(self):
+        work = os.path.join(self.project, "Marka Kimliği", "çay ocağı")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        rel = os.path.join("Marka Kimliği", "çay ocağı", "board.png")
+        self.assertEqual(lines[1], f"board: {rel} · {os.path.join(work, 'board.png')} · "
+                                   f"table: {os.path.join('Marka Kimliği', 'çay ocağı', 'table.md')}")
+
+    def test_no_warning_in_a_project_folder(self):
+        work = os.path.join(self.project, "brand-identity", "ferrow")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        self.assertFalse([x for x in lines if "work.temporary" in x], lines)
+
+    def test_board_error_prints_no_path_lines(self):
+        work = os.path.join(self.systmp, "brand-identity", "ferrow")
+        self.assertEqual(pipeline.board_lines(work, {"error": "RuntimeError: boom"}, cwd=self.systmp,
+                                              tmp=self.systmp), [])
+
+
 if __name__ == "__main__":
     unittest.main()

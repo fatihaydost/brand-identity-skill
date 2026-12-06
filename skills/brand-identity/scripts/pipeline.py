@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -628,7 +629,51 @@ def _touch_board_record(work):
         pass  # no record (the board's inputs could not be hashed): next asks for a build again, as it should
 
 
-def _summary(states, board, site_line, full=False):
+def _shown(path, cwd):
+    """path relative to cwd, or None when it is not under cwd (another drive on Windows, or a `..` path)."""
+    try:
+        rel = os.path.relpath(path, cwd)
+    except ValueError:
+        return None
+    return None if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel
+
+
+def _is_temporary(work, tmp=None):
+    """True when the work folder (symlinks resolved) is inside the system temp directory."""
+    real, base = os.path.realpath(work), os.path.realpath(tmp or tempfile.gettempdir())
+    try:
+        return os.path.commonpath([real, base]) == base
+    except ValueError:
+        return False
+
+
+def board_paths(work, board, cwd=None, tmp=None):
+    """`build --json` board fields: path (relative to cwd, else absolute), abs and temporary."""
+    cwd = cwd or os.getcwd()
+    abs_ = os.path.abspath(board["board"])
+    return {"path": _shown(abs_, cwd) or abs_, "abs": abs_, "temporary": _is_temporary(work, tmp)}
+
+
+def board_lines(work, board, cwd=None, tmp=None):
+    """The review and board lines of the build summary, relative to cwd where the path is under it, and a warning
+    when the work folder is in the system temp directory, where the user cannot find board.png. No lines on a
+    board error."""
+    if board.get("error"):
+        return []
+    cwd = cwd or os.getcwd()
+    review, png, table = (os.path.abspath(board[k]) for k in ("review", "board", "table"))
+    rel = _shown(png, cwd)
+    lines = [f"review: {_shown(review, cwd) or review}",
+             f"board: {rel} · {png} · table: {_shown(table, cwd) or table}" if rel else
+             f"board: {png} · table: {_shown(table, cwd) or table}"]
+    if _is_temporary(work, tmp):
+        lines.append(f"warn work.temporary: the work folder is in the system temp directory "
+                     f"({tmp or tempfile.gettempdir()}); the user cannot find it there. Copy board.png (and any sheet "
+                     f"you want an opinion on) into the user's project and give that path.")
+    return lines
+
+
+def _summary(states, board, site_line, work, full=False):
     lines = []
     failed = False
     for sid in sorted(states):
@@ -652,8 +697,7 @@ def _summary(states, board, site_line, full=False):
         failed = True
         tail.append(f"board: failed: {board['error']}"[:300])
     else:
-        tail.append(f"review: {board['review']}")
-        tail.append(f"board: {board['board']} · table: {board['table']}")
+        tail += board_lines(work, board)
         tail += [f"{f['severity']} {f['id']}: {f['message']}"[:300] for f in board.get("board_findings") or []
                  if f["id"] == "board.set-unreadable"]
     if site_line:
@@ -687,10 +731,11 @@ def cli_build(args):
             "rendered": [os.path.relpath(p, work).replace(os.sep, "/") for p in identity_card.RENDERS[n0:]],
             "skipped": board.get("skipped") or [],
             "board": {"error": board["error"]} if board.get("error") else {
-                "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"]}}
+                "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"],
+                **board_paths(work, board)}}
         print(json.dumps(out, indent=1, default=str))
-        return 1 if _summary(states, board, site_line)[1] else 0
-    text, failed = _summary(states, board, site_line, getattr(args, "full", False))
+        return 1 if _summary(states, board, site_line, work)[1] else 0
+    text, failed = _summary(states, board, site_line, work, getattr(args, "full", False))
     print(text)
     return 1 if failed else 0
 
@@ -763,7 +808,7 @@ def cli_mix(args):
     except draft_sync.DraftError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    text, failed = _summary(states, board, site_line)
+    text, failed = _summary(states, board, site_line, work)
     out = sys.stderr if getattr(args, "json", False) else sys.stdout
     print(text, file=out)
     print(f"write set {new_id}'s differs_by in sets.json (document language), then: brand.py build {work} "

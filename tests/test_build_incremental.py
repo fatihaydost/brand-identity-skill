@@ -225,6 +225,13 @@ class SiteMock(unittest.TestCase):
         self.assertEqual(rendered["board.png"], 1, rendered)
         self.assertEqual(rendered["review.png"], 1, rendered)
 
+    def test_build_json_board_has_its_paths(self):
+        board = build_info(self.r)["board"]
+        self.assertEqual(board["abs"], os.path.join(self.work, "board.png"))
+        self.assertEqual(board["path"], board["abs"])  # the work folder is not under the test's cwd
+        self.assertIs(board["temporary"], True)
+        self.assertIn("findings", board)
+
     def test_site_apply_prints_the_board_path(self):
         self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
         self.assertIn(f"board: {os.path.join(self.work, 'board.png')}", self.apply.stdout)
@@ -454,7 +461,9 @@ class Exit(unittest.TestCase):
         self.assertIs(json.loads(self.second.stdout)["A"]["built"], True)
 
     def test_json_board_findings_on_success(self):
-        self.assertEqual(build_info(self.first)["board"], {"findings": []})
+        board = build_info(self.first)["board"]
+        self.assertEqual(board["findings"], [])
+        self.assertEqual(sorted(board), ["abs", "findings", "path", "temporary"])
 
     def test_json_reports_no_readable_set(self):
         tmp = tempfile.mkdtemp()
