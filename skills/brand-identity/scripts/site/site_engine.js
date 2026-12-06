@@ -393,9 +393,12 @@ function pageExtract(arg) {
     fonts.roles = roles;
   }
   // the web font files of the body and heading families (a site font kept or refreshed starts from its file):
-  // @font-face src URLs (resolved here, against the sheet), best format first, http(s) and file: only; a sheet the
-  // page does not let us read (CORS) falls back to the font files the page loaded, given to a family the page
-  // loaded when the file's name holds the family's name, else skipped
+  // @font-face src URLs (resolved here, against the sheet), http(s) and file: only; a sheet the page does not let us
+  // read (CORS) falls back to the font files the page loaded, given to a family the page loaded when the file's name
+  // holds the family's name, else skipped. At most 2 files per role, body first; within a role the file that sets
+  // the text comes first: a face covering Latin (no unicode-range, or one covering U+0041-007A), then the normal
+  // style, then the weight nearest 400 (body) or the heading's measured weight, then the format (woff2 > woff > ttf
+  // > otf); fallback files (no descriptors) after the faces.
   {
     const first = s => (s || '').split(',')[0].trim().replace(/^["']|["']$/g, '');
     const key = s => String(s || '').replace(/^["']|["']$/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -405,7 +408,26 @@ function pageExtract(arg) {
     const HINT = { woff2: 'woff2', woff: 'woff', truetype: 'ttf', opentype: 'otf' };
     const extOf = u => { const m = /\.([a-z0-9]+)$/i.exec(u.pathname); return m ? m[1].toLowerCase() : ''; };
     const files = [], seen = new Set();
-    const add = (fam, role, raw, base, hint) => {
+    // the face's descriptors as a rank: [fallback, not Latin, not normal style, weight distance] (lower is better)
+    const latin = range => {
+      if (!range.trim()) return true;
+      const spans = [...range.matchAll(/u\+([0-9a-f?]+)(?:-([0-9a-f]+))?/gi)].map(m => m[2]
+        ? [parseInt(m[1], 16), parseInt(m[2], 16)]
+        : [parseInt(m[1].replace(/\?/g, '0'), 16), parseInt(m[1].replace(/\?/g, 'f'), 16)]);
+      for (let cp = 0x41; cp <= 0x7a; cp++) if (!spans.some(([lo, hi]) => cp >= lo && cp <= hi)) return false;
+      return true;
+    };
+    const target = { body: 400, heading: (fonts.roles && fonts.roles.display && fonts.roles.display.weight) || 400 };
+    const weightGap = (w, role) => {
+      const ns = String(w || '').trim().split(/\s+/).filter(Boolean)
+        .map(t => t === 'normal' ? 400 : t === 'bold' ? 700 : parseFloat(t)).filter(n => !isNaN(n));
+      if (!ns.length) ns.push(400);
+      const lo = Math.min(...ns), hi = Math.max(...ns), t = target[role];
+      return t < lo ? lo - t : t > hi ? t - hi : 0;
+    };
+    const faceRank = (st, role) => [0, latin(st.getPropertyValue('unicode-range')) ? 0 : 1,
+      /^(normal)?$/.test(st.getPropertyValue('font-style').trim()) ? 0 : 1, weightGap(st.getPropertyValue('font-weight'), role)];
+    const add = (fam, role, raw, base, hint, rank) => {
       let u; try { u = new URL(raw, base); } catch { return; }
       if (!/^(https?|file):$/.test(u.protocol)) return;  // data:, blob: and the rest are not files to save
       const h = (hint || '').toLowerCase().replace(/-variations$/, '');
@@ -413,7 +435,7 @@ function pageExtract(arg) {
       if (format === undefined || (!hint && /^(eot|svgz?)$/.test(extOf(u)))) return;  // a format no kit tool reads
       if (seen.has(role + ' ' + u.href)) return;
       seen.add(role + ' ' + u.href);
-      files.push({ family: cleanId(fam), role, url: u.href, format });
+      files.push({ family: cleanId(fam), role, url: u.href, format, rank: [...rank, format ? RANK.indexOf(format) : 4] });
     };
     const SRC = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]*))\s*\)(?:\s*format\(\s*["']?([^"')]*)["']?\s*\))?/g;
     let unreadable = false;
@@ -422,7 +444,7 @@ function pageExtract(arg) {
         if (r.type === CSSRule.FONT_FACE_RULE) {
           const fam = r.style.getPropertyValue('font-family').trim().replace(/^["']|["']$/g, ''), role = roleOf(fam);
           if (!role) continue;
-          for (const m of r.style.getPropertyValue('src').matchAll(SRC)) add(fam, role, (m[1] ?? m[2] ?? m[3] ?? '').replace(/\\(.)/g, '$1'), base, m[4]);
+          for (const m of r.style.getPropertyValue('src').matchAll(SRC)) add(fam, role, (m[1] ?? m[2] ?? m[3] ?? '').replace(/\\(.)/g, '$1'), base, m[4], faceRank(r.style, role));
         } else if (r.type === CSSRule.IMPORT_RULE) {
           if (r.styleSheet) sheet(r.styleSheet);
         } else if (r.cssRules) walk(r.cssRules, base);
@@ -439,11 +461,12 @@ function pageExtract(arg) {
         try { last = decodeURIComponent(last); } catch { /* keep it encoded */ }
         const name = key(last.replace(/\.[a-z0-9]+$/i, ''));
         const fam = loaded.find(f => name.includes(key(f)));
-        if (fam) add(fam, roleOf(fam), e.name, document.baseURI, null);
+        if (fam) add(fam, roleOf(fam), e.name, document.baseURI, null, [1, 0, 0, 0]);
       }
     }
-    files.sort((a, b) => (a.format ? RANK.indexOf(a.format) : 4) - (b.format ? RANK.indexOf(b.format) : 4));
-    fonts.files = files.slice(0, 4);
+    const byRank = (a, b) => { for (let i = 0; i < a.rank.length; i++) if (a.rank[i] !== b.rank[i]) return a.rank[i] - b.rank[i]; return 0; };
+    fonts.files = ['body', 'heading'].flatMap(role => files.filter(f => f.role === role).sort(byRank).slice(0, 2))
+      .map(({ rank, ...f }) => f);
   }
 
   // logo: img / svg / text / css-background candidates near the top, scored (logoFinder)

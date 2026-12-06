@@ -789,6 +789,26 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(files), 1, files)  # the heading's face is a data: URL
         self.assertFalse(any(f["url"].startswith("data:") for f in files), files)
 
+    def test_subset_faces_keep_the_body_latin_regular_file_first(self):
+        """One face per unicode-range subset and weight, heading faces first: at most 2 per role, body first; within
+        a role a face covering Latin comes first, then the normal style, then the weight nearest 400 (body) or the
+        heading's weight, then the format. source_proposal saves the body's Latin regular file."""
+        import site_preview as sp
+        r = run_tool("extract", fixture_url("webfont/subsets.html"), "--out", self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        files = read_json(os.path.join(self.tmp, "extract.json"))["fonts"]["files"]
+        self.assertEqual([f["role"] for f in files], ["body", "body", "heading", "heading"], files)
+        self.assertEqual(files[0], {"family": "Body", "role": "body",
+                                    "url": fixture_url("webfont/Outfit-Variable.woff2"), "format": "woff2"})
+        self.assertEqual(files[1]["url"], fixture_url("webfont/Body-latin-400.woff"))
+        self.assertEqual(files[2]["url"], fixture_url("webfont/Head-latin.woff2"))
+        work = os.path.join(self.tmp, "work")
+        prop = sp.source_proposal(work, read_json(os.path.join(self.tmp, "extract.json")))
+        self.assertEqual(prop["type"]["path"], "source/fonts/Outfit-Variable.woff2")
+        with open(os.path.join(work, "source", "fonts", "Outfit-Variable.woff2"), "rb") as a, \
+                open(os.path.join(FIXTURES, "webfont", "Outfit-Variable.woff2"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
     def test_an_unreadable_stylesheet_falls_back_to_the_font_files_the_page_loaded(self):
         """A cross-origin style sheet without CORS cannot be read: the font files the page loaded are listed when
         their file name names a heading or body family the page loaded; a file named after neither is skipped.
