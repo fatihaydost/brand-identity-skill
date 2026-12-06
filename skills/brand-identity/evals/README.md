@@ -26,7 +26,7 @@ own demo work folder.
 | `type-only` | fonts only; table collapses to the Type column | — |
 | `palette-only-with-existing-logo` | palette only, logo and fonts kept, 2 sets, CSS-variable page | `site/index.html`, `brand/logo.svg` |
 | `refresh-logo` | logo `refresh` of a dated mark; given colours kept | `brand/kestrel-logo.svg` |
-| `refresh-type-web-font` | type `refresh` of a face that exists only as a web font on the site (issue #9): `site extract` saves it as the source, `init` takes it, `build` has no missing-source gate | `site/index.html`, `site/fonts/LarkpaperSans.woff2` |
+| `refresh-type-web-font` | type `refresh` of a face that exists only as a web font on the site (issue #9): `site extract` saves it as the source, `init` takes it, `build` has no missing-source gate in set A or B (a missing `identity.json` fails) | `site/index.html` and the web font it serves (`site/fonts/`, not on the prompt's `Input files:` line) |
 | `mix-sets` | after the checkpoint: `brand.py mix A:logo A:type B:palette` | `brand-identity/ferrow/` (demo work folder + `sets.json`) |
 | `kit-after-approval` | after the pick: `brand.py kit WORK A` or `kit WORK/sets/A` (the checkpoint is described in the prompt, not replayed) | same as `mix-sets` |
 | `critique-identity` | Critique mode: site + logo with live `<text>` + named fonts; no redesign | `site/index.html`, `site/logo.svg` |

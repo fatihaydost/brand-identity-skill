@@ -23,18 +23,20 @@ With a site, ask only what `site extract` could not tell (§2). Details: `refere
 
 Scripts: `python3 <skill>/scripts/brand.py <command>` (`--help` on each). Every command ends with a `next:` line
 naming the next command and the cards to read: follow it. When unsure: `next WORK`. Put independent commands in
-one turn. If `check` lists missing packages, give the user its install line.
+one turn. If `check` fails, give the user its install line.
 
-1. With a site, `site extract WORK URL` first and use its `init:` line (`--state`/`--source`; a web-only font
-   is saved as the source). Then `check` + `init NAME --sets 3 --langs en,tr [--numbers] [--site URL] [--state …]
+1. With a site, `site extract WORK URL` first (WORK = `brand-identity/<slug>`, `init NAME`'s folder).
+   Its `init:` line gives the sources and `--state type=refresh`; set the palette and logo states from the
+   user's answer. Then `check` + `init NAME --sets 3 --langs en,tr [--numbers] [--site URL] [--state …]
    --sector … --audience … --attributes a,b,c --competitors x,y --tagline … --sentence en='…' --nav A,B,C --cta …
-   [--source …]` in one turn. `--sentence` (per language), `--nav`, `--cta`: real brand copy in its voice.
+   [--source …]` in one turn. Sentence (per language), nav, CTA: real brand copy.
 2. Read the cards `next:` names in one turn. Batch: `fonts search --class a,b --exclude-defaults`,
    `fonts audit A B C`, `site competitors WORK url…`.
 3. `schema sets` gives the format. Write **all sets in one `sets.json`** (per set: identity, partial palette,
-   symbol SVG), then `validate WORK`: every problem at once, before any render.
+   symbol SVG), then `validate WORK`: all problems at once, before any render.
 4. `logos WORK` → look at the contact sheet → fix one defect per mark (`logo.defect`) → `logos WORK` → look.
-   Two rounds; a third only to clear a gate or a cliché reading. Letter positions: `sets/X/logo/build/wordmark-glyphs.json`.
+   Two rounds; a third only for a gate or a cliché reading. Letter positions:
+   `sets/X/logo/build/wordmark-glyphs.json`.
 5. `build WORK` → look at `review.png` (not `board.png`) → fix gates (`--sets X`).
 6. Checkpoint (§5), then **stop**. Never pick for the user.
 7. After the pick: re-read the set's text (§3), add 1–2 misuses of this mark (`kit.md`), then `kit WORK X`
@@ -85,9 +87,8 @@ for a commercial face give the licence note and a rendered free alternative.
 
 ## 5. Checkpoint message (then stop)
 
-Open the board for the user; give a path they can find in their project (`build` prints it relative and
-absolute). After `warn work.temporary`, copy `board.png` and any sheet you ask them to judge into the project
-first. Per set:
+Open the board for the user; give a path they can find in their project (`build` prints both). After
+`warn work.temporary`, copy `board.png` and any sheet you ask them to judge into the project first. Per set:
 
 ```
 ### A — <Set name>   ← recommended
