@@ -28,6 +28,7 @@ from test_site_tools import make_set  # noqa: E402
 BROWSER = rp.find_browser()
 needs_browser = unittest.skipUnless(BROWSER, "no Chromium-based browser found")
 posix_only = unittest.skipIf(os.name == "nt", "the fake browser is a shell script")
+linux_only = unittest.skipUnless(sys.platform.startswith("linux"), "Chrome's locale from LANG is Linux only")
 
 BRAND = os.path.join(SCRIPTS, "brand.py")
 PAGE = "<!doctype html><html><body style='margin:0;background:#c2410c'></body></html>"
@@ -498,20 +499,31 @@ class RenderProfile(_Start):
             self.assertIn(flag, args)
         self.assertNotIn("--allow-file-access-from-files", self.calls(site)[0].split())
 
-    @needs_browser
-    def test_plain_page_does_not_override_fonts_or_locale(self):
-        default = "tr-TR"
-        self.env(LANG="tr_TR.UTF-8", LANGUAGE="tr_TR:tr", LC_ALL="tr_TR.UTF-8")
+    def pages(self):
+        """A render-profile browser with a plain page and a site page: (browser, plain, site)."""
         b, errors = browserlib.launch(BROWSER, profile="render")
         self.assertIsNotNone(b, errors)
-        try:
-            plain = b.new_page(viewport=(64, 48), plain=True)
-            self.assertEqual(plain.eval("navigator.language"), default)
-            plain.close()
-            site = b.new_page(viewport=(64, 48))
-            self.assertEqual(site.evaluate("() => navigator.language"), "en-US")
-        finally:
-            b.close()
+        self.addCleanup(b.close)
+        return b, b.new_page(viewport=(64, 48), plain=True), b.new_page(viewport=(64, 48))
+
+    @needs_browser
+    def test_plain_page_does_not_override_fonts_or_locale(self):
+        # what a site page emulates and a plain page leaves to the browser, on every platform: reduced motion and the
+        # en-US locale (font families are set in the same call list; the locale case with a known default is below)
+        _, plain, site = self.pages()
+        reduce = "matchMedia('(prefers-reduced-motion: reduce)').matches"
+        self.assertIs(plain.eval(reduce), False)
+        self.assertIs(site.evaluate(f"() => {reduce}"), True)
+        self.assertEqual(site.evaluate("() => navigator.language"), "en-US")
+
+    @needs_browser
+    @linux_only
+    def test_plain_page_keeps_the_browser_locale(self):
+        # Chrome takes its locale from LANG/LANGUAGE/LC_ALL on Linux only (macOS and Windows: the system settings)
+        self.env(LANG="tr_TR.UTF-8", LANGUAGE="tr_TR:tr", LC_ALL="tr_TR.UTF-8")
+        _, plain, site = self.pages()
+        self.assertEqual(plain.eval("navigator.language"), "tr-TR")
+        self.assertEqual(site.evaluate("() => navigator.language"), "en-US")
 
     def test_no_private_client_left(self):
         for name in ("_WebSocket", "_Page", "_launch", "_launch_once", "_page_ws", "_tempdir", "_stop"):
