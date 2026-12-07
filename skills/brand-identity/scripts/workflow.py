@@ -147,6 +147,20 @@ def _gates(work, sid):
     return n if isinstance(n, int) and not isinstance(n, bool) else None
 
 
+def _kit_gates(work, sid):
+    """The gate ids (first-seen order, no repeats) of kit/<sid>/.manifest.json when its result says passed: false;
+    [] for a passed kit or one without a readable result (a v1.1 kit)."""
+    try:
+        with open(os.path.join(work, "kit", sid, KIT_MANIFEST), encoding="utf-8") as fh:
+            result = json.load(fh).get("result")
+        if result.get("passed") is not False:
+            return []
+        ids = [f.get("id") for f in result.get("findings") or [] if f.get("severity") == "gate"]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+    return list(dict.fromkeys(str(i) for i in ids if i)) or ["see the kit's last output"]
+
+
 def _built_kit(work):
     """The set id of the newest non-empty WORK/kit/<X>/ folder, or None."""
     root = os.path.join(work, "kit")
@@ -196,6 +210,9 @@ def _step(work):
         pick = done
     elif _older(os.path.join(work, "kit", pick, KIT_MANIFEST), os.path.join(work, "sets", pick, "identity.json")):
         return Step(f"kit {W} {pick}", ("kit.md",), False, "add 1–2 misuses first")
+    kit_gates = _kit_gates(work, pick)
+    if kit_gates:
+        return Step(f"kit {W} {pick}", ("kit.md",), False, f"fix the kit gates: {', '.join(kit_gates)}")
     return Step("", (), True, f"the kit is in {shlex.quote(os.path.join(work, 'kit', pick))}")
 
 

@@ -313,6 +313,29 @@ class NextStep(unittest.TestCase):
         self.assertStep(step, "", stop=True)
         self.assertEqual(step.why, f"the kit is in {shlex.quote(os.path.join(work, 'kit', 'B'))}")
 
+    def kit_result(self, work, sid, passed, gates=()):
+        """A kit manifest newer than the set, with its result (gates: the ids of gate findings)."""
+        findings = [{"id": g, "severity": "gate"} for g in gates] + [{"id": "i18n.missing", "severity": "warn"}]
+        write_json(os.path.join(work, "kit", sid, kb.MANIFEST), {"schema": kb.MANIFEST_SCHEMA, "files": [],
+                                                                  "result": {"passed": passed, "findings": findings}})
+        touch(os.path.join(work, "kit", sid, kb.MANIFEST), self.T0 + 40)
+
+    def test_gated_kit_says_kit_with_the_gate_ids(self):
+        work = self.built()
+        workflow.write_selection(work, "B")
+        self.kit_result(work, "B", False, ("text-overflow", "kit-page-count", "text-overflow"))
+        step = workflow.next_step(work)
+        self.assertStep(step, f"kit {shlex.quote(work)} B", ("kit.md",))
+        self.assertEqual(step.why, "fix the kit gates: text-overflow, kit-page-count")
+
+    def test_passed_kit_says_done(self):
+        work = self.built()
+        workflow.write_selection(work, "B")
+        self.kit_result(work, "B", True)
+        step = workflow.next_step(work)
+        self.assertStep(step, "", stop=True)
+        self.assertEqual(step.why, f"the kit is in {shlex.quote(os.path.join(work, 'kit', 'B'))}")
+
     def test_v11_kit_without_record_is_done(self):
         work = self.built()
         kit = os.path.join(work, "kit", "A")
