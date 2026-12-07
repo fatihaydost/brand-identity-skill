@@ -1,7 +1,14 @@
-"""A small Chrome DevTools protocol driver (standard library only) for the live-site tool (site_palette.py).
+"""The browser layer (standard library only): which Chromium-based browser to use, how it starts, and a small Chrome
+DevTools protocol driver for the live-site tool (site_palette.py). render_png.py imports it; it never imports
+render_png.
 
-It does what the former Node tool got from playwright-core, with the same Chrome settings, so the pages render and
-measure the same way:
+  candidates()        the one browser list of the render path and the site tool: BRAND_IDENTITY_BROWSER (the whole
+                      list when set), else CHROMIUM_PATH and discovery (Chrome, Chromium, Edge, Playwright Chromium,
+                      Brave, Playwright headless shell)
+  start_browser()     a start with the sandbox, again with --no-sandbox when the browser exits during start-up
+
+The driver does what the former Node tool got from playwright-core, with the same Chrome settings, so the pages
+render and measure the same way:
 
   launch()            Chrome with Playwright's switches (headless, --hide-scrollbars, hover/pointer blink settings,
                       --force-color-profile=srgb, CDPScreenshotNewSurface, ...) except --no-sandbox; a pipe on
@@ -25,11 +32,13 @@ docs/architecture.md section 4.6 has the Playwright-to-CDP table.
 """
 import base64
 import contextlib
+import glob
 import json
 import math
 import os
 import re
 import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -37,13 +46,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
+from pathlib import Path
 
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
-
-import render_png  # noqa: E402  (browser discovery, temp profiles, process stop)
 
 UTILITY_WORLD = "__bi_utility_world__"
 _TRACE = open(os.environ["BI_CDP_TRACE"], "a", encoding="utf-8") if os.environ.get("BI_CDP_TRACE") else None
@@ -71,7 +77,7 @@ SWITCHES = [
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ]
 # Playwright also passes --no-sandbox. Here the sandbox stays on (these are third-party pages) and --no-sandbox is
-# added only when the browser cannot start with it (render_png.start_browser: containers without user namespaces).
+# added only when the browser cannot start with it (start_browser: containers without user namespaces).
 
 # Playwright's default font families for headless Chromium (server/chromium/defaultFontFamilies.ts).
 FONT_FAMILIES = {
@@ -111,11 +117,237 @@ FONT_FAMILIES = {
 }
 
 
+# ----------------------------------------------------------------------------- browser discovery
+
+def _which_all(names):
+    out = []
+    for n in names:
+        p = shutil.which(n)
+        if p:
+            out.append(p)
+    return out
+
+
+def _playwright_roots():
+    roots = []
+    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if env and env != "0":
+        roots.append(env)
+    home = Path.home()
+    if sys.platform == "darwin":
+        roots.append(str(home / "Library" / "Caches" / "ms-playwright"))
+    elif os.name == "nt":
+        roots.append(os.path.join(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")), "ms-playwright"))
+    else:
+        roots.append(os.path.join(os.environ.get("XDG_CACHE_HOME", str(home / ".cache")), "ms-playwright"))
+    return roots
+
+
+def _rev(path):
+    m = re.search(r"chromium(?:_headless_shell)?-(\d+)", path)
+    return int(m.group(1)) if m else 0
+
+
+def playwright_browsers(headless_shell=False):
+    """Chromium executables in the Playwright cache, newest revision first."""
+    if headless_shell:
+        pats = ["chromium_headless_shell-*/*/chrome-headless-shell", "chromium_headless_shell-*/*/chrome-headless-shell.exe",
+                "chromium_headless_shell-*/*/headless_shell", "chromium_headless_shell-*/*/headless_shell.exe"]
+    else:
+        pats = ["chromium-*/chrome-linux*/chrome", "chromium-*/chrome-win*/chrome.exe",
+                "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+                "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"]
+    found = []
+    for root in _playwright_roots():
+        for pat in pats:
+            found.extend(glob.glob(os.path.join(root, pat)))
+    return sorted(set(found), key=_rev, reverse=True)
+
+
+def browser_hidden():
+    """True when BRAND_IDENTITY_BROWSER=none (any case): every browser search finds nothing (CI's browserless job)."""
+    return os.environ.get("BRAND_IDENTITY_BROWSER", "").strip().lower() == "none"
+
+
+def pinned():
+    """True when BRAND_IDENTITY_BROWSER is set: its paths are then the whole candidate list (no discovery)."""
+    return bool(os.environ.get("BRAND_IDENTITY_BROWSER"))
+
+
+def candidates():
+    """Browser executables in preference order (existing files only, each real file once); none when
+    browser_hidden(). With BRAND_IDENTITY_BROWSER set, only its paths (several separated by os.pathsep, in that
+    order); otherwise CHROMIUM_PATH (a hint) and then discovery: Google Chrome, Chromium, Microsoft Edge, Playwright
+    cache Chromium (newest revision first), Brave, Playwright headless shell."""
+    if browser_hidden():
+        return []
+    if pinned():
+        c = os.environ["BRAND_IDENTITY_BROWSER"].split(os.pathsep)
+    else:
+        c = [os.environ.get("CHROMIUM_PATH")] + _discovered()
+    seen, out = set(), []
+    for p in c:
+        if p and os.path.isfile(p):
+            real = os.path.realpath(p)
+            if real not in seen:
+                seen.add(real)
+                out.append(p)
+    return out
+
+
+def _discovered():
+    c = []
+    if sys.platform == "darwin":
+        apps = ["Google Chrome", "Chromium", "Microsoft Edge"]
+        c += [f"/Applications/{a}.app/Contents/MacOS/{a}" for a in apps]
+        c += [str(Path.home() / "Applications" / f"{a}.app" / "Contents" / "MacOS" / a) for a in apps]
+    elif os.name == "nt":
+        bases = [os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+        for b in filter(None, bases):
+            c += [os.path.join(b, "Google", "Chrome", "Application", "chrome.exe"),
+                  os.path.join(b, "Chromium", "Application", "chrome.exe"),
+                  os.path.join(b, "Microsoft", "Edge", "Application", "msedge.exe")]
+    else:
+        c += _which_all(["google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+                         "microsoft-edge", "microsoft-edge-stable"])
+    c += playwright_browsers()
+    if sys.platform == "darwin":
+        c.append("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
+    elif os.name == "nt":
+        for b in filter(None, [os.environ.get("PROGRAMFILES"), os.environ.get("LOCALAPPDATA")]):
+            c.append(os.path.join(b, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"))
+    else:
+        c += _which_all(["brave", "brave-browser"])
+    c += playwright_browsers(headless_shell=True)
+    return c
+
+
+NO_BROWSER = ("no Chromium-based browser found. Install Google Chrome or Chromium, or set "
+              "BRAND_IDENTITY_BROWSER=/path/to/chrome (a Playwright Chromium in ~/.cache/ms-playwright also works).")
+
+
+def no_browser():
+    """What to tell the user when candidates() is empty: NO_BROWSER, or that BRAND_IDENTITY_BROWSER names no file."""
+    if pinned() and not browser_hidden():
+        return (f"BRAND_IDENTITY_BROWSER names no existing file: {os.environ['BRAND_IDENTITY_BROWSER']}. "
+                f"Give the path of a Chromium-based browser (several separated by {os.pathsep!r}), or unset it to "
+                "use the installed one.")
+    return NO_BROWSER
+
+
+# ----------------------------------------------------------------------------- start-up (render path and site tool)
+
+class StartupExit(RuntimeError):
+    """The browser process exited before its DevTools endpoint was ready."""
+
+
+_NO_SANDBOX = set()  # real paths of browsers that started only with --no-sandbox in this process
+
+# Localhost DevTools requests never go through a proxy: urlopen() follows HTTP_PROXY and, on Windows, the system
+# proxy in the registry, which does not bypass 127.0.0.1 unless NO_PROXY names it.
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def local_urlopen(url, timeout):
+    """GET a http://127.0.0.1 DevTools URL directly, ignoring proxy settings."""
+    return _LOCAL.open(url, timeout=timeout)
+
+
+def _no_sandbox_first(browser):
+    """--no-sandbox from the start: as root (Chrome refuses its sandbox there), or when this browser already failed
+    to start with the sandbox in this process."""
+    if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        return True
+    return os.path.realpath(browser) in _NO_SANDBOX
+
+
+def start_browser(browser, start):
+    """Call start(no_sandbox) and return (its result, no_sandbox).
+
+    The sandbox stays on by default (the live-site tool opens third-party pages). When the browser exits during
+    start-up with it on, as in a container or CI runner without user namespaces ("No usable sandbox!"), start once
+    more with --no-sandbox and remember that for this browser. `start` raises StartupExit for an early exit and
+    cleans up after itself."""
+    no_sandbox = _no_sandbox_first(browser)
+    try:
+        return start(no_sandbox), no_sandbox
+    except StartupExit as first:
+        if no_sandbox or os.name == "nt":
+            raise
+        try:
+            result = start(True)
+        except StartupExit as second:
+            raise StartupExit(f"{first}; with --no-sandbox: {second}") from None
+    _NO_SANDBOX.add(os.path.realpath(browser))
+    return result, True
+
+
+def stderr_log(profile):
+    """Where the browser's stderr goes: a file beside its profile (read only to explain a failed start)."""
+    return profile + ".stderr.log"
+
+
+def stderr_hint(path):
+    """The most telling line of a browser's stderr: one that mentions the sandbox, else the last one."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    if not lines:
+        return ""
+    pick = next((ln for ln in lines if "sandbox" in ln.lower()), lines[-1])
+    return pick if len(pick) <= 240 else pick[:237] + "..."
+
+
+def spawn(cmd, profile, **kw):
+    """Popen with stdin/stdout closed and stderr to stderr_log(profile)."""
+    os.makedirs(os.path.dirname(profile) or ".", exist_ok=True)
+    with open(stderr_log(profile), "wb") as err:
+        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err, stdin=subprocess.DEVNULL, **kw)
+
+
+def exited(browser, proc, profile):
+    """StartupExit for a browser that is gone, with the useful stderr line."""
+    hint = stderr_hint(stderr_log(profile))
+    return StartupExit(f"{browser} exited during start-up (code {proc.returncode})" + (f": {hint}" if hint else ""))
+
+
+@contextlib.contextmanager
+def _tempdir():
+    """mkdtemp whose cleanup never raises (Windows can keep Chrome's profile files locked)."""
+    path = tempfile.mkdtemp(prefix="bi-render-")
+    try:
+        yield path
+    finally:
+        for _ in range(10):
+            shutil.rmtree(path, ignore_errors=True)
+            if not os.path.exists(path):
+                break
+            time.sleep(0.3)
+
+
+def _stop(proc):
+    """Stop the browser and its helper processes."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        # /T takes the renderer and GPU helpers down with the main process
+        kill = ["taskkill", "/F", "/T", "/PID", f"{proc.pid}"]
+        subprocess.run(kill, capture_output=True, check=False)
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
 class CDPError(RuntimeError):
     """A protocol call failed; `.message` is the browser's text."""
 
 
-class BrowserExited(CDPError, render_png.StartupExit):
+class BrowserExited(CDPError, StartupExit):
     """The browser process exited during start-up."""
 
 
@@ -604,49 +836,6 @@ class Connection:
 
 # ----------------------------------------------------------------------------- browser
 
-def browser_candidates():
-    """Browsers in the order the Node tool tried them: BRAND_IDENTITY_BROWSER / CHROMIUM_PATH, any Chromium in the
-    Playwright cache (newest revision, full before headless shell), then installed Chrome / Edge / Brave / Chromium.
-    None when render_png.browser_hidden()."""
-    if render_png.browser_hidden():
-        return []
-    out = []
-    env = os.environ.get("BRAND_IDENTITY_BROWSER") or os.environ.get("CHROMIUM_PATH")
-    if env:
-        out.append(env)
-    shells = render_png.playwright_browsers(headless_shell=True)
-    fulls = render_png.playwright_browsers()
-    revs = sorted({render_png._rev(p) for p in fulls + shells}, reverse=True)
-    for r in revs:
-        out += [p for p in fulls if render_png._rev(p) == r] + [p for p in shells if render_png._rev(p) == r]
-    if sys.platform == "darwin":
-        out += [f"/Applications/{a}.app/Contents/MacOS/{a}" for a in ("Google Chrome", "Chromium", "Microsoft Edge",
-                                                                       "Brave Browser")]
-    elif os.name == "nt":
-        for b in filter(None, (os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"))):
-            out += [os.path.join(b, "Google", "Chrome", "Application", "chrome.exe"),
-                    os.path.join(b, "Microsoft", "Edge", "Application", "msedge.exe"),
-                    os.path.join(b, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
-                    os.path.join(b, "Chromium", "Application", "chrome.exe")]
-    else:
-        for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge",
-                  "microsoft-edge-stable", "brave", "brave-browser"):
-            for d in os.environ.get("PATH", "").split(os.pathsep):
-                out.append(os.path.join(d, n))
-    seen, found = set(), []
-    for p in out:
-        try:
-            if not os.path.isfile(p):
-                continue
-            real = os.path.realpath(p)
-        except OSError:
-            continue
-        if real not in seen:
-            seen.add(real)
-            found.append(p)
-    return found
-
-
 def _platform(user_agent):
     if "Windows" in user_agent:
         return "win"
@@ -686,7 +875,7 @@ class Browser:
     """A launched Chromium-based browser. On Linux and macOS it is driven over --remote-debugging-pipe with
     Playwright's command line (one client); on Windows over the websocket port, where any number of clients
     (one websocket each) can attach. Threads need a client each (Connection is single-threaded).
-    The sandbox is on unless the browser only starts without it (`no_sandbox`, see render_png.start_browser)."""
+    The sandbox is on unless the browser only starts without it (`no_sandbox`, see start_browser)."""
 
     def __init__(self, executable, timeout=60, pipe=None):
         self.executable = executable
@@ -701,7 +890,7 @@ class Browser:
         self.proc = self.main = None
         self._attempt = 0
         try:
-            _, self.no_sandbox = render_png.start_browser(executable, lambda ns: self._start(ns, timeout))
+            _, self.no_sandbox = start_browser(executable, lambda ns: self._start(ns, timeout))
         except BaseException:
             self.close()
             raise
@@ -717,7 +906,7 @@ class Browser:
                 self.ws_url = None
             else:
                 # the browser socket path is line 2 of DevToolsActivePort: no HTTP request (and no proxy) involved
-                self.proc = render_png.spawn([self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}",
+                self.proc = spawn([self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}",
                                               "--remote-debugging-port=0", "about:blank"], profile)
                 port, path = self._port(profile, timeout)
                 self.ws_url = f"ws://127.0.0.1:{port}{path}"
@@ -731,7 +920,7 @@ class Browser:
                     gone = True
                 except subprocess.TimeoutExpired:
                     pass
-            err = render_png.exited(self.executable, self.proc, profile) if gone else None
+            err = exited(self.executable, self.proc, profile) if gone else None
             self._shutdown()
             if err:
                 raise BrowserExited(str(err)) from exc
@@ -754,7 +943,7 @@ class Browser:
         cmd = [self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}", "--remote-debugging-pipe",
                "--no-startup-window"]
         try:
-            self.proc = render_png.spawn(cmd, profile, preexec_fn=fds, close_fds=False)
+            self.proc = spawn(cmd, profile, preexec_fn=fds, close_fds=False)
         except BaseException:
             for fd in (to_chrome_w, from_chrome_r):
                 os.close(fd)
@@ -770,7 +959,7 @@ class Browser:
         deadline = time.monotonic() + min(timeout, 30)
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise render_png.exited(self.executable, self.proc, profile)
+                raise exited(self.executable, self.proc, profile)
             try:
                 with open(port_file, encoding="utf-8", errors="replace") as fh:
                     lines = fh.read().split()
@@ -819,7 +1008,7 @@ class Browser:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 pass
-            render_png._stop(proc)
+            _stop(proc)
 
     def close(self):
         self._shutdown()
@@ -903,13 +1092,13 @@ class Client:
 
 
 def launch(executable=None):
-    """Launch the first browser that starts: `executable`, else browser_candidates(). Returns (Browser or None,
+    """Launch the first browser that starts: `executable`, else candidates(). Returns (Browser or None,
     [error per browser tried])."""
     errors = []
-    for exe in ([executable] if executable else browser_candidates()):
+    for exe in ([executable] if executable else candidates()):
         try:
             return Browser(exe), errors
-        except (CDPError, render_png.StartupExit, OSError, ValueError, KeyError) as exc:
+        except (CDPError, StartupExit, OSError, ValueError, KeyError) as exc:
             errors.append(f"{exe}: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}")
     return None, errors
 

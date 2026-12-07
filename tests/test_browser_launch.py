@@ -1,4 +1,4 @@
-"""Browser start-up shared by render_png.py and cdplib.py: the --no-sandbox fallback, proxy-free localhost DevTools
+"""Browser start-up shared by render_png.py and browserlib.py: the --no-sandbox fallback, proxy-free localhost DevTools
 calls, no --remote-allow-origins, the real start in `brand.py check`, and no orphaned browser when site_palette.py is
 interrupted. Everything here needs a Chromium-based browser and is skipped without one.
 """
@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
-import cdplib  # noqa: E402
+import browserlib  # noqa: E402
 import render_png as rp  # noqa: E402
 
 BROWSER = rp.find_browser()
@@ -74,9 +74,9 @@ class SandboxFallback(_Tmp):
                       timeout=30)
         self.assertTrue(os.path.isfile(r["png"]))
 
-    def test_cdplib_pipe_retries_without_sandbox(self):
+    def test_browserlib_pipe_retries_without_sandbox(self):
         fake = self.no_sandbox_fake()
-        b = cdplib.Browser(fake, timeout=30, pipe=True)
+        b = browserlib.Browser(fake, timeout=30, pipe=True)
         try:
             self.assertTrue(b.no_sandbox)
             self.assertIn("Chrome", b.version)
@@ -84,9 +84,9 @@ class SandboxFallback(_Tmp):
             b.close()
         self.assertNotIn("--no-sandbox", self.calls(fake)[0].split())
 
-    def test_cdplib_websocket_retries_without_sandbox(self):
+    def test_browserlib_websocket_retries_without_sandbox(self):
         fake = self.no_sandbox_fake()
-        b = cdplib.Browser(fake, timeout=30, pipe=False)
+        b = browserlib.Browser(fake, timeout=30, pipe=False)
         try:
             self.assertTrue(b.no_sandbox)
         finally:
@@ -104,7 +104,7 @@ class SandboxFallback(_Tmp):
         self.assertIn("No usable sandbox", r["error"])
         self.assertIn("with --no-sandbox", r["error"])
         self.assertEqual(len(self.calls(fake)), 2, "one retry, not more")
-        b, errors = cdplib.launch(fake)
+        b, errors = browserlib.launch(fake)
         self.assertIsNone(b)
         self.assertIn("exited during start-up", errors[0])
 
@@ -134,8 +134,8 @@ class NoProxyForLocalhost(_Tmp):
         rp.screenshot_html(self.html, out, 64, 48, browser=BROWSER, timeout=20)
         self.assertEqual(rp.png_size(out), (64, 48))
 
-    def test_cdplib_websocket_behind_proxy(self):
-        b = cdplib.Browser(BROWSER, timeout=20, pipe=False)
+    def test_browserlib_websocket_behind_proxy(self):
+        b = browserlib.Browser(BROWSER, timeout=20, pipe=False)
         try:
             self.assertTrue(b.version)
         finally:
@@ -156,8 +156,8 @@ class NoRemoteAllowOrigins(_Tmp):
                        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {origin}\r\n\r\n").encode())
             return s.recv(256).split(b"\r\n", 1)[0].decode("latin-1")
 
-    def test_cdplib_websocket_refuses_web_origins(self):
-        b = cdplib.Browser(BROWSER, timeout=30, pipe=False)
+    def test_browserlib_websocket_refuses_web_origins(self):
+        b = browserlib.Browser(BROWSER, timeout=30, pipe=False)
         try:
             page = b.new_page(viewport=(64, 48))  # our own client works without the flag
             self.assertEqual(page.evaluate("() => 1 + 1"), 2)
@@ -186,7 +186,7 @@ class SitePaletteCleanup(_Tmp):
     def test_keyboard_interrupt_closes_browser(self):
         import site_palette as M
         started = []
-        real_launch = cdplib.launch
+        real_launch = browserlib.launch
 
         def launch(*a, **kw):
             b, errors = real_launch(*a, **kw)
@@ -196,7 +196,7 @@ class SitePaletteCleanup(_Tmp):
         def interrupted(*_a, **_kw):
             raise KeyboardInterrupt
 
-        with mock.patch.object(cdplib, "launch", launch), mock.patch.object(M, "cmd_extract", interrupted):
+        with mock.patch.object(browserlib, "launch", launch), mock.patch.object(M, "cmd_extract", interrupted):
             with self.assertRaises(KeyboardInterrupt):
                 M.main(["extract", Path(self.html).as_uri(), "--out", os.path.join(self.tmp, "out")])
         self.assertTrue(started and started[0])
@@ -236,7 +236,7 @@ class NoBrowserSwitch(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BRAND_IDENTITY_BROWSER": "none"}):
             self.assertIsNone(rp.find_browser())
             self.assertEqual(rp.browser_candidates(), [])
-            self.assertEqual(cdplib.browser_candidates(), [])
+            self.assertEqual(browserlib.candidates(), [])
 
     def test_which_exits_3_with_none(self):
         env = dict(os.environ, BRAND_IDENTITY_BROWSER="NONE")

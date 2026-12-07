@@ -20,7 +20,7 @@ sys.path.insert(0, SCRIPTS)
 import brand  # noqa: E402
 import precheck  # noqa: E402
 
-HEAVY = ("fontTools", "pathops", "uharfbuzz", "cdplib", "render_png")
+HEAVY = ("fontTools", "pathops", "uharfbuzz", "browserlib", "render_png")
 
 
 def example_draft():

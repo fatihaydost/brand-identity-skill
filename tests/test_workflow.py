@@ -32,7 +32,7 @@ import workflow  # noqa: E402
 import identity_board  # noqa: E402
 import logo_audit  # noqa: E402
 
-HEAVY = ("fontTools", "pathops", "uharfbuzz", "cdplib", "render_png", "kit_build", "pipeline", "logo_audit")
+HEAVY = ("fontTools", "pathops", "uharfbuzz", "browserlib", "render_png", "kit_build", "pipeline", "logo_audit")
 BROWSER = rp.find_browser()
 HAS_FT = importlib.util.find_spec("fontTools") is not None
 

@@ -37,9 +37,10 @@ Output layout (DIR): extract.json, logo.png, current/{desktop,mobile,full}.png,
   <palette-slug>/{desktop,mobile,full}.png + apply.json; identity sets: <id-name>/{desktop,mobile,full,header}.png
   + apply.json; current/header.png is the site's header close-up (@2x); dark mode adds a "-dark" suffix.
 
-Needs only Python (standard library) and a Chromium-based browser: BRAND_IDENTITY_BROWSER / CHROMIUM_PATH, the
-Playwright cache, or an installed Chrome / Chromium / Edge / Brave. The browser is driven over the DevTools protocol
-(cdplib.py); the measuring code runs as JavaScript in the page and in a blank engine page (site/site_engine.js).
+Needs only Python (standard library) and a Chromium-based browser, the one the cards use: BRAND_IDENTITY_BROWSER
+(only the browsers it names), else CHROMIUM_PATH, an installed Chrome / Chromium / Edge, the Playwright cache, Brave.
+The browser is driven over the DevTools protocol (browserlib.py); the measuring code runs as JavaScript in the page
+and in a blank engine page (site/site_engine.js).
 Read-only: never clicks, types or submits anything.
 """
 import base64
@@ -67,8 +68,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import cdplib  # noqa: E402
-from cdplib import UNDEFINED, js_json, js_number  # noqa: E402
+import browserlib  # noqa: E402
+from browserlib import UNDEFINED, js_json, js_number  # noqa: E402
 from typelib import https_context  # noqa: E402
 
 ENGINE_JS = os.path.join(HERE, "site", "site_engine.js")
@@ -112,7 +113,7 @@ class Blocked(Exception):
 
 class SiteError(RuntimeError):
     """A failure the tool names with a code (navigation-timeout, navigation-interrupted); detail: the page's own
-    words (the URL it ended on), untrusted text. Like cdplib.PageError, which has the same two attributes."""
+    words (the URL it ended on), untrusted text. Like browserlib.PageError, which has the same two attributes."""
 
     def __init__(self, msg, code, detail=None):
         super().__init__(msg)
@@ -142,7 +143,7 @@ def clean_url(v):
 
 def coded(e):
     """(code, detail) of an error that keeps the page's words apart (page-error, navigation-*), else None."""
-    return (e.code, e.detail) if isinstance(e, (cdplib.PageError, SiteError)) else None
+    return (e.code, e.detail) if isinstance(e, (browserlib.PageError, SiteError)) else None
 
 
 def tool_line(text):
@@ -295,7 +296,7 @@ class Engine:
     def __init__(self, client):
         self.page = client.new_page()
         with open(ENGINE_JS, encoding="utf-8") as fh:
-            code = fh.read().replace("BRIDGE_SER", cdplib.BRIDGE_SER).replace("BRIDGE_REV", cdplib.BRIDGE_REV)
+            code = fh.read().replace("BRIDGE_SER", browserlib.BRIDGE_SER).replace("BRIDGE_REV", browserlib.BRIDGE_REV)
         r = self.page.conn.call("Runtime.evaluate", {"expression": code}, self.page.session, 60)
         if r.get("exceptionDetails"):
             raise RuntimeError(f"site_engine.js failed to load: {r['exceptionDetails'].get('text')}")
@@ -303,12 +304,12 @@ class Engine:
                                        self.page.session, 60)["result"]["value"]
 
     def call(self, name, *args):
-        expr = f"SiteEngine.call({json.dumps(name)}, {json.dumps(cdplib.to_tree(list(args)))})"
+        expr = f"SiteEngine.call({json.dumps(name)}, {json.dumps(browserlib.to_tree(list(args)))})"
         r = self.page.conn.call("Runtime.evaluate", {"expression": expr, "returnByValue": True}, self.page.session, 300)
         if r.get("exceptionDetails"):
             d = r["exceptionDetails"]
             raise RuntimeError(((d.get("exception") or {}).get("description") or d.get("text") or "error").splitlines()[0])
-        return cdplib.from_tree((r.get("result") or {}).get("value"))
+        return browserlib.from_tree((r.get("result") or {}).get("value"))
 
     def page_call(self, name, arg=None):
         """A page function run in the engine page itself (imagePalette's canvas work)."""
@@ -371,7 +372,7 @@ HTTP_RETRY_RE = re.compile(r"ERR_(CONNECTION_REFUSED|CONNECTION_CLOSED|CONNECTIO
 def open_page(S, page, url, check_block=True):
     try:
         resp = page.goto(url, NAV_TIMEOUT)
-    except cdplib.NavigationError as e:
+    except browserlib.NavigationError as e:
         if e.detail:  # where a timed-out load stopped (stderr only; the error line stays as it was)
             log(f"note: {url}: {e.detail}")
         first = str(e).splitlines()[0].rstrip(".")
@@ -1295,7 +1296,7 @@ def cmd_competitors(S, urls, out, concurrency=3):
                 results[i] = _one_competitor(sess, urls[i], out)
 
         # one browser per extra worker over the pipe (one client each), else one more client per worker
-        extra = [cdplib.Browser(S.browser.executable) for _ in range(workers - 1)] if S.browser.pipe else []
+        extra = [browserlib.Browser(S.browser.executable) for _ in range(workers - 1)] if S.browser.pipe else []
         shared = not extra   # websocket: all workers are clients of one browser
         sessions, running = [S], [workers]
 
@@ -1354,8 +1355,8 @@ def _guard(errors, fn, *args):
 def cmd_check():
     info = {"python": sys.version.split()[0], "pythonOk": sys.version_info >= (3, 10),
             "engine": ENGINE_JS, "engineOk": os.path.isfile(ENGINE_JS),
-            "browsers": cdplib.browser_candidates()}
-    browser, errors = cdplib.launch()
+            "browsers": browserlib.candidates()}
+    browser, errors = browserlib.launch()
     if browser:
         info["browser"] = browser.executable
         info["browserVersion"] = browser.version
@@ -1577,7 +1578,7 @@ def main(argv=None):
         if ignore:
             log("warning: --ignore-cert-errors: the headless browser accepts any TLS certificate in this run; "
                 "logo downloads are still verified")
-        browser, errors = cdplib.launch()
+        browser, errors = browserlib.launch()
         if not browser:
             raise Die("no usable Chromium-based browser.\nTried:\n  " + ("\n  ".join(errors) or "(none found)") +
                       "\nInstall Chrome or Chromium, or set BRAND_IDENTITY_BROWSER=/path/to/chrome.\n" + NO_SITE_FALLBACK, 4)

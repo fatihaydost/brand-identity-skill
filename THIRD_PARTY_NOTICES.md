@@ -186,11 +186,11 @@ Inc., Unicode License v3 (full text below). Used by the font audit's language co
 
 ## Playwright (microsoft/playwright), Apache-2.0
 
-`skills/brand-identity/scripts/cdplib.py`: the in-page screenshot preparation script `_PREPARE` (finish or cancel CSS
-animations, hide carets, undo afterwards) is adapted from Playwright's `inPagePrepareForScreenshots`
+`skills/brand-identity/scripts/browserlib.py`: the in-page screenshot preparation script `_PREPARE` (finish or cancel
+CSS animations, hide carets, undo afterwards) is adapted from Playwright's `inPagePrepareForScreenshots`
 (`packages/playwright-core/src/server/screenshotter.ts`); changed here: type annotations dropped, the code condensed
-into one expression evaluated over CDP. The rest of `cdplib.py` re-implements, without copying source, other behaviour
-of playwright-core 1.63: the Chrome command-line switches and default font families for headless Chromium
+into one expression evaluated over CDP. The rest of `browserlib.py` re-implements, without copying source, other
+behaviour of playwright-core 1.63: the Chrome command-line switches and default font families for headless Chromium
 (configuration values), the order of the DevTools calls that set up a page, the network-idle rule (500 ms per frame)
 and the window listeners its injected script registers. Apache License 2.0 (full text below),
 https://github.com/microsoft/playwright.
