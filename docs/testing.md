@@ -97,6 +97,35 @@ sandbox's seccomp filter; `requirements.txt` beside a copied skill; and no warm 
 its own `HOME` and `XDG_CACHE_HOME`. The `llm` graders take `focus: last_message` or a file; `--judge-model` sets
 the judge; there is no grade-only mode. Details and commands: `skills/brand-identity/evals/README.md`.
 
+Release run (v1.2, skill and graders at 5ea253d, 2026-12-07): all 13 cases, one run each, with the skill only,
+`claude plugin eval` 2.1.337, model Opus, judge Sonnet. Score = weighted share of graders passed; turns = the CLI's
+count (`measure_run.py` in brackets); cost includes the judge.
+
+| Case | Score | Turns | Duration s | Cost $ | Failed graders |
+|---|---|---|---|---|---|
+| create-no-site-full | 0.967 | 28 (25) | 401 | 1.51 | checkpoint-three-sets (judge FAIL FAIL PASS) |
+| create-site-keep-logo | 1.000 | 38 (31) | 348 | 1.54 | — |
+| type-only | 0.958 | 14 (11) | 272 | 0.54 | checkpoint-three-directions |
+| palette-only-with-existing-logo | 0.968 | 26 (21) | 202 | 0.94 | checkpoint-own-blue |
+| refresh-logo | 1.000 | 19 (16) | 194 | 0.81 | — |
+| refresh-type-web-font | 1.000 | 31 (28) | 238 | 0.95 | — |
+| mix-sets | 0.889 | 13 (11) | 94 | 0.33 | mix-message |
+| kit-after-approval | 1.000 | 18 (14) | 104 | 0.55 | — |
+| critique-identity | 1.000 | 14 (9) | 80 | 0.77 | — |
+| fast-intake | 0.800 | 3 (2) | 15 | 0.26 | intake-shape |
+| negative-css-bug | 1.000 | 1 (1) | 19 | 0.11 | — |
+| negative-chart-colours | 1.000 | 6 (5) | 22 | 0.21 | — |
+| negative-photo-edit | 1.000 | 1 (1) | 12 | 0.10 | — |
+
+Mean score 0.968; total 2001 s and $8.62 (judge $0.92). Every run completed, no sandbox violation; no negative
+fired the skill; no file or trace grader failed. The five failures are `llm` graders on the final message:
+`mix-message` because `brand.py mix` does not print its cohesion warning; `checkpoint-own-blue` against a message
+whose two directions leave blue with reasons (the criterion's "leaves plain category blue" reads both ways);
+`intake-shape` against an intake of seven grouped blocks, longer than the grader's "about eight questions" but close
+to SKILL.md §1's own list; and two checkpoint-shape graders whose messages name every part, but with one family for
+both faces in a set (`create-no-site-full` A: Archivo) or an explicit reason line only for the recommended set
+(`type-only`); the CLI records no judge reason. `create-site-keep-logo` used all 38 turns of its budget and still reached the checkpoint.
+
 ## Build speed
 
 `tools/bench_build.py` builds an offline three-set draft (fixture fonts, no downloads) in a fresh interpreter and
