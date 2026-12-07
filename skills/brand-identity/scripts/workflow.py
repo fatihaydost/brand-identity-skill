@@ -37,6 +37,7 @@ LOGO_SHEET = "logo-sheet.png"  # logo_audit.SHEET_NAME
 BOARD = "board.png"  # identity_board.BOARD_PNG
 BOARD_CACHE = os.path.join(".cache", "board.json")  # identity_board.board_cache
 KIT_MANIFEST = ".manifest.json"  # kit_build.MANIFEST
+LOGO_RECORD = os.path.join(".cache", "logo-sheet.json")  # the marks a contact sheet has drawn (note_logo_sheet)
 LINE_MAX = 240  # bytes of one next: line
 SEP = " · "
 INIT = "init NAME --sets 3 --langs …"
@@ -161,6 +162,51 @@ def _kit_gates(work, sid):
     return list(dict.fromkeys(str(i) for i in ids if i)) or ["see the kit's last output"]
 
 
+def logo_mark(entry):
+    """A sets.json entry's mark: a hash of what draws its logo and wordmark (the logo and type components' keys);
+    the palette only recolours it."""
+    import hashlib
+    import components
+    ident = entry.get("identity") if isinstance(entry, dict) else None
+    ident = ident if isinstance(ident, dict) else {}
+    keys = {c: [{k: ident.get(k) for k in components.get(c).identity_keys},
+                {k: entry.get(k) for k in components.get(c).entry_keys}] for c in ("logo", "type")}
+    return hashlib.sha256(json.dumps(keys, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def _drawn_marks(work):
+    try:
+        with open(os.path.join(work, LOGO_RECORD), encoding="utf-8") as fh:
+            marks = json.load(fh).get("marks")
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {m for m in marks if isinstance(m, str)} if isinstance(marks, list) else set()
+
+
+def note_logo_sheet(work, ids):
+    """brand.py logos drew the sets ids on the contact sheet: their marks join the record, so a later draft that only
+    recombines drawn marks (brand.py mix) does not send the agent back to logos."""
+    entries = dict(_draft_sets(work) or [])
+    marks = _drawn_marks(work) | {logo_mark(entries[i]) for i in ids if i in entries}
+    path = os.path.join(work, LOGO_RECORD)
+    try:  # a hint for next: without it, the sheet's mtime alone decides
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"marks": sorted(marks)}, fh)
+    except OSError:
+        pass
+
+
+def _mixed_without_differs_by(sets):
+    """The first set brand.py mix made (identity.set.mixed_from) whose differs_by is still empty, or None."""
+    for sid, e in sets:
+        ident = e.get("identity") if isinstance(e, dict) else None
+        st = ident.get("set") if isinstance(ident, dict) else None
+        if isinstance(st, dict) and st.get("mixed_from") and not str(st.get("differs_by") or "").strip():
+            return sid
+    return None
+
+
 def _built_kit(work):
     """The set id of the newest non-empty WORK/kit/<X>/ folder, or None."""
     root = os.path.join(work, "kit")
@@ -188,8 +234,14 @@ def _step(work):
     gates = [f for f in precheck.validate(work) if f["severity"] == "gate"]
     if gates:
         return Step(f"validate {W}", (), False, f"{len(gates)} problems in the draft")
+    mixed = _mixed_without_differs_by(sets)
+    if mixed:
+        return Step(f"build {W} --sets {mixed}", (), False,
+                    f"write set {mixed}'s differs_by in sets.json first (document language)")
     draft, brief_path = os.path.join(work, "sets.json"), os.path.join(work, "brief.json")
-    if modes.get("logo", "new") in DRAFTED_MODES and _older(os.path.join(work, LOGO_SHEET), draft):
+    sheet = os.path.join(work, LOGO_SHEET)
+    if modes.get("logo", "new") in DRAFTED_MODES and _older(sheet, draft) and not (
+            os.path.isfile(sheet) and {logo_mark(e) for _sid, e in sets} <= _drawn_marks(work)):
         return Step(f"logos {W}", (), False, "")
     build = Step(f"build {W}", (), False, "")
     if not os.path.isfile(os.path.join(work, BOARD)) or _older(os.path.join(work, BOARD_CACHE), draft, brief_path):

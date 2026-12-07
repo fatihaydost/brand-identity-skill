@@ -4,6 +4,7 @@ Needs a Chromium-based browser for the card render; skipped when none is install
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -133,8 +134,24 @@ class Build(unittest.TestCase):
             ident = json.load(fh)
         self.assertIn("cohesion.mixed", {f["id"] for f in ident["audit"]["findings"]})
         self.assertEqual(ident["set"]["differs_by"], "")
-        self.assertIn(f"write set D's differs_by in sets.json (document language), then: brand.py build "
-                      f"{self.work} --sets D", out.getvalue().splitlines())
+        lines = out.getvalue().splitlines()
+        self.assertIn("warn cohesion.mixed: set D mixes parts (logo from A, type from A, palette from B); the "
+                      "mechanism may no longer hold", lines)
+        self.assertFalse([ln for ln in lines if "then:" in ln], lines)  # the order is next's alone
+        import workflow
+        step = workflow.next_step(self.work)
+        self.assertEqual((step.command, step.why), (f"build {shlex.quote(self.work)} --sets D",
+                                                    "write set D's differs_by in sets.json first (document language)"))
+        # the build next asks for keeps the warning: the mix is recorded in the draft
+        with open(os.path.join(self.work, "sets.json"), encoding="utf-8") as fh:
+            draft = json.load(fh)
+        draft["sets"][-1]["identity"]["set"]["differs_by"] = "Warmer than the field."
+        with open(os.path.join(self.work, "sets.json"), "w", encoding="utf-8") as fh:
+            json.dump(draft, fh)
+        states, _board, _site = pipeline.run_build(self.work, ["D"], site=False)
+        self.assertIn("cohesion.mixed", {f["id"] for f in states["D"]["final"]})
+        with open(os.path.join(self.work, "sets", "D", "identity.json"), encoding="utf-8") as fh:
+            self.assertIn("cohesion.mixed", {f["id"] for f in json.load(fh)["audit"]["findings"]})
 
 
 class MixDraftError(unittest.TestCase):
@@ -205,6 +222,7 @@ class MixEntry(unittest.TestCase):
         self.assertEqual(entry["identity"]["set"]["differs_by"], "")
         self.assertEqual(entry["identity"]["set"]["name"], f"{base_name} (mix)")
         self.assertEqual(entry["identity"]["set"]["id"], "D")
+        self.assertEqual(entry["identity"]["set"]["mixed_from"], {"logo": "A", "palette": "B"})
 
 class TypeWithoutWeightAxis(unittest.TestCase):
     def setUp(self):

@@ -933,6 +933,9 @@ def cli_logos(args):
     try:
         _p, missing = contact_sheet(sheet_records, sheet, os.path.join(work, ".cache"))
         lines.append(f"sheet: {sheet}")
+        if not missing:
+            import workflow
+            workflow.note_logo_sheet(work, [r["id"] for r in records])
         for m in missing:
             failed = True
             lines.append(f"GATE sheet: {m} render missing from the contact sheet")

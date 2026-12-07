@@ -259,6 +259,43 @@ class NextStep(unittest.TestCase):
         touch(os.path.join(work, workflow.LOGO_SHEET), self.T0 - 10)  # older than sets.json
         self.assertStep(workflow.next_step(work), f"logos {shlex.quote(work)}")
 
+    def mixed(self, work, differs_by="", logo_from="A", type_from="A"):
+        """brand.py mix's entry D in sets.json (mixed_from, the logo and type of existing sets), saved at T0 + 50."""
+        path = os.path.join(work, "sets.json")
+        with open(path, encoding="utf-8") as fh:
+            draft = json.load(fh)
+        by_id = {e["identity"]["set"]["id"]: e for e in draft["sets"]}
+        entry = json.loads(json.dumps(by_id[logo_from]))
+        entry["identity"]["type"] = json.loads(json.dumps(by_id[type_from]["identity"]["type"]))
+        entry["identity"]["set"].update(id="D", differs_by=differs_by,
+                                        mixed_from={"logo": logo_from, "type": type_from, "palette": "B"})
+        draft["sets"].append(entry)
+        write_json(path, draft)
+        touch(path, self.T0 + 50)
+        return work
+
+    def test_a_mixed_set_without_differs_by_says_build_it(self):
+        work = self.mixed(self.built())
+        step = workflow.next_step(work)
+        self.assertStep(step, f"build {shlex.quote(work)} --sets D")
+        self.assertEqual(step.why, "write set D's differs_by in sets.json first (document language)")
+
+    def test_a_mix_of_drawn_marks_skips_logos(self):
+        work = self.drafted()
+        workflow.note_logo_sheet(work, ["A", "B", "C"])
+        work = self.mixed(self.audits(self.board(self.sheet(work))), differs_by="Warmer than the field.")
+        self.assertStep(workflow.next_step(work), f"build {shlex.quote(work)}")
+
+    def test_a_mix_that_makes_a_new_mark_says_logos(self):
+        work = self.drafted()
+        workflow.note_logo_sheet(work, ["A", "B", "C"])
+        work = self.mixed(self.audits(self.board(self.sheet(work))), differs_by="Warmer.", type_from="B")
+        self.assertStep(workflow.next_step(work), f"logos {shlex.quote(work)}")
+
+    def test_without_a_sheet_record_a_newer_draft_says_logos(self):
+        work = self.mixed(self.built(), differs_by="Warmer than the field.")
+        self.assertStep(workflow.next_step(work), f"logos {shlex.quote(work)}")
+
     def test_logo_none_skips_logos(self):
         work = self.drafted()
         self.set_brief(work, logo="none")
@@ -532,9 +569,14 @@ class NextAfterRealCommands(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
 
     def test_logos_after_a_resaved_draft_moves_past_row_4(self):
+        record = os.path.join(self.work, workflow.LOGO_RECORD)
+        self.assertTrue(os.path.isfile(record))  # logos noted the marks it drew
         resave(os.path.join(self.work, "sets.json"))
+        self.assertNotEqual(workflow.next_step(self.work).command, f"logos {self.W}")  # the same marks: drawn
+        os.remove(record)  # a folder from before the record: the mtime alone decides
         self.assertEqual(workflow.next_step(self.work).command, f"logos {self.W}")
         self.run_ok("logos", self.work)
+        self.assertTrue(os.path.isfile(record))
         self.assertFalse(workflow.next_step(self.work).command.startswith("logos "))
 
     def test_build_after_a_resaved_draft_moves_past_row_5(self):

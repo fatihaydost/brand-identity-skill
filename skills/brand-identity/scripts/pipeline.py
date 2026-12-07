@@ -542,8 +542,17 @@ def _record_build(work, st, entry, brief):
             pass
 
 
-def run_build(work, sets=None, site=True, extra=None, force=False):
-    """extra: {set id: [finding]} added to that set's findings before the audit (disk and card).
+def mixed_finding(sid, mixed_from):
+    """cohesion.mixed for a set brand.py mix made (identity.set.mixed_from: {component: set id}), else None."""
+    if not (isinstance(mixed_from, dict) and mixed_from):
+        return None
+    names = ", ".join(f"{c} from {s}" for c, s in mixed_from.items())
+    return finding("cohesion.mixed", "cohesion", "warn",
+                   f"set {sid} mixes parts ({names}); the mechanism may no longer hold")
+
+
+def run_build(work, sets=None, site=True, force=False):
+    """A set made by brand.py mix gets cohesion.mixed before the audit (disk and card), on every build.
     A set whose inputs hash (set_inputs_sha) matches its build record is not built again; force builds every set and
     draws every card, the board and the review."""
     records = draft_sync.sync(work, sets)  # raises draft_sync.DraftError when sets.json cannot be read
@@ -573,7 +582,8 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
             except Exception as exc:  # noqa: BLE001 - one set's crash must not take down the others
                 st = _failed_state(rec, exc)
             st["built"] = True
-        st["findings"] += (extra or {}).get(sid) or []
+        mixed = mixed_finding(sid, ((rec.get("identity") or {}).get("set") or {}).get("mixed_from"))
+        st["findings"] += [mixed] if mixed else []
         states[rec["id"]] = st
     for st in states.values():  # every set's identity.json exists before any card counts the sets
         if not os.path.isfile(st["path"]):
@@ -746,7 +756,8 @@ def mix_entry(by_id, parts, new_id):
     """A new sets.json entry from named parts ({component: set id}; by_id: {set id: entry}). The base is a copy of
     the entry that gives the first part in registration order; each part brings its component's identity keys and
     entry keys from its set (a key the set lacks is dropped). Its differs_by is empty: the agent writes it in the
-    document language (spec 7.10a.3). Pure: the inputs are not changed."""
+    document language (spec 7.10a.3); set.mixed_from records the parts, so every build warns cohesion.mixed. Pure:
+    the inputs are not changed."""
     first = next(c for c in components.names() if c in parts)
     base = copy.deepcopy(by_id[parts[first]])
     ident = base.setdefault("identity", {})
@@ -760,7 +771,8 @@ def mix_entry(by_id, parts, new_id):
                 else:
                     owner.pop(k, None)
     ident["set"] = dict(ident.get("set") or {}, id=new_id, recommended=False,
-                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)", differs_by="")
+                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)", differs_by="",
+                        mixed_from=dict(parts))
     return base
 
 
@@ -798,21 +810,17 @@ def cli_mix(args):
               f"before mixing", file=sys.stderr)
         return 2
     base = mix_entry(by_id, parts, new_id)
-    names = ", ".join(f"{c} from {s}" for c, s in parts.items())
     draft["sets"].append(base)
     _write_json(path, draft)
-    mixed = finding("cohesion.mixed", "cohesion", "warn",
-                    f"set {new_id} mixes parts ({names}); the mechanism may no longer hold")
     try:
-        states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
+        states, board, site_line = run_build(work, [new_id], site=False)
     except draft_sync.DraftError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     text, failed = _summary(states, board, site_line, work)
     out = sys.stderr if getattr(args, "json", False) else sys.stdout
     print(text, file=out)
-    print(f"write set {new_id}'s differs_by in sets.json (document language), then: brand.py build {work} "
-          f"--sets {new_id}", file=out)
+    print(f"warn cohesion.mixed: {mixed_finding(new_id, parts)['message']}", file=out)  # next: names the order
     code = 1 if failed else 0
     if getattr(args, "json", False):
         st = states.get(new_id) or {}
