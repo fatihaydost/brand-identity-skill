@@ -432,7 +432,8 @@ class NextStep(unittest.TestCase):
                                                    "then validate W")
 
     def test_line_fits_240_bytes(self):
-        root = os.path.join(self.tmp, "a very long folder name " * 4, "Çalışma Klasörü")
+        # no trailing space: Windows drops it when it makes the folder, then cannot find the path through it
+        root = os.path.join(self.tmp, " ".join(["a very long folder name"] * 4), "Çalışma Klasörü")
         os.makedirs(root)
         lines = []
         empty = os.path.join(root, "empty")
