@@ -206,6 +206,17 @@ class TestWoff2Timeout(unittest.TestCase):
             self.assertEqual(fa.woff2_kb(OUTFIT, fa.LATIN, timeout=60), kb)
         self.assertGreater(kb, 5)
 
+    def test_estimate_does_not_depend_on_the_clock(self):
+        # A save stamps head.modified with "now" unless told not to; the WOFF2 bytes, and so the rounded KB,
+        # would then differ between two calls on the same input. fontTools reads "now" from SOURCE_DATE_EPOCH.
+        from fontTools import subset
+        saved = []
+        for now in ("1600000000", "1900000123"):
+            with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": now}), fa._quiet_fonttools():
+                saved.append(fa._woff2_bytes(OUTFIT, fa.LATIN, subset, TTFont))
+        self.assertEqual(saved[0], saved[1])
+        self.assertEqual(fa._woff2_kb(OUTFIT, fa.LATIN, subset, TTFont), round(len(saved[0]) / 1024))
+
     def test_errors_propagate(self):
         bad = os.path.join(self.tmp, "bad.ttf")
         with open(bad, "wb") as fh:

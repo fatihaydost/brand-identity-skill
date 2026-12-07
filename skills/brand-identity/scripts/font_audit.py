@@ -355,7 +355,13 @@ def _quiet_fonttools():
 
 
 def _woff2_kb(path, codepoints, subset, TTFont):
-    font = TTFont(str(path))
+    return round(len(_woff2_bytes(path, codepoints, subset, TTFont)) / 1024)
+
+
+def _woff2_bytes(path, codepoints, subset, TTFont):
+    # recalcTimestamp=False: a save would stamp head.modified with the clock, and the WOFF2 bytes (so the rounded
+    # KB) would differ between calls on the same input.
+    font = TTFont(str(path), recalcTimestamp=False)
     opts = subset.Options()
     opts.layout_features = ["*"]
     opts.name_IDs = ["*"]
@@ -367,7 +373,7 @@ def _woff2_kb(path, codepoints, subset, TTFont):
     font.flavor = "woff2"
     buf = io.BytesIO()
     font.save(buf)
-    return round(len(buf.getvalue()) / 1024)
+    return buf.getvalue()
 
 
 # Google Fonts' "latin" and "latin-ext" unicode-range sets (as served by the CSS2 API), used for size estimates.
