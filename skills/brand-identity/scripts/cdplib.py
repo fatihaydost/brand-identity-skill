@@ -121,10 +121,22 @@ class BrowserExited(CDPError, render_png.StartupExit):
 
 class NavigationError(RuntimeError):
     """page.goto failed; the message reads like Playwright's (`page.goto: net::ERR_... at URL`). `detail` says, for a
-    timeout, which step never finished and what the page had reached by then (one line, for diagnosis)."""
+    timeout, which step never finished and what the page had reached by then (one line, for diagnosis). `code`
+    (navigation-timeout, navigation-interrupted) marks a failure whose `page_url` is the URL the page ended on: the
+    site's choice, untrusted, never part of the message or the detail."""
 
-    def __init__(self, message, detail=None):
+    def __init__(self, message, detail=None, code=None, page_url=None):
         super().__init__(message)
+        self.detail, self.code, self.page_url = detail, code, page_url
+
+
+class PageError(RuntimeError):
+    """A script evaluated in a page threw. The message is the tool's code (`page.evaluate: page-error`); the thrown
+    message (its first line) is the page's own text, untrusted, in `detail`: print it only as data, never as is."""
+    code = "page-error"
+
+    def __init__(self, detail):
+        super().__init__(f"page.evaluate: {self.code}")
         self.detail = detail
 
 
@@ -1315,7 +1327,7 @@ class Page:
                                                  "referrerPolicy": "unsafeUrl"}, self.session, timeout)
         except CDPError as exc:
             if "timed out" in str(exc):
-                raise NavigationError(timed_out, self._stall("no reply to Page.navigate", None)) from None
+                raise self._timeout(timed_out, "no reply to Page.navigate", None) from None
             raise NavigationError(f"page.goto: {exc}") from None
         if r.get("errorText"):
             raise NavigationError(f"page.goto: {r['errorText']} at {url}")
@@ -1324,20 +1336,26 @@ class Page:
             ok = self.conn.wait(lambda: main.document != before or loader in self.failures,
                                 max(0.0, deadline - time.monotonic()))
             if not ok:
-                raise NavigationError(timed_out, self._stall("the new document never committed", loader))
+                raise self._timeout(timed_out, "the new document never committed", loader)
             if main.document == before and loader in self.failures:
                 raise NavigationError(f"page.goto: {self.failures[loader]}")
             if main.document != loader:
-                raise NavigationError(f'page.goto: Navigation to "{url}" is interrupted by another navigation to '
-                                      f'"{main.url}"')
+                raise NavigationError(f'page.goto: Navigation to "{url}" is interrupted by another navigation '
+                                      f'(navigation-interrupted)', code="navigation-interrupted", page_url=main.url)
         if not self.conn.wait(lambda: "domcontentloaded" in self.main_frame.fired,
                               max(0.0, deadline - time.monotonic())):
-            raise NavigationError(timed_out, self._stall("committed, no DOMContentLoaded", loader))
+            raise self._timeout(timed_out, "committed, no DOMContentLoaded", loader)
         resp = self.responses.get(loader) if loader else None
         return dict(resp) if resp else None
 
+    def _timeout(self, message, step, loader):
+        main = self.main_frame
+        return NavigationError(message, self._stall(step, loader), code="navigation-timeout",
+                               page_url=main.url if main else None)
+
     def _stall(self, step, loader):
-        """One line on where a navigation stopped, for the timeout's `detail`."""
+        """One line on where a navigation stopped, for the timeout's `detail` (the frame's URL is not in it: that is
+        the page's, in the error's page_url)."""
         main = self.main_frame
         req = self.requests.get(loader) if loader else None
         resp = self.responses.get(loader) if loader else None
@@ -1346,7 +1364,7 @@ class Page:
                                             f"response {resp.get('status')}" if resp else
                                             "requested, no response" if req else "not requested"))
         events = " ".join(f"{lid}:{name}" for lid, name in self.lifecycle_log) or "none"
-        return (f"{step}; {doc}; main frame {main.url[:80] if main else '?'} (document "
+        return (f"{step}; {doc}; main frame (document "
                 f"{(main.document or '')[:8] if main else '?'}, fired {sorted(main.fired) if main else []}); "
                 f"lifecycle {events}; transport {'pipe' if self.browser.pipe else 'websocket'}")
 
@@ -1360,7 +1378,7 @@ class Page:
     # -- evaluation
     def evaluate(self, fn_source, arg=None, timeout=180, world="main", frame_id=None, session=None):
         """Call a function (its source) with `arg` in the main world of the main frame (or `frame_id`/`world`).
-        Raises RuntimeError('page.evaluate: ...') when it throws."""
+        Raises PageError when it throws (the thrown message only in its detail)."""
         params = {"expression": call_expression(fn_source, arg), "awaitPromise": True, "returnByValue": True}
         s = session or self.session
         if world != "main" or frame_id:
@@ -1372,7 +1390,7 @@ class Page:
         if r.get("exceptionDetails"):
             d = r["exceptionDetails"]
             text = ((d.get("exception") or {}).get("description") or d.get("text") or "error").splitlines()[0]
-            raise RuntimeError(f"page.evaluate: {text}")
+            raise PageError(text)
         return from_tree((r.get("result") or {}).get("value"))
 
     def evaluate_in_all_frames(self, fn_source, arg=None, world="utility"):

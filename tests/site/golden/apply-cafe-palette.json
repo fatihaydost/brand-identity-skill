@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "code": "af7ba40",
+    "code": "4e2809a",
     "platform": "linux",
     "machine": "96a441d72ff5",
-    "browser": "/usr/bin/google-chrome-stable",
+    "browser": "/usr/sbin/google-chrome-stable",
     "browser_version": "Google Chrome 158.0.8127.88"
   },
   "result": {
@@ -514,13 +514,13 @@
                 "footer"
               ]
             }
-          }
+          },
+          "files": []
         },
         "logo": {
           "kind": "svg",
           "tag": "svg",
           "src": null,
-          "alt": null,
           "score": 11,
           "box": {
             "x": 70,
@@ -537,13 +537,15 @@
         },
         "favicon": null,
         "signals": {
-          "title": "Kahve Durağı | Specialty coffee",
-          "description": "Small-batch roastery and café",
-          "siteName": null,
           "lang": "en",
           "themeColor": "#1f5f7a",
           "colorScheme": null,
-          "generator": null,
+          "darkModeSupport": false
+        },
+        "untrusted_text": {
+          "title": "Kahve Durağı | Specialty coffee",
+          "description": "Small-batch roastery and café",
+          "siteName": null,
           "h1": [
             "Roasted on Tuesdays, gone by Friday."
           ],
@@ -558,7 +560,14 @@
             "Beans",
             "Visit"
           ],
-          "darkModeSupport": false
+          "logo_alt": null,
+          "logo_text": null,
+          "generator": null,
+          "font_families": [
+            "system-ui",
+            "sans-serif"
+          ],
+          "final_url": "<FIXTURES>/cafe.html"
         },
         "shots": {
           "desktop": "current/desktop.png",

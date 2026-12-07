@@ -20,6 +20,7 @@ embedded (FontFile2/3, no Type3), expected page count, no external requests in t
 
 Usage:
   python3 scripts/kit_build.py brand-identity/ferrow/sets/A
+  python3 scripts/kit_build.py brand-identity/ferrow A          (or --set A; no set: the recorded pick)
   python3 scripts/kit_build.py brand-identity/ferrow/sets/A --full
   python3 scripts/kit_build.py brand-identity/ferrow/sets/A --only tokens,logo
 """
@@ -44,9 +45,11 @@ import colorlib  # noqa: E402
 import components  # noqa: E402
 import freshness  # noqa: E402
 import identitylib  # noqa: E402
+import precheck  # noqa: E402
 import presentlib as pl  # noqa: E402
 import render_png  # noqa: E402
 import targets  # noqa: E402
+import workflow  # noqa: E402
 
 e = pl.e
 W, H = 1920, 1080
@@ -1197,8 +1200,8 @@ _RESULT_DEFAULTS = {"pages": [], "pdf": None, "pdf_fonts": None, "fonts_md": Non
 
 def selection(only=None, skip=None):
     """The kit targets a build with only/skip (lists of target names) rebuilds, in registration order; None when
-    neither is given. ValueError: both given, an empty list or an unknown name (the message lists the kit
-    targets)."""
+    neither is given. ValueError: both given, an empty list, an unknown name or a selection that leaves no target
+    to build (the message lists the kit targets)."""
     kit_names = targets.names("kit")
     if only is None and skip is None:
         return None
@@ -1211,7 +1214,10 @@ def selection(only=None, skip=None):
     bad = [n for n in chosen if n not in kit_names]
     if bad:
         raise ValueError(f"unknown kit target(s) {', '.join(map(str, bad))}; the kit targets are: {valid}")
-    return tuple(n for n in kit_names if (n in chosen) == (only is not None))
+    picked = tuple(n for n in kit_names if (n in chosen) == (only is not None))
+    if not picked:
+        raise ValueError(f"this selection leaves no kit target to build; the kit targets are: {valid}")
+    return picked
 
 
 def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
@@ -1281,6 +1287,9 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
                          "i18n_missing": list(mine)}
     if not ran and chosen is None:
         res = _result_to(_abs, kit, manifest["result"])
+        # another set's name may have changed since: the text warnings are read again
+        res["findings"] = [f for f in res.get("findings") or [] if f.get("id") not in TEXT_IDS] + \
+            text_findings(set_dir)
         return {"kit": kit, "html": html_path, **res, "skipped": True}
     result, findings, missing = dict(_RESULT_DEFAULTS), [], []
     for name in kit_names:  # an unselected target without a record adds nothing
@@ -1291,6 +1300,7 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
     for rec in ordered.values():
         missing += [key for key in rec.get("i18n_missing") or [] if key not in missing]
     k.tr.missing = missing
+    findings += text_findings(set_dir)
     findings += k.tr.findings("kit")  # one i18n.missing warn for every target's fallbacks
     result["findings"] = findings
     result["passed"] = not any(f.get("severity") == "gate" for f in findings)
@@ -1300,6 +1310,17 @@ def build(set_dir, full=False, scale=1.0, date_str=None, only=None, skip=None):
         "schema": MANIFEST_SCHEMA, "inputs_sha256": top_h, "full": bool(full), "files": files,
         "result": _json(_result_to(_rel, kit, result)), "targets": ordered})
     return {"kit": kit, "html": html_path, **result, "skipped": False, "stale": stale}
+
+
+TEXT_IDS = ("text.other-set", "text.second-person")  # precheck.set_text_findings
+
+
+def text_findings(set_dir):
+    """The set's text warnings (precheck.set_text_findings) against the other set folders of its work folder."""
+    set_dir = os.path.abspath(set_dir)
+    sid = os.path.basename(set_dir)
+    idents = precheck.set_identities(identitylib.work_dir_of(set_dir))
+    return [f for f in precheck.set_text_findings(idents) if f["set"] == sid] if sid in idents else []
 
 
 def _names_arg(value):
@@ -1315,44 +1336,74 @@ def add_selection_args(ap):
     group.add_argument("--skip", metavar="A,B", help=f"rebuild every kit target but these ({valid})")
 
 
+def add_target_args(ap):
+    """TARGET [SET] [--set X]: a set folder, or a work folder and a set id (brand.py kit and this script's main)."""
+    ap.add_argument("target", help="a set folder (WORK/sets/A), or the work folder")
+    ap.add_argument("set_id", nargs="?", metavar="SET", help="the set id when TARGET is the work folder")
+    ap.add_argument("--set", dest="set_opt", metavar="X", help="the set id, as SET")
+
+
+def _target(args):
+    """(set folder, work folder, set id) of a kit command line; ValueError with a message to print."""
+    given = [v.strip().upper() for v in (getattr(args, "set_id", None), getattr(args, "set_opt", None)) if v]
+    if len(set(given)) > 1:
+        raise ValueError(f"SET {given[0]} and --set {given[1]} name different sets; give one")
+    work, sid = workflow.kit_target(args.target, given[0] if given else None)
+    return os.path.join(work, "sets", sid), work, sid
+
+
 def cli_kit(args):
-    """brand.py kit SET_DIR [--full] [--only a,b | --skip a,b] handler. Prints pages + PDF path + gates
-    (<= 1.2 KB). A bad selection exits 2."""
+    """brand.py kit TARGET [SET] [--set X] [--full] [--only a,b | --skip a,b] [--json] handler. TARGET is a set
+    folder, or the work folder with the set from SET/--set or the recorded pick (workflow.kit_target); a named set
+    is recorded (WORK/selection.json) before the kit is built. Prints pages + PDF path + gates (<= 1.2 KB); with
+    --json stdout is the whole result as one JSON object and the summary goes to stderr. A bad selection or no set
+    exits 2."""
     identitylib.utf8_console()
+    out = sys.stderr if getattr(args, "json", False) else sys.stdout
     only, skip = _names_arg(getattr(args, "only", None)), _names_arg(getattr(args, "skip", None))
     try:
         chosen = selection(only, skip)
+        set_dir, work, sid = _target(args)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    workflow.write_selection(work, sid)
+    for w in text_findings(set_dir):  # before the pages: the text can still be fixed (a warning, not a stop)
+        print(f"warn {w['id']}: {w['message']}"[:220], file=out)
     try:
-        r = build(args.set_dir, full=getattr(args, "full", False), only=only, skip=skip)
+        r = build(set_dir, full=getattr(args, "full", False), only=only, skip=skip)
     except (identitylib.IdentityError, FileNotFoundError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    if not r.get("stale"):  # finished: `brand.py next` reads the manifest's mtime against identity.json
+        try:  # rewritten only when its content changes; the hash in it is not touched
+            os.utime(os.path.join(r["kit"], MANIFEST))
+        except OSError:
+            pass
     gates = [f for f in r["findings"] if f["severity"] == "gate"]
     if chosen is not None:
-        print(f"kit: {r['kit']} (rebuilt: {', '.join(chosen)})")
+        print(f"kit: {r['kit']} (rebuilt: {', '.join(chosen)})", file=out)
     elif r.get("skipped"):
-        print(f"kit: {r['kit']} ({len(r['pages'])} pages, up to date)")
+        print(f"kit: {r['kit']} ({len(r['pages'])} pages, up to date)", file=out)
     else:
-        print(f"kit: {r['kit']} ({len(r['pages'])} pages)")
+        print(f"kit: {r['kit']} ({len(r['pages'])} pages)", file=out)
     if r["pdf"]:
-        print(f"pdf: {r['pdf']}")
+        print(f"pdf: {r['pdf']}", file=out)
     made = [f"fonts: {r['fonts_md']}" if r["fonts_md"] else "", f"tokens: {len(r['tokens'])} file(s)" if r["tokens"]
             else "", f"logo: {r['logo']}" if r["logo"] else ""]
     if any(made):
-        print("  ".join(m for m in made if m))
+        print("  ".join(m for m in made if m), file=out)
     for g in gates[:5]:
-        print(f"✘ {g['id']}: {g['message']}"[:220])
+        print(f"✘ {g['id']}: {g['message']}"[:220], file=out)
     if r.get("stale"):  # a selected run: these targets have no result or one from other inputs
-        print(f"stale: {', '.join(r['stale'])} (run kit without --only/--skip)")
+        print(f"stale: {', '.join(r['stale'])} (run kit without --only/--skip)", file=out)
     elif not gates:
-        print("gates: ✔ fonts loaded + embedded, no overflow, text contrast, logo sizes")
+        print("gates: ✔ fonts loaded + embedded, no overflow, text contrast, logo sizes", file=out)
     for w in [f for f in r["findings"] if f["severity"] == "warn" and str(f["id"]).startswith(("i18n.", "kit.misuse"))]:
-        print(f"warn {w['id']}: {w['message']}"[:220] + (f" → {w['suggested_fix']}"[:200] if w.get("suggested_fix") else ""))
+        print(f"warn {w['id']}: {w['message']}"[:220] + (f" → {w['suggested_fix']}"[:200] if w.get("suggested_fix") else ""),
+              file=out)
     if getattr(args, "json", False):
-        print(json.dumps(r, default=str)[:4000])
+        print(json.dumps(r, default=str))
     return 0 if not gates else 1
 
 
@@ -1363,7 +1414,7 @@ def main(argv=None):
         except Exception:  # noqa: BLE001
             pass
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("set_dir")
+    add_target_args(ap)
     ap.add_argument("--full", action="store_true", help="add grid, iconography, imagery, dark mode, accessibility")
     add_selection_args(ap)
     ap.add_argument("--json", action="store_true")

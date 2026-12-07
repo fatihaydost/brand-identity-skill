@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Subset Co</title>
+<style>
+/* one @font-face per unicode-range subset and weight, as self-hosted Google Fonts / fontsource pages declare them;
+   only Outfit-Variable.woff2 exists (Outfit, OFL-1.1, see OFL-Outfit.txt), the other files are never fetched */
+@font-face { font-family: "Head"; font-weight: 700; src: url("Head-cyrext.woff2") format("woff2"); unicode-range: U+0460-052F, U+1C80-1C88, U+20B4, U+2DE0-2DFF, U+A640-A69F; }
+@font-face { font-family: "Head"; font-weight: 700; src: url("Head-cyr.woff2") format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Head"; font-weight: 700; src: url("Head-greek.woff2") format("woff2"); unicode-range: U+0370-0377, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03FF; }
+@font-face { font-family: "Head"; font-weight: 700; src: url("Head-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+2000-206F; }
+@font-face { font-family: "Body"; font-weight: 400; src: url("Body-cyrext-400.woff2") format("woff2"); unicode-range: U+0460-052F, U+1C80-1C88, U+20B4; }
+@font-face { font-family: "Body"; font-weight: 700; src: url("Body-latin-700.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+2000-206F; }
+@font-face { font-family: "Body"; font-style: italic; font-weight: 400; src: url("Body-latin-400-italic.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+2000-206F; }
+@font-face { font-family: "Body"; font-weight: 400; src: url("Body-latin-400.woff") format("woff"); unicode-range: U+0000-00FF, U+0131, U+2000-206F; }
+@font-face { font-family: "Body"; font-weight: 400; src: url("Outfit-Variable.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+2000-206F; }
+:root { --brand: #1a5c8a; --accent: #e8590c; }
+body { margin: 0; background: #fbfaf7; color: #1d2320; font-family: "Body", Arial, sans-serif; font-size: 17px; line-height: 1.5; }
+main { max-width: 960px; margin: 0 auto; padding: 56px 40px; }
+h1 { font-family: "Head", Georgia, serif; font-weight: 700; font-size: 48px; margin: 0 0 20px; }
+.btn { display: inline-block; background: var(--brand); color: #ffffff; padding: 14px 24px; border-radius: 6px; text-decoration: none; }
+.tag { display: inline-block; background: var(--accent); color: #ffffff; padding: 4px 10px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+<span class="tag">New season</span>
+<h1>Subset Co</h1>
+<p>Subset Co serves its fonts the way most sites do today: one face per script subset and weight, every one a
+WOFF2 file, the heading's faces declared before the body's.</p>
+<p><a class="btn" href="/">Browse</a></p>
+</main>
+</body>
+</html>

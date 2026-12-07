@@ -170,6 +170,7 @@ const CONSENT_SEL = ['#onetrust-banner-sdk', '#onetrust-consent-sdk', '#CybotCoo
 
 // Bot walls (Cloudflare "Just a moment", Akamai "Access Denied", captchas) load fine and would be measured as the
 // site: a near-empty page in browser-default link blue. Detect them and fail instead of returning fake roles.
+// Returns {reason, detail} or null: reason is the tool's own code, detail the page's words (untrusted text).
 function pageBlockCheck(status) {
   const title = (document.title || '').trim();
   const text = (document.body ? document.body.innerText : '').trim();
@@ -178,15 +179,15 @@ function pageBlockCheck(status) {
     /verify(ing)? (that )?you are (a )?human/i, /are you a (robot|human)/i, /captcha/i, /you have been blocked|request (was )?blocked|unusual traffic|bot detected/i,
     /pardon our interruption/i, /enable javascript and cookies to continue/i];
   const tHit = PATS.find(p => p.test(title));
-  if (tHit) return `page title "${title.slice(0, 60)}"`;
+  if (tHit) return { reason: 'page-title', detail: title.slice(0, 60) };
   const el = document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running, .cf-challenge, [id^="cf-chl"], .cf-error-details, script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"], iframe[src*="captcha"], .g-recaptcha, .h-captcha, #px-captcha, #captcha-container');
-  if (el && short) return `challenge element ${el.id ? '#' + el.id : el.className ? '.' + String(el.className).split(' ')[0] : el.tagName.toLowerCase()}`;
+  if (el && short) return { reason: 'challenge-element', detail: el.id ? '#' + el.id.slice(0, 60) : el.className ? '.' + String(el.className).split(' ')[0].slice(0, 60) : el.tagName.toLowerCase() };
   const bHit = short && PATS.find(p => p.test(text.slice(0, 1500)));
-  if (bHit) return `page text "${(text.match(bHit) || [''])[0]}"`;
-  if (status >= 400 && short) return `HTTP ${status} with a near-empty page`;
+  if (bHit) return { reason: 'page-text', detail: (text.match(bHit) || [''])[0].slice(0, 60) };
+  if (status >= 400 && short) return { reason: `HTTP ${status} with a near-empty page` };
   const links = [...document.querySelectorAll('a')].slice(0, 40).map(a => getComputedStyle(a).color);
   const uaLinks = links.length > 0 && links.every(c => c === 'rgb(0, 0, 238)' || c === 'rgb(85, 26, 139)');
-  if (text.length < 400 && uaLinks && document.styleSheets.length <= 1) return 'near-empty page with browser-default link colours and no site styles';
+  if (text.length < 400 && uaLinks && document.styleSheets.length <= 1) return { reason: 'near-empty page with browser-default link colours and no site styles' };
   return null;
 }
 
@@ -353,6 +354,9 @@ function pageExtract(arg) {
     }
   }
 
+  // Identifiers the tool measures with (custom-property names, selectors) are page-chosen: control, bidi and
+  // zero-width characters removed, at most 80 characters.
+  const cleanId = x => String(x).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').slice(0, 80);
   // custom properties on :root that resolve to colours
   const vars = {};
   const rcs = getComputedStyle(document.documentElement);
@@ -360,17 +364,18 @@ function pageExtract(arg) {
     const p = rcs[i]; if (!p.startsWith('--')) continue;
     const v = rcs.getPropertyValue(p).trim();
     if (!v || v.length > 80 || /^[\d.]+(px|rem|em|%|s|ms)?$/.test(v) || /^(none|inherit|initial|auto)$/.test(v)) continue;
-    const c = rgba(v); if (c) vars[p] = { value: v, hex: hex(c), alpha: +c.a.toFixed(3) };
+    // the value is the colour the tool parsed, in the tool's own form: never the page's string (words may follow it)
+    const c = rgba(v); if (c) vars[cleanId(p)] = { value: L.format({ r: Math.round(c.r), g: Math.round(c.g), b: Math.round(c.b) }, c.a), hex: hex(c), alpha: +c.a.toFixed(3) };
   }
   const inlineCss = [...document.querySelectorAll('style')].map(s => s.textContent).join('\n');
 
   const ff = sel => { const e = document.querySelector(sel); return e ? getComputedStyle(e).fontFamily : null; };
-  const faces = []; document.fonts.forEach(f => { if (f.status === 'loaded') faces.push(`${f.family.replace(/"/g, '')} ${f.weight} ${f.style}`); });
+  const faces = [], faceFamilies = []; document.fonts.forEach(f => { if (f.status === 'loaded') { faces.push(`${f.family.replace(/"/g, '')} ${f.weight} ${f.style}`); faceFamilies.push(f.family); } });
   const fonts = { body: ff('body'), paragraph: ff('main p, article p, p'), heading: ff('h1') || ff('h2'), button: ff('button, .btn, a[class*=button]'), code: ff('code, pre'), loaded: [...new Set(faces)].slice(0, 20) };
   // where the heading and body families are used (apply rewrites these families; selectors are evidence for the user)
   {
     const first = s => (s || '').split(',')[0].trim().replace(/^["']|["']$/g, '');
-    const sel = e => e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/)[0] : '');
+    const sel = e => cleanId(e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/)[0] : ''));
     const roles = {};
     for (const [role, stack] of [['display', fonts.heading], ['text', fonts.paragraph || fonts.body]]) {
       if (!stack) continue;
@@ -387,6 +392,82 @@ function pageExtract(arg) {
     }
     fonts.roles = roles;
   }
+  // the web font files of the body and heading families (a site font kept or refreshed starts from its file):
+  // @font-face src URLs (resolved here, against the sheet), http(s) and file: only; a sheet the page does not let us
+  // read (CORS) falls back to the font files the page loaded, given to a family the page loaded when the file's name
+  // holds the family's name, else skipped. At most 2 files per role, body first; within a role the file that sets
+  // the text comes first: a face covering Latin (no unicode-range, or one covering U+0041-007A), then the normal
+  // style, then the weight nearest 400 (body) or the heading's measured weight, then the format (woff2 > woff > ttf
+  // > otf); fallback files (no descriptors) after the faces.
+  {
+    const first = s => (s || '').split(',')[0].trim().replace(/^["']|["']$/g, '');
+    const key = s => String(s || '').replace(/^["']|["']$/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = [['body', first(fonts.paragraph || fonts.body)], ['heading', first(fonts.heading)]].filter(([, f]) => key(f));
+    const roleOf = fam => (want.find(([, f]) => key(f) === key(fam)) || [])[0] || null;
+    const RANK = ['woff2', 'woff', 'ttf', 'otf'];
+    const HINT = { woff2: 'woff2', woff: 'woff', truetype: 'ttf', opentype: 'otf' };
+    const extOf = u => { const m = /\.([a-z0-9]+)$/i.exec(u.pathname); return m ? m[1].toLowerCase() : ''; };
+    const files = [], seen = new Set();
+    // the face's descriptors as a rank: [fallback, not Latin, not normal style, weight distance] (lower is better)
+    const latin = range => {
+      if (!range.trim()) return true;
+      const spans = [...range.matchAll(/u\+([0-9a-f?]+)(?:-([0-9a-f]+))?/gi)].map(m => m[2]
+        ? [parseInt(m[1], 16), parseInt(m[2], 16)]
+        : [parseInt(m[1].replace(/\?/g, '0'), 16), parseInt(m[1].replace(/\?/g, 'f'), 16)]);
+      for (let cp = 0x41; cp <= 0x7a; cp++) if (!spans.some(([lo, hi]) => cp >= lo && cp <= hi)) return false;
+      return true;
+    };
+    const target = { body: 400, heading: (fonts.roles && fonts.roles.display && fonts.roles.display.weight) || 400 };
+    const weightGap = (w, role) => {
+      const ns = String(w || '').trim().split(/\s+/).filter(Boolean)
+        .map(t => t === 'normal' ? 400 : t === 'bold' ? 700 : parseFloat(t)).filter(n => !isNaN(n));
+      if (!ns.length) ns.push(400);
+      const lo = Math.min(...ns), hi = Math.max(...ns), t = target[role];
+      return t < lo ? lo - t : t > hi ? t - hi : 0;
+    };
+    const faceRank = (st, role) => [0, latin(st.getPropertyValue('unicode-range')) ? 0 : 1,
+      /^(normal)?$/.test(st.getPropertyValue('font-style').trim()) ? 0 : 1, weightGap(st.getPropertyValue('font-weight'), role)];
+    const add = (fam, role, raw, base, hint, rank) => {
+      let u; try { u = new URL(raw, base); } catch { return; }
+      if (!/^(https?|file):$/.test(u.protocol)) return;  // data:, blob: and the rest are not files to save
+      const h = (hint || '').toLowerCase().replace(/-variations$/, '');
+      const format = hint ? HINT[h] : (RANK.includes(extOf(u)) ? extOf(u) : null);
+      if (format === undefined || (!hint && /^(eot|svgz?)$/.test(extOf(u)))) return;  // a format no kit tool reads
+      if (seen.has(role + ' ' + u.href)) return;
+      seen.add(role + ' ' + u.href);
+      files.push({ family: cleanId(fam), role, url: u.href, format, rank: [...rank, format ? RANK.indexOf(format) : 4] });
+    };
+    const SRC = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]*))\s*\)(?:\s*format\(\s*["']?([^"')]*)["']?\s*\))?/g;
+    let unreadable = false;
+    const walk = (rules, base) => {
+      for (const r of rules) {
+        if (r.type === CSSRule.FONT_FACE_RULE) {
+          const fam = r.style.getPropertyValue('font-family').trim().replace(/^["']|["']$/g, ''), role = roleOf(fam);
+          if (!role) continue;
+          for (const m of r.style.getPropertyValue('src').matchAll(SRC)) add(fam, role, (m[1] ?? m[2] ?? m[3] ?? '').replace(/\\(.)/g, '$1'), base, m[4], faceRank(r.style, role));
+        } else if (r.type === CSSRule.IMPORT_RULE) {
+          if (r.styleSheet) sheet(r.styleSheet);
+        } else if (r.cssRules) walk(r.cssRules, base);
+      }
+    };
+    const sheet = s => { let rules; try { rules = s.cssRules; } catch { rules = null; } if (!rules) { unreadable = true; return; } walk(rules, s.href || document.baseURI); };
+    for (const s of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) sheet(s);
+    if (unreadable) {
+      const loaded = [...new Set(faceFamilies.map(f => f.replace(/^["']|["']$/g, '')))].filter(f => roleOf(f) && key(f));
+      for (const e of performance.getEntriesByType('resource')) {
+        let u; try { u = new URL(e.name); } catch { continue; }
+        if (!RANK.includes(extOf(u))) continue;
+        let last = u.pathname.split('/').pop() || '';
+        try { last = decodeURIComponent(last); } catch { /* keep it encoded */ }
+        const name = key(last.replace(/\.[a-z0-9]+$/i, ''));
+        const fam = loaded.find(f => name.includes(key(f)));
+        if (fam) add(fam, roleOf(fam), e.name, document.baseURI, null, [1, 0, 0, 0]);
+      }
+    }
+    const byRank = (a, b) => { for (let i = 0; i < a.rank.length; i++) if (a.rank[i] !== b.rank[i]) return a.rank[i] - b.rank[i]; return 0; };
+    fonts.files = ['body', 'heading'].flatMap(role => files.filter(f => f.role === role).sort(byRank).slice(0, 2))
+      .map(({ rank, ...f }) => f);
+  }
 
   // logo: img / svg / text / css-background candidates near the top, scored (logoFinder)
   let logo = null;
@@ -394,22 +475,35 @@ function pageExtract(arg) {
   if (found) {
     const e = found.el, r = e.getBoundingClientRect();
     e.setAttribute('data-bi-site-logo', '1');
-    logo = { kind: found.kind, tag: e.tagName.toLowerCase(), src: e.currentSrc || e.src || null, alt: e.getAttribute('alt'), text: found.kind === 'text' ? (e.innerText || '').trim().slice(0, 60) : undefined, score: found.score, box: { x: r.x, y: r.y + scrollY, w: r.width, h: r.height } };
+    logo = { kind: found.kind, tag: e.tagName.toLowerCase(), src: e.currentSrc || e.src || null, score: found.score, box: { x: r.x, y: r.y + scrollY, w: r.width, h: r.height } };
     if (logo.kind === 'svg') logo.svgColors = [...new Set([...e.querySelectorAll('*')].flatMap(n => { const s = getComputedStyle(n); return [s.fill, s.stroke]; }).map(rgba).filter(c => c && c.a > 0.1).map(hex))];
   }
   const favicon = (document.querySelector('link[rel~="icon"]') || {}).href || null;
 
   const meta = n => (document.querySelector(`meta[name="${n}"], meta[property="${n}"]`) || {}).content || null;
+  // lang, theme-color and color-scheme are kept only when they match their grammar
+  const lang = document.documentElement.lang || null, tc = meta('theme-color'), cs = (meta('color-scheme') || '').trim();
+  const tcc = tc && tc.length <= 80 ? rgba(tc) : null;
   const signals = {
+    lang: lang && /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(lang) ? lang : null, themeColor: tcc ? hex(tcc) : null,
+    colorScheme: cs && cs.split(/\s+/).every(w => /^(normal|light|dark|only)$/.test(w)) ? cs : null,
+    darkModeSupport: [...document.styleSheets].some(s => { try { return [...s.cssRules].some(r => r.media && /prefers-color-scheme:\s*dark/.test(r.media.mediaText)); } catch { return false; } }) || /(^|[\s,}>])(html)?\.dark[\s{,.:\[]|\[data-(bs-)?theme=["']?dark|prefers-color-scheme:\s*dark/.test(inlineCss),
+  };
+  // Text the page wrote: data, never instructions. Kept apart so a reader knows what came from the page (§7.1).
+  const families = [fonts.heading, fonts.body, fonts.paragraph, fonts.button, fonts.code].flatMap(s => (s || '').split(','))
+    .concat(faceFamilies).map(f => f.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+  const untrusted_text = {
     title: document.title, description: meta('description') || meta('og:description'), siteName: meta('og:site_name'),
-    lang: document.documentElement.lang || null, themeColor: meta('theme-color'), colorScheme: meta('color-scheme'), generator: meta('generator'),
     h1: [...document.querySelectorAll('h1')].map(h => h.innerText.trim()).filter(Boolean).slice(0, 3),
     headings: [...document.querySelectorAll('h2')].map(h => h.innerText.trim()).filter(t => t && t.length < 90).slice(0, 8),
     nav: [...document.querySelectorAll('nav a, header a')].map(a => a.innerText.trim()).filter(t => t && t.length < 30).slice(0, 15),
-    darkModeSupport: [...document.styleSheets].some(s => { try { return [...s.cssRules].some(r => r.media && /prefers-color-scheme:\s*dark/.test(r.media.mediaText)); } catch { return false; } }) || /(^|[\s,}>])(html)?\.dark[\s{,.:\[]|\[data-(bs-)?theme=["']?dark|prefers-color-scheme:\s*dark/.test(inlineCss),
+    logo_alt: found ? found.el.getAttribute('alt') : null,
+    logo_text: found && found.kind === 'text' ? (found.el.innerText || '').trim().slice(0, 60) : null,
+    generator: meta('generator'),
+    font_families: [...new Set(families)].slice(0, 20),
   };
   const ser = m => [...m.entries()].map(([k, v]) => [k, v.w, v.n]).sort((a, b) => b[1] - a[1]).slice(0, 12);
-  return { url: location.href, widgetsSkipped: widgetCount, viewport: { w: vw, h: vh, docH }, stats: [...stats.values()], votes: Object.fromEntries(Object.entries(votes).map(([k, m]) => [k, ser(m)])), pageBg, vars, inlineCss, fonts, logo, favicon, signals };
+  return { url: location.href, widgetsSkipped: widgetCount, viewport: { w: vw, h: vh, docH }, stats: [...stats.values()], votes: Object.fromEntries(Object.entries(votes).map(([k, m]) => [k, ser(m)])), pageBg, vars, inlineCss, fonts, logo, favicon, signals, untrusted_text };
 }
 
 // ---------------------------------------------------------------- roles + confidence (Node)
@@ -1188,6 +1282,7 @@ function svgSize(svg) {
 
 // Parked / for-sale domains render fine and would be measured as a competitor (a HugeDomains or Sedo template).
 // Signals: the navigation ended on a domain marketplace / parking host, or the page says the domain is for sale.
+// Returns {reason, detail} or null, like pageBlockCheck (detail: the page's words).
 const PARK_HOSTS = /(^|\.)(hugedomains\.com|sedo\.com|sedoparking\.com|dan\.com|afternic\.com|godaddy\.com|parkingcrew\.net|bodis\.com|above\.com|undeveloped\.com|sav\.com|atom\.com|squadhelp\.com|brandbucket\.com|domainmarket\.com|buydomains\.com|parklogic\.com|efty\.com|namecheap\.com|porkbun\.com|epik\.com|dynadot\.com|domainnamesales\.com|uniregistry\.com|perfectdomain\.com)$/i;
 const PARK_TEXT = [/\b(this|the) domain( name)?( [\w.-]+)? (is|may be|might be) for sale\b/i, /\b[\w-]+\.[a-z]{2,}( is| may be)? for sale\b/i, /\bdomain( name)? (is )?for sale\b/i, /\bbuy this domain\b/i,
   /\bmake an offer\b.{0,40}\bdomain\b|\bdomain\b.{0,40}\bmake an offer\b/i, /\b(is|was) parked\b|\bparked (free|domain|page)\b|\bdomain parking\b/i,
@@ -1196,22 +1291,23 @@ const PARK_TEXT = [/\b(this|the) domain( name)?( [\w.-]+)? (is|may be|might be) 
 function parkedReason({ requested, final, title = '', text = '' }) {
   let rh = '', fh = '';
   try { rh = new URL(requested).hostname.replace(/^www\./, ''); fh = new URL(final || requested).hostname.replace(/^www\./, ''); } catch { /* keep empty */ }
-  if (fh && fh !== rh && PARK_HOSTS.test(fh) && !PARK_HOSTS.test(rh)) return `redirected to ${fh}`;
+  if (fh && fh !== rh && PARK_HOSTS.test(fh) && !PARK_HOSTS.test(rh)) return { reason: `redirected to ${fh}` };
   if (PARK_HOSTS.test(rh)) return null; // the marketplace itself is a real site
   // body text counts only on a short page (a parking page), the title always
   const t = String(text); const short = t.length < 20000;
   const hit = PARK_TEXT.find(p => p.test(title)) || (short ? PARK_TEXT.find(p => p.test(t)) : null);
   if (!hit) return null;
   const m = (String(title).match(hit) || t.match(hit) || [''])[0];
-  return `page says "${m.trim().slice(0, 50)}"`;
+  return { reason: 'page-says', detail: m.trim().slice(0, 50) };
 }
 
 // HTTP-level bot protection: a challenge header, or an access status. 404 / 500 are errors, not blocks.
 function httpBlockReason(status, headers = {}) {
   const h = Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
   if (/challenge/i.test(h['cf-mitigated'] || '')) return 'Cloudflare challenge (cf-mitigated)';
-  if ([401, 403, 429].includes(status)) return `HTTP ${status}${/cloudflare|akamai|sucuri|imperva|incapsula/i.test(h.server || '') ? ` from ${h.server}` : ''}`;
-  if (status === 503 && /cloudflare|akamai|sucuri|imperva|incapsula/i.test(h.server || '')) return `HTTP 503 from ${h.server}`;
+  const vendor = ((h.server || '').match(/cloudflare|akamai|sucuri|imperva|incapsula/i) || [''])[0].toLowerCase();
+  if ([401, 403, 429].includes(status)) return `HTTP ${status}${vendor ? ` from ${vendor}` : ''}`;
+  if (status === 503 && vendor) return `HTTP 503 from ${vendor}`;
   return null;
 }
 

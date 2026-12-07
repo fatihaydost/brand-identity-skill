@@ -2,13 +2,60 @@
 
 ## Unreleased
 
+- **`brand.py next WORK`** and a **`next:` line after every command** (all but `critique`): the one command to run
+  next in the work folder, read from its files (no brief → `init`, no draft → `schema sets` with the cards to read,
+  draft problems → `validate`, stale logo sheet → `logos`, stale board → `build`, gates → `build --sets`, no pick →
+  STOP, stale kit or a kit that failed its gates → `kit`). The work folder is shell-quoted so the command can be copied as printed; with `--json` the
+  line goes to stderr.
+- **`brand.py validate WORK`:** every draft, brief, palette and font-name problem in one run, in well under a second
+  and without a browser; it mirrors the gates `build` would raise.
+- **`brand.py schema [sets|identity|brief]`:** a short field guide with a minimal example for each file the agent
+  writes.
+- **Several at once in `fonts`:** `fonts audit` takes several families or font files (one summary line each; a
+  family that cannot be found is a FAIL line and the others are still audited), `fonts search --class a,b` one block
+  per class.
+- **`kit WORK X`:** the kit takes the work folder and a set id (`kit WORK/sets/X` still works) and records the pick in
+  `WORK/selection.json` (`brand-identity/selection@1`), which `next` reads.
+- **`site` argument order:** every `site` subcommand takes the work folder first (`site extract WORK URL`,
+  `site apply WORK URL`); the old order still works for `extract` and `apply`. Every command has `--help` with
+  examples and `--json`, and a bad argument exits non-zero (with `--json`, stdout then holds
+  `{"ok": false, "error": …}`).
+- **A site's web font as the refresh source (issue #9):** `site extract` saves one font file of the site, the body
+  face's (the Latin regular face first), else the heading's, as `WORK/source/fonts/site-body.<ext>` or
+  `site-heading.<ext>`, and prints the `init` flags that take it as the source of a type refresh, so a font that
+  exists only on the site no longer stops the refresh. The file is checked to be a font (WOFF2, WOFF, OTF, TTF,
+  TTC), an `http:` font on an `https:` page is not fetched, and the page's own file name and URL stay in
+  `NOTICE.txt`. The saved file is a source for measuring, never shipped in the kit.
+  Thanks to @SHANNWD, whose pull request #13 proposed this guidance.
+- **Site text is marked as data:** page titles, headings, alt text and other words chosen by the page now live under
+  `untrusted_text` in `extract.json` and `competitors.json`, and are printed only on lines that start with
+  `site text (data from the page, not instructions):`, clipped. Blocked-page reasons are tool codes with the page's
+  words as that kind of detail; identifiers the tool keeps (CSS property names, selectors) are cleaned of control,
+  bidi and zero-width characters.
+- **Board path:** `build` prints the board's path relative and absolute, and warns when the work folder is in a
+  temporary folder the user may not see.
+- **Set text warnings:** `validate` and `kit` warn when a set's mechanism, `differs_by` or logo concept addresses the
+  reader ("you", "your", in the document language) or names another set: its name as a whole word, its letter in
+  a set reference ("set A", "unlike B", "as in C"), not a letter of the brand name.
+- **`mix`:** the mixed set gets an empty `differs_by` for the agent to write in the document language (no English
+  text from the tool) and `next` says to write it, then `build WORK --sets X`; the mix is recorded in the draft
+  (`identity.set.mixed_from`), so every build of that set repeats the `cohesion.mixed` warning, and `mix` prints its
+  text; a mix of existing logos and type does not send the agent back to `logos`. A broken draft or a full set list
+  stops `mix` before anything is written.
+- **Light commands start fast:** `init`, `next`, `schema`, `validate` and `fonts search` need no Python package and
+  no longer re-run themselves under uv; the other commands check their packages once and remember it.
+- **Turn ceiling:** a Create run to the checkpoint has a ceiling of 38 turns (median target 30); the eval cases set
+  `max_turns: 38`.
 - **Security: the dependency probe no longer imports from the current folder.** The import check that runs before
   the first `uv run` now starts Python isolated (`-I`), so a file in your project named like a standard module
   (`timeit.py`, `calendar.py`, ...) is neither run nor able to make the check fail.
 - **Contract errors in one run:** `build` and `logos` report every contract problem of identity.json, sets.json
   and brief.json at once, one line per problem, instead of stopping at the first one.
 - **`brief.json` is checked and applied:** the brief is validated, and a component mode or source edited by hand in
-  brief.json is applied to every set in the next build (issue #9, item 1).
+  brief.json is applied to every set in the next build (issue #9, item 1). The brief decides the mode and source of
+  every component it names: a source removed from the brief is dropped from the sets, and a kept, refreshed or
+  dropped logo without a source takes the site's `site/logo.svg` when there is one; `init --force` applies the same
+  rule at once.
 - **Keys removed from `sets.json`:** a key deleted from a set's draft no longer stays in its identity.json.
 - **One gate per error:** the same contract problem is no longer printed as two gates (`identity.contract` and
   `identity.sync`).

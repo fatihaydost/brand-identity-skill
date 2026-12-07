@@ -121,8 +121,8 @@ def leaked(text, src=EN, other=TR):
     text = re.sub(r"https?://\S+|\S+\.json\b", " ", text)  # links and file names (fonts.google.com, fonts.googleapis.com) are not prose
     hits = []
     for key, val in src.items():
-        if key.startswith("_") or other.get(key) == val:
-            continue
+        if key.startswith("_") or not isinstance(val, str) or other.get(key) == val:
+            continue  # a list (lint.second_person) is not shown text
         for part in PH.split(val):
             part = part.strip(" ·:,.;()")
             if len(part) < 4 or not re.search(r"[A-Za-zÀ-ÿĞğİıŞş]", part):
@@ -146,8 +146,17 @@ class TestCatalogue(unittest.TestCase):
         for k, v in EN.items():
             if k.startswith("_"):
                 continue
+            if not isinstance(v, str):  # a list (lint.second_person) is per language: same type, no placeholders
+                self.assertEqual(type(TR[k]), type(v), k)
+                self.assertTrue(TR[k], k)
+                continue
             self.assertEqual(sorted(PH.findall(v)), sorted(PH.findall(TR[k])), k)
             self.assertTrue(TR[k].strip(), k)
+
+    def test_i18n_catalogues_carry_the_same_lint_keys(self):
+        self.assertEqual({k for k in EN if k.startswith("lint.")}, {k for k in TR if k.startswith("lint.")})
+        self.assertEqual(EN["lint.second_person"], ["you", "your", "yours", "you're", "you've"])
+        self.assertEqual(TR["lint.second_person"], ["siz", "sizin", "size", "sizi", "*ınız", "*iniz", "*unuz", "*ünüz"])
 
     def test_literal_keys_in_code_exist(self):
         keys = set()
@@ -557,7 +566,8 @@ def pseudo_work(tmp):
     palette with a kept note. Returns (work, brand data strings)."""
     work = os.path.join(tmp, "ferrow")
     shutil.copytree(DEMO, work)
-    cat = {k: (v if k.startswith("_") else f"{PSEUDO_OPEN}{v}{PSEUDO_CLOSE}") for k, v in EN.items()}
+    cat = {k: (v if k.startswith("_") else f"{PSEUDO_OPEN}{v}{PSEUDO_CLOSE}") for k, v in EN.items()
+           if isinstance(v, str)}
     cat["_lang"] = "xx"
     with open(os.path.join(work, "i18n.json"), "w", encoding="utf-8") as fh:
         json.dump(cat, fh, ensure_ascii=False)

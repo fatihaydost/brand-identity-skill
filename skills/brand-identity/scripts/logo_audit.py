@@ -933,6 +933,9 @@ def cli_logos(args):
     try:
         _p, missing = contact_sheet(sheet_records, sheet, os.path.join(work, ".cache"))
         lines.append(f"sheet: {sheet}")
+        if not missing:
+            import workflow
+            workflow.note_logo_sheet(work, [r["id"] for r in records])
         for m in missing:
             failed = True
             lines.append(f"GATE sheet: {m} render missing from the contact sheet")
@@ -967,8 +970,16 @@ def cli_logos(args):
     if not full and len(text.encode("utf-8")) > STDOUT_CAP:
         text = text.encode("utf-8")[:STDOUT_CAP - 60].decode("utf-8", "ignore").rsplit("\n", 1)[0]
         text += "\n... more in sets/X/logo/build/audit.json (--full)"
-    print(text)
-    return 1 if failed else 0
+    code = 1 if failed else 0
+    if getattr(args, "json", False):
+        print(text, file=sys.stderr)
+        print(json.dumps({"ok": code == 0, "sheet": sheet, "sets": {
+            rec["id"]: {"gates": sum(f["severity"] == "gate" for f in rec["findings"]),
+                        "warns": sum(f["severity"] == "warn" for f in rec["findings"]),
+                        "findings": rec["findings"]} for rec in records}}, ensure_ascii=False, default=str))
+    else:
+        print(text)
+    return code
 
 
 if __name__ == "__main__":
@@ -977,4 +988,5 @@ if __name__ == "__main__":
     ap.add_argument("work")
     ap.add_argument("--sets")
     ap.add_argument("--full", action="store_true")
+    ap.add_argument("--json", action="store_true")
     sys.exit(cli_logos(ap.parse_args()))

@@ -291,27 +291,55 @@ it in brief.json (an edit in identity.json is overwritten by the next build).
 ### 4.1 `brand.py` — the one entry point
 
 Handlers: `font_audit.cli_fonts`, `logo_audit.cli_logos`, `site_preview.cli_site`, `kit_build.cli_kit`,
-`pipeline.cli_build|cli_mix|cli_critique`; each takes the argparse namespace, returns an exit code.
+`pipeline.cli_build|cli_mix|cli_critique`, `precheck.cli_validate|cli_schema`, `workflow.cli_next`; each takes the
+argparse namespace, returns an exit code. `init`, `next`, `schema`, `validate` and `fonts search` need no Python
+package and never hop to uv (`pydeps.needs_packages`); the others hop once, then a marker keyed on the requirements
+file skips the probe.
 
-| Command | Does | Prints |
-|---|---|---|
-| `check` | Python packages (and the uv environment in use), browser (started for real, §4.7) | ok / install lines |
-| `init NAME [--site URL] [--sets 3] [--langs en,tr] [--doc-lang tr] [--numbers] [--state logo=keep …] [--force]` | work folder, brief.json, sets.json skeleton, set folders; `--force` merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component mode/source to match | paths (+ one `set X: ...` line per change on `--force`) |
-| `site extract URL WORK` / `site competitors WORK URL…` | colours, fonts, logo, signals | ≤ 15 lines |
-| `fonts search [--class …] [--mood …] [--exclude-defaults]` | catalogue query | ≤ 12 rows |
-| `fonts audit FAMILY [--langs …] [--numbers]` | §4.3 checks on one family | finding lines |
-| `logos WORK [--sets A,B]` | sync sets.json → fonts → wordmarks → symbols → lockups → one-colour checks → **one contact sheet** | sheet path + gate lines |
-| `build WORK [--sets …]` | §4.2; calls `site apply` itself when brief.site is set | ≤ 1.2 KB table + failures + paths |
-| `site apply URL WORK [--sets …]` | re-apply to the site, re-render board | paths + layoutStress |
-| `mix WORK A:logo A:type B:palette --as D` | §1.2 | like build |
-| `kit SET_DIR [--full] [--only a,b \| --skip a,b]` | §7.3; `--only`/`--skip` rebuild the named kit targets (§4.8) | pages + PDF path + gates |
-| `critique [--site URL] [--logo f.svg] [--fonts …] [--palette p.json] [--langs …]` | audits on existing assets | findings summary |
+| Command | Does | Prints | `--json` (stdout) | `next:` names |
+|---|---|---|---|---|
+| `check` | Python packages (and the uv environment in use), browser (started for real, §4.7) | ok / install lines | `ok` + checks | `init NAME --sets 3 --langs …` |
+| `init NAME [--site URL] [--sets 3] [--langs en,tr] [--doc-lang tr] [--numbers] [--state logo=keep …] [--source type=PATH …] [--force]` | work folder, brief.json, sets.json skeleton, set folders; `--force` merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component mode/source to match | paths (+ one `set X: ...` line per change on `--force`) | `ok` + paths | the folder's step (below) |
+| `schema [sets\|identity\|brief]` | a short field guide and a minimal example (`templates/schema-guide.json`) | field lines | the guide | `validate WORK` |
+| `validate WORK` | every draft, brief, palette and font-name problem at once, without a browser (`precheck.py`); mirrors build's gates; warns on set text that addresses the reader or names another set | one line per problem, counts | `ok`, `counts`, `problems` | the folder's step |
+| `site extract WORK URL` / `site competitors WORK URL…` / `site apply WORK [URL\|mock]` | colours, fonts, logo, signals; `extract` saves one of the site's web font files (the body face's, else the heading's) as `WORK/source/fonts/site-body.<ext>` or `site-heading.<ext>` and prints the `init` flags that take it as a refresh source; page text goes under `untrusted_text` and only onto prefixed `site text` lines; `apply` re-applies to the site and re-renders the board (`URL WORK` still works for `extract` and `apply`) | ≤ 15 lines | `ok` + result (+ `proposal` for `extract`) | the folder's step |
+| `fonts search [WORDS] [--class a,b] [--mood …] [--exclude-defaults]` | catalogue query; several classes give one block per class | ≤ 12 rows (6 per class) | `count`, `notes`, `families` (or `classes`) | `write the chosen families in sets.json` |
+| `fonts audit FAMILY… [--langs …] [--numbers]` | §4.3 checks on one or more families or font files in one run; with several, a missing family is a FAIL line and the others are still audited (exit 1 only if none passes) | finding lines; one summary line per family when several | an audit (`passed`, `counts`, `facts`, `findings`); several: `families`, `passed` | `write the chosen families in sets.json` |
+| `logos WORK [--sets A,B]` | sync sets.json → fonts → wordmarks → symbols → lockups → one-colour checks → **one contact sheet** | sheet path + gate lines | `ok` + result | the folder's step |
+| `build WORK [--sets …] [--force]` | §4.2; calls `site apply` itself when brief.site is set | ≤ 1.2 KB table + failures + board path (relative and absolute; a warning when the work folder is in a temporary folder) | per set + `_build` (no `ok`) | the folder's step |
+| `mix WORK A:logo A:type B:palette --as D` | §1.2; writes D's draft only when the mix succeeds | like build | `ok` + result | the folder's step |
+| `kit WORK X` / `kit WORK/sets/X` (`--set X`) `[--full] [--only a,b \| --skip a,b]` | §7.3; records the pick in `WORK/selection.json` (`brand-identity/selection@1`); warns on set text that addresses the reader or names another set; `--only`/`--skip` rebuild the named kit targets (§4.8) | pages + PDF path + gates | the kit result | the folder's step |
+| `critique [--site URL] [--logo f.svg] [--fonts …] [--palette p.json] [--langs …]` | audits on existing assets | findings summary | `ok` + findings | none |
+| `next WORK` | the folder's step, read without running anything | the `next:` line | `command`, `read`, `stop`, `why` | (is the line) |
+
+Every command takes `--help` (with examples) and `--json`, and exits non-zero on failure. With `--json`, stdout is
+exactly one JSON object; a failing command that printed nothing there prints `{"ok": false, "error": "<message>"}`.
+`ok` is in the shapes that have it (check, init, logos, mix, site, critique, validate) and matches the exit code.
+
+**`next:` line.** Every command but `critique` and `next` ends with one line `next: brand.py CMD · read: a.md ·
+why`, `next: STOP · why` or `next: <what to do>` (at most 240 bytes, but the command is never cut: only the reason
+is; the WORK path is shell-quoted, so the command can be copied as printed). It goes to stdout, or to stderr with `--json`, and is printed after an error exit too.
+Commands without a work folder print a fixed row (table above). In a work folder `workflow.next_step` takes the
+first row that holds: no brief → `init`; no draft → `schema sets` with the reference cards to read; gates in the draft
+→ `validate WORK`; a set `mix` made (`identity.set.mixed_from`) with an empty `differs_by` → `build WORK --sets D`
+(write D's `differs_by` first); logo sheet older than the draft (logo new or refresh) and a set whose mark (a hash of
+its logo and type keys) is not in `.cache/logo-sheet.json`, which `logos` writes → `logos WORK`; board older than
+the draft or the brief, or a set never built → `build WORK`; gates in a set's audit → `build WORK --sets A,C`; no pick
+→ STOP (show the board and wait); kit older than its set → `kit WORK X` with `kit.md`; a kit whose manifest says
+`passed: false` → `kit WORK X` (fix the kit gates: their ids); else STOP (the kit's folder).
+Freshness is file mtimes: `build` touches the board record and `kit` its manifest even when they skipped the work,
+so a draft saved without a change does not keep `next` on the same step. `next WORK` prints the same line on its
+own.
 
 ### 4.2 `build` pipeline (`pipeline.py`, per set; a failure is isolated: one component's crash is that set's `<comp>.error` gate, a set whose build raises gets `build.error`, a card that cannot be drawn gets `card.render-error`; the other sets and components continue)
 
 1. `draft_sync.sync`: sets.json + brief.json merged into each set's identity in memory, the components' sync hooks
    run (the logo's writes the drafted drawings), then identity.json + palette.json validated; check `keep` sources'
-   sha256.
+   sha256. **The brief has full authority over the mode and source of every component it names**
+   (`draft_sync.component_states`, the one place of the rule): without `sources.<c>` the identity's old source is
+   dropped, except for a logo in `keep|refresh|none` with no source when `WORK/site/logo.svg` exists, which becomes
+   its source; a brief that does not name the component (a v1.0 folder) leaves the old entry, and there too a logo
+   in `keep|refresh|none` without a source takes `WORK/site/logo.svg` when it exists.
 2. the components' build hooks in their `build` rank order from the registry (§4.8): palette, type, logo.
    - palette: build if not built (§3.3) → palette audit (`--context identity`); both run in process
      (`palette_build.build_from_options`, `palette_audit.audit_file`), no child Python.
@@ -617,15 +645,16 @@ The caps (KB) live in `tools/reference_caps.json`; the smoke test reads them fro
 ## 9. Budget
 
 Measured with `tools/measure_run.py` (turn = unique assistant `message.id`; tokens ≈ bytes/2.6) on real Opus runs:
-3 sets of logo + type + palette, to the checkpoint.
+3 sets of logo + type + palette, to the checkpoint. v1.2 figures: three runs of the eval case `create-no-site-full`
+(`docs/testing.md` § Budget); the eval cases cap Create runs at `max_turns: 38`.
 
-| | Measured mean | Release ceiling |
+| | Measured | Release ceiling |
 |---|---|---|
-| Turns | 40.5 | 45 |
+| Turns | v1.1: mean 40.5; v1.2: median 23 (25 by the eval CLI's count), runs 15–26 | 38 per run, median ≤ 30 (v1.2; was 45) |
 | Peak context | 160 K | 175 K |
 | Billed-input-equivalent (input 1, cache write 1.25, cache read 0.1, output 5) | 0.86 M | 1.0 M |
 | Image reads | 6 | 8 |
-| SKILL.md / description | 7.9 KB / 494 chars | 8 KB / 600 chars (CI) |
+| SKILL.md / description | 8,192 bytes (v1.2) / 494 chars | 8 KB / 600 chars (CI) |
 
 ## 10. Quality gates
 

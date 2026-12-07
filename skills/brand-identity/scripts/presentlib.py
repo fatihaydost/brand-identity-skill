@@ -410,12 +410,17 @@ def merged_findings(identity, card=None):
 def shown_findings(identity, card=None):
     """What a card and the table show: findings of the components being made (new/refresh) plus the card's own.
     Kept or absent components are constraints; their notes appear once on the board (kept_notes). A component's
-    error gate (`<component>.error`, `build.error`) is shown whatever its mode: the step failed."""
+    error gate (`<component>.error`) is shown whatever its mode: the step failed; `build.error` is shown whatever its
+    component (a set with no component being made files it under cohesion)."""
     names = components.names("set")
     out = []
     for f in merged_findings(identity, card):
         comp = f.get("component")
-        failed = f.get("severity") == "gate" and f.get("id") in (f"{comp}.error", "build.error")
+        gate = f.get("severity") == "gate"
+        if gate and f.get("id") == "build.error":
+            out.append(f)
+            continue
+        failed = gate and f.get("id") == f"{comp}.error"
         if comp == "card" or (comp in names and (failed or mode_of(identity, comp) in ("new", "refresh"))):
             out.append(f)
     return out

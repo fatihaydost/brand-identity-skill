@@ -102,10 +102,59 @@ class CertError(Die):
 
 
 class Blocked(Exception):
-    def __init__(self, url, reason):
+    """reason: the tool's own words (a code such as page-title); detail: the page's words, untrusted text."""
+
+    def __init__(self, url, reason, detail=None):
         super().__init__(f"{url}: the site blocks automated browsers ({reason}). Ask the user for screenshots or "
                          f"their colours, or use mocks. {NO_SITE_FALLBACK}")
-        self.blocked, self.reason, self.url = True, reason, url
+        self.blocked, self.reason, self.url, self.detail = True, reason, url, detail
+
+
+class SiteError(RuntimeError):
+    """A failure the tool names with a code (navigation-timeout, navigation-interrupted); detail: the page's own
+    words (the URL it ended on), untrusted text. Like cdplib.PageError, which has the same two attributes."""
+
+    def __init__(self, msg, code, detail=None):
+        super().__init__(msg)
+        self.code, self.detail = code, detail
+
+
+_INVISIBLE_ID = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
+URL_MAX = 2048
+DATA_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,30}/[a-z0-9][a-z0-9.+-]{0,30}$", re.I)
+
+
+def clean_url(v):
+    """A page-chosen URL kept as measured (logo src, favicon): control, bidi and zero-width characters removed; an
+    http(s) or file URL up to URL_MAX characters, a data: URL as "data:<mime> (N bytes)" (the mime lowercased, kept
+    only when it is a type/subtype: "data: (N bytes)" otherwise), anything else None."""
+    if not isinstance(v, str):
+        return v
+    m = re.match(r"^data:([^;,]*)", v, re.I)
+    if m:
+        mime = m.group(1).lower() if DATA_MIME_RE.match(m.group(1)) else ""
+        return f"data:{mime} ({len(v.encode('utf-8'))} bytes)"
+    v = _INVISIBLE_ID.sub("", v)
+    return v if re.match(r"^(https?|file):", v, re.I) and len(v) <= URL_MAX else None
+
+
+def coded(e):
+    """(code, detail) of an error that keeps the page's words apart (page-error, navigation-*), else None."""
+    return (e.code, e.detail) if isinstance(e, (cdplib.PageError, SiteError)) else None
+
+
+def tool_line(text):
+    """An error string the tool writes to JSON: control, bidi and zero-width characters removed, at most 300."""
+    from site_preview import tool_line as clean
+    return clean(text) if isinstance(text, str) else text
+
+
+def detail_line(label, detail):
+    """The stderr line that carries a reason's page text: prefixed, through site_text."""
+    from site_preview import SITE_TEXT_PREFIX, site_text
+    return f"{SITE_TEXT_PREFIX}{label} {site_text(detail)}"
 
 
 def log(msg):
@@ -326,6 +375,9 @@ def open_page(S, page, url, check_block=True):
         if e.detail:  # where a timed-out load stopped (stderr only; the error line stays as it was)
             log(f"note: {url}: {e.detail}")
         first = str(e).splitlines()[0].rstrip(".")
+        if e.code:  # the URL the page ended on is the site's: kept apart as the detail
+            raise SiteError(f"could not load {url}: {first} ({e.code}). If the site blocks headless browsers, "
+                            f"ask the user for screenshots. {NO_SITE_FALLBACK}", e.code, e.page_url) from None
         if CERT_ERROR_RE.search(str(e)):
             raise CertError(f"could not load {url}: {first}. The site's TLS certificate is not trusted; for your own "
                             f"local site with a self-signed certificate, run again with --ignore-cert-errors.") from None
@@ -334,11 +386,11 @@ def open_page(S, page, url, check_block=True):
     settle(S, page)
     if check_block:
         try:
-            reason = page.evaluate(S.src["pageBlockCheck"], (resp or {}).get("status") or 0 if resp else 0)
+            block = page.evaluate(S.src["pageBlockCheck"], (resp or {}).get("status") or 0 if resp else 0)
         except Exception:  # noqa: BLE001
-            reason = None
-        if reason:
-            raise Blocked(url, reason)
+            block = None
+        if block:
+            raise Blocked(url, block["reason"], block.get("detail"))
     return resp
 
 
@@ -633,14 +685,21 @@ def cmd_extract(S, url, out, mode="light", quiet=False, dark="auto"):
     else:
         raw, built = read_scheme(S, url, out, "light", logo=True)
         shoot_mobile(S, url, os.path.join(out, "current", "mobile.png"), "light")
-        result = {"schema": "brand-identity/extract@1", "url": raw["url"], "requestedUrl": url, "extractedAt": now_iso(),
+        # url is the URL asked for; the one the page ended on (redirects, history.replaceState) is the page's own text
+        result = {"schema": "brand-identity/extract@1", "url": url, "requestedUrl": url, "extractedAt": now_iso(),
                   "rolesAreProposal": True,
                   "note": "Roles are a proposal measured from the rendered page. Confirm them with the user (fix by "
                           "editing \"roles\"), then set \"rolesConfirmed\": true."}
         result.update(built)
-        result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": raw.get("fonts", UNDEFINED),
-                       "logo": raw.get("logo", UNDEFINED), "favicon": raw.get("favicon", UNDEFINED),
+        logo = dict(raw["logo"], src=clean_url(raw["logo"].get("src"))) if truthy(raw.get("logo")) else raw.get("logo", UNDEFINED)
+        fonts = raw.get("fonts", UNDEFINED)
+        if isinstance(fonts, dict) and isinstance(fonts.get("files"), list):  # page-chosen URLs, kept like the logo's
+            kept = [dict(f, url=clean_url(f.get("url"))) for f in fonts["files"]]
+            fonts = dict(fonts, files=[f for f in kept if f["url"] and not f["url"].startswith("data:")])
+        result.update({"rolesDark": None, "roleDetailsDark": None, "fonts": fonts,
+                       "logo": logo, "favicon": clean_url(raw.get("favicon", UNDEFINED)),
                        "signals": raw.get("signals", UNDEFINED),
+                       "untrusted_text": dict(raw.get("untrusted_text") or {}, final_url=raw["url"]),
                        "shots": {"desktop": "current/desktop.png", "mobile": "current/mobile.png",
                                  "full": "current/full.png", "header": "current/header.png"}})
         with open(os.path.join(out, "current", "desktop.png"), "rb") as fh:
@@ -718,7 +777,7 @@ def hex_ok(v):
     return isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", js_trim(v)) is not None
 
 
-_JS_WS = "\t\n\v\f\r                  　﻿"
+_JS_WS = "\t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 
 def js_trim(s):
@@ -1166,8 +1225,10 @@ def _one_competitor(S, url, out):
             info = page.evaluate(S.src["pageInfo"])
             parked = S.eng.call("parkedReason", dict({"requested": url}, **info))
             if truthy(parked):
-                return {"url": url, "host": host, "status": "parked", "finalUrl": info["final"], "reason": parked,
-                        "error": f"parked: {parked}"}
+                return {"url": url, "host": host, "status": "parked", "reason": parked["reason"],
+                        "error": f"parked: {parked['reason']}",
+                        "untrusted_text": dict({"detail": parked["detail"]} if parked.get("detail") else {},
+                                               final_url=info["final"])}
             if resp and resp["status"] >= 400:
                 raise RuntimeError(f"HTTP {js_str(resp['status'])}")
             shot = f"competitors/{S.eng.call('slugify', host)}.png"
@@ -1175,10 +1236,11 @@ def _one_competitor(S, url, out):
             raw = page.evaluate(S.src["pageExtract"], {"LIB": S.src["COLOR_LIB_SRC"], "LOGO": S.src["LOGO_SRC"]})
             b = S.eng.call("buildRoles", raw, page.stylesheet_texts())
             stats = S.eng.call("competitorStats", b)
-            sig, f = raw["signals"], raw["fonts"]
+            sig, f, ut = raw["signals"], raw["fonts"], raw["untrusted_text"]
             return {
-                "url": raw["url"], "host": host, "status": "ok", "title": sig.get("title", UNDEFINED),
-                "siteName": sig.get("siteName", UNDEFINED), "description": sig.get("description", UNDEFINED),
+                "url": url, "host": host, "status": "ok",
+                "untrusted_text": dict({k: ut[k] for k in ("title", "description", "siteName", "font_families")},
+                                       final_url=raw["url"]),
                 "lang": sig.get("lang", UNDEFINED), "themeColor": sig.get("themeColor", UNDEFINED),
                 "darkModeSupport": sig.get("darkModeSupport", UNDEFINED),
                 "roles": b["roles"], "confidence": {k: v["confidence"] for k, v in b["roleDetails"].items()},
@@ -1194,14 +1256,23 @@ def _one_competitor(S, url, out):
                 "screenshot": shot}
         except Exception as e:  # noqa: BLE001
             # the cause only: a competitor that cannot be read is not a reason to switch the user's preview to mocks
-            blocked = getattr(e, "blocked", False)
-            r = {"url": url, "host": host, "status": "blocked" if blocked else "error",
-                 "error": f"blocked: {e.reason}" if blocked else _cause(e)}
-            if blocked:
-                r.update(blocked=True, reason=e.reason)
-            return r
+            return _error_record(url, host, e)
     finally:
         page.close()
+
+
+def _error_record(url, host, e):
+    """A competitor that failed: the error is the tool's words (a code where the page's words are involved); the
+    page's words go under untrusted_text.detail."""
+    blocked, c = getattr(e, "blocked", False), coded(e)
+    r = {"url": url, "host": host, "status": "blocked" if blocked else "error",
+         "error": f"blocked: {e.reason}" if blocked else c[0] if c else _cause(e)}
+    if blocked:
+        r.update(blocked=True, reason=e.reason)
+    detail = e.detail if blocked else c[1] if c else None
+    if detail:
+        r["untrusted_text"] = {"detail": detail}
+    return r
 
 
 def cmd_competitors(S, urls, out, concurrency=3):
@@ -1263,9 +1334,9 @@ def cmd_competitors(S, urls, out, concurrency=3):
            "sites": [r for r in results if r["status"] == "ok"],
            # parked / blocked / failed sites are listed, never measured: they stay out of the competitor map
            "errors": [dict({"url": r["url"], "host": r.get("host", UNDEFINED), "status": r["status"],
-                            "error": r.get("error", UNDEFINED), "blocked": truthy(r.get("blocked")),
-                            "reason": r.get("reason", UNDEFINED)}, **({"finalUrl": r["finalUrl"]}
-                                                                       if truthy(r.get("finalUrl")) else {}))
+                            "error": tool_line(r.get("error", UNDEFINED)), "blocked": truthy(r.get("blocked")),
+                            "reason": r.get("reason", UNDEFINED)},
+                           **({"untrusted_text": r["untrusted_text"]} if "untrusted_text" in r else {}))
                       for r in results if r["status"] != "ok"]}
     write_json(os.path.join(out, "competitors.json"), doc)
     return doc
@@ -1550,17 +1621,23 @@ def main(argv=None):
     except Blocked as e:
         try:
             os.makedirs(a["out"], exist_ok=True)
-            write_json(os.path.join(a["out"], "blocked.json"), {"schema": "brand-identity/blocked@1", "url": e.url,
-                                                                "blocked": True, "reason": e.reason, "at": now_iso()})
+            write_json(os.path.join(a["out"], "blocked.json"), dict(
+                {"schema": "brand-identity/blocked@1", "url": e.url, "blocked": True, "reason": tool_line(e.reason)},
+                **({"untrusted_text": {"detail": e.detail}} if e.detail else {}), at=now_iso()))
         except (OSError, TypeError):
             pass
         log(f"error: {e}")
+        if e.detail:
+            log(detail_line(e.reason, e.detail))
         return 5
     except Die as e:
         log(f"error: {e}")
         return e.code
     except Exception as e:  # noqa: BLE001
         log(f"error: {e}")
+        c = coded(e)
+        if c and c[1]:
+            log(detail_line(*c))
         return 1
     finally:
         # also on Ctrl+C / SystemExit: a browser on the websocket port (Windows) would outlive us otherwise

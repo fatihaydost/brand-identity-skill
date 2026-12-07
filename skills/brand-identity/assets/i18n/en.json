@@ -343,6 +343,7 @@
   "finding.cohesion.competitor-colour": "A brand colour is close to a competitor's",
   "finding.default": "AI default without a reason: {id}",
   "finding.identity": "identity.json does not match the contract",
+  "finding.draft.file": "sets.json is missing or cannot be read",
   "finding.error": "This part crashed during the build; the other sets were built",
   "finding.card.render-error": "The card could not be drawn",
   "finding.board.set-unreadable": "A set was left off the board: its identity.json cannot be read",
@@ -351,6 +352,8 @@
   "finding.site.extract": "The site could not be read",
   "finding.i18n.missing": "Some labels are not translated",
   "finding.text-overflow": "Text overflows its box",
+  "finding.text.other-set": "This direction's text names another direction; it is read alone on its card",
+  "finding.text.second-person": "This direction's text addresses the reader",
   "finding.text-contrast": "Text is below its contrast target",
   "finding.font-not-loaded": "A font did not load",
   "finding.font-file-missing": "A font file is missing",
@@ -445,10 +448,14 @@
   "finding.type.weights": "The text face has too few weights",
   "finding.type.confusables": "I, l and 1 look alike in this font",
   "finding.type.contrast": "The text face has high stroke contrast",
+  "finding.type.family-unknown": "A typeface family is not in the font catalogue",
+  "finding.type.file-missing": "A typeface file was not found",
+  "finding.type.file-relative": "A typeface file is given by a relative path",
   "swatch.gates.one": "{n} blocking",
   "swatch.gates.other": "{n} blocking",
   "swatch.warns.one": "{n} warning",
   "swatch.warns.other": "{n} warnings",
   "swatch.notes.one": "{n} note",
-  "swatch.notes.other": "{n} notes"
+  "swatch.notes.other": "{n} notes",
+  "lint.second_person": ["you", "your", "yours", "you're", "you've"]
 }

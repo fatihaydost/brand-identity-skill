@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "code": "af7ba40",
+    "code": "4e2809a",
     "platform": "linux",
     "machine": "96a441d72ff5",
-    "browser": "/usr/bin/google-chrome-stable",
+    "browser": "/usr/sbin/google-chrome-stable",
     "browser_version": "Google Chrome 158.0.8127.88"
   },
   "result": {
@@ -391,24 +391,34 @@
                 "a.btn"
               ]
             }
-          }
+          },
+          "files": []
         },
         "logo": null,
         "favicon": null,
         "signals": {
-          "title": "Darkable",
-          "description": null,
-          "siteName": null,
           "lang": "en",
           "themeColor": null,
           "colorScheme": "light dark",
-          "generator": null,
+          "darkModeSupport": true
+        },
+        "untrusted_text": {
+          "title": "Darkable",
+          "description": null,
+          "siteName": null,
           "h1": [
             "Light and dark"
           ],
           "headings": [],
           "nav": [],
-          "darkModeSupport": true
+          "logo_alt": null,
+          "logo_text": null,
+          "generator": null,
+          "font_families": [
+            "system-ui",
+            "sans-serif"
+          ],
+          "final_url": "<FIXTURES>/darkable.html"
         },
         "shots": {
           "desktop": "current/desktop.png",

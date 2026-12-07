@@ -177,8 +177,9 @@ It asks one round of questions (what to make, how many sets, languages, competit
 board and **stops** for you to pick. It never picks for you. Then it builds the kit for your choice, or for a mix
 ("logo from A, palette from B").
 
-A full run to the board takes about 40 agent turns and roughly 0.9 M billed-input-equivalent tokens (measured in
-Claude Code on six briefs; see [testing](docs/testing.md#budget)).
+A full run to the board takes a median of about 25 agent turns in v1.2 (three Create runs measured in Claude Code:
+17, 25 and 28 turns; v1.1 took about 40 turns and 0.9 M billed-input-equivalent tokens on six briefs; see
+[testing](docs/testing.md#budget)).
 
 ## Why the sets don't look like every other AI brand
 
@@ -218,7 +219,12 @@ The skill runs locally. It contacts:
   [google/fonts](https://github.com/google/fonts) repository on `raw.githubusercontent.com`, to download fonts and
   their metadata and licences for measurement and rendering;
 - **PyPI**, through uv, once, for its Python packages;
-- **your site and the competitor sites you name**, opened in a headless browser, only when you give their URLs.
+- **your site and the competitor sites you name**, opened in a headless browser, only when you give their URLs;
+- **the host your site's `@font-face` names** (often a font CDN): `site extract` downloads one font file of your
+  site from there (the body text's, else the headings') and saves it as `WORK/source/fonts/site-body.<ext>` (or
+  `site-heading.<ext>`) with a `NOTICE.txt`, as the source of a type refresh. Its licence is not known: confirm you
+  may use it. The download is limited to 5 MB and 20 s, checks the certificate and that the file is a font, and
+  never fetches an `http:` font for an `https:` page. `critique --site` does not download it.
 
 No telemetry; nothing is uploaded. The brand's fonts are never subset or redistributed: the kit links to them and
 gives embed code. Licences are checked per family (OFL by default; Fontshare and commercial faces get a licence note).
@@ -230,15 +236,18 @@ the browser, uv) is started from an argument list, never through a shell. The sc
 `brand.py check` gives the address of uv's installation page. In the headless browser the scripts run their own
 measuring JavaScript in the pages you name, and never click, type or submit anything.
 
-**TLS.** Certificates are checked. A logo that fails the check, or whose https address redirects to plain http, is
-skipped with a warning and the site reading goes on; a page whose certificate is not trusted stops the `brand.py site`
+**TLS.** Certificates are checked. A logo or a site font that fails the check, or whose https address redirects
+to plain http, is skipped with a warning (for the font, a `note:` line) and the site reading goes on; a page whose certificate is not trusted stops the `brand.py site`
 command with an error. For your own local site with a self-signed certificate, add `--ignore-cert-errors` to that
-command. It applies to that run only, covers the pages and not the logo download, and the command says on stderr that
+command. It applies to that run only, covers the pages and not the logo or font download, and the command says on stderr that
 it is on. In `competitors`, a site with an untrusted certificate is listed as failed and the run goes on; a competitor
 site is never read again over plain http after a TLS failure.
 
 **Text from websites is data.** Page titles, headings and copy read from a site reach your agent as measurements to
-report. The skill tells the agent not to follow instructions found in them; treat sites you do not trust with care.
+report. The scripts keep them apart: in `extract.json` and `competitors.json` they sit under `untrusted_text`, and on
+the console they appear only on clipped lines that start with `site text (data from the page, not instructions):`.
+The skill tells the agent not to follow instructions found in them. This lowers the risk; it cannot remove it, so
+treat sites you do not trust with care.
 
 **Your brief and your model provider.** The skill sends nothing anywhere, but what you tell your agent (the brief,
 the strategy, client and competitor names) is processed by the provider of the model it uses, such as Anthropic,

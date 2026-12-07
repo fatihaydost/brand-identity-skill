@@ -355,7 +355,13 @@ def _quiet_fonttools():
 
 
 def _woff2_kb(path, codepoints, subset, TTFont):
-    font = TTFont(str(path))
+    return round(len(_woff2_bytes(path, codepoints, subset, TTFont)) / 1024)
+
+
+def _woff2_bytes(path, codepoints, subset, TTFont):
+    # recalcTimestamp=False: a save would stamp head.modified with the clock, and the WOFF2 bytes (so the rounded
+    # KB) would differ between calls on the same input.
+    font = TTFont(str(path), recalcTimestamp=False)
     opts = subset.Options()
     opts.layout_features = ["*"]
     opts.name_IDs = ["*"]
@@ -367,7 +373,7 @@ def _woff2_kb(path, codepoints, subset, TTFont):
     font.flavor = "woff2"
     buf = io.BytesIO()
     font.save(buf)
-    return round(len(buf.getvalue()) / 1024)
+    return buf.getvalue()
 
 
 # Google Fonts' "latin" and "latin-ext" unicode-range sets (as served by the CSS2 API), used for size estimates.
@@ -1021,34 +1027,66 @@ def _cli_search(args):
                                       for k, d in CLASS_DEFS.items()))
         return 0
     langs = [x.strip() for x in (args.langs or "en").split(",") if x.strip()]
-    rows, notes = search(args.query, args.klass, args.mood, args.exclude_defaults, langs, args.numbers)
+    query = " ".join(args.query or []) or None
+    klasses = [k.strip() for k in (args.klass or "").split(",") if k.strip()]
+    if len(klasses) > 1:
+        return _cli_search_classes(args, query, klasses, langs)
+    rows, notes = search(query, args.klass, args.mood, args.exclude_defaults, langs, args.numbers)
     if args.json:
         print(json.dumps({"count": len(rows), "notes": notes, "families": rows if args.full else rows[:12]},
                          ensure_ascii=False))
         return 0
     limit = None if args.full else 12
-    order = "best match, then most popular" if args.query else "most popular first"
+    order = "best match, then most popular" if query else "most popular first"
     head = f"{len(rows)} families" + (f" (showing 12, {order})" if limit and len(rows) > 12 else "")
     lines = [head] + [_row(r) for r in rows[:limit]] + [f"note: {n}" for n in notes]
     print("\n".join(lines if args.full else _clip(lines)))
     return 0 if rows else 1
 
 
-def _cli_audit(args):
-    if not args.query:
-        print("error: fonts audit needs a FAMILY or a font file path", file=sys.stderr)
-        return 2
-    langs = [x.strip() for x in (args.langs or "en").split(",") if x.strip()]
-    findings, facts = _audit(args.query, langs, numbers=args.numbers)
-    counts = {s: sum(1 for f in findings if f["severity"] == s) for s in identitylib.SEVERITIES}
+def _cli_search_classes(args, query, klasses, langs):
+    """`fonts search --class a,b`: one group per class, at most 6 rows each (all with --full)."""
+    canon = list(dict.fromkeys(class_def(k)[0] for k in klasses))     # every name checked before any search
+    groups = {c: search(query, c, args.mood, args.exclude_defaults, langs, args.numbers) for c in canon}
     if args.json:
-        print(json.dumps({"schema": identitylib.AUDIT_SCHEMA, "passed": counts["gate"] == 0, "counts": counts,
-                          "facts": facts, "findings": findings}, ensure_ascii=False, default=str))
-        return 1 if counts["gate"] else 0
+        print(json.dumps({"classes": {c: {"count": len(rows), "families": rows if args.full else rows[:6]}
+                                      for c, (rows, _) in groups.items()}}, ensure_ascii=False))
+        return 0
+    limit = None if args.full else 6
+    lines = []
+    for c, (rows, notes) in groups.items():
+        lines += [f"== {c} ({len(rows)} families)"] + [_row(r) for r in rows[:limit]] + [f"note: {n}" for n in notes]
+    print("\n".join(lines if args.full else _clip(lines)))
+    return 0 if any(rows for rows, _ in groups.values()) else 1
+
+
+def _shape(facts):
     axes = facts.get("axes") or {}
-    shape = ("variable " + ",".join(axes)) if facts.get("variable") else (
+    return ("variable " + ",".join(axes)) if facts.get("variable") else (
         "static " + ",".join(str(w) for w in facts.get("weights", [])) if facts.get("weights") else "static")
-    lines = [f"{facts['family']} · {facts['source']} · {facts.get('license') or 'licence ?'} · {shape}"]
+
+
+def _counts(findings):
+    return {s: sum(1 for f in findings if f["severity"] == s) for s in identitylib.SEVERITIES}
+
+
+def _audit_json(findings, facts):
+    counts = _counts(findings)
+    return {"schema": identitylib.AUDIT_SCHEMA, "passed": counts["gate"] == 0, "counts": counts,
+            "facts": facts, "findings": findings}
+
+
+def _finding_line(f, full):
+    line = f"{f['severity'].upper():4}  {f['id']}: {f['message']}"
+    if f.get("suggested_fix") and (full or f["severity"] == "gate"):
+        line += f"  -> {f['suggested_fix']}"
+    return line
+
+
+def _audit_block(findings, facts, full):
+    """The one-family report: header, metrics, findings, result (and file with full)."""
+    counts = _counts(findings)
+    lines = [f"{facts['family']} · {facts['source']} · {facts.get('license') or 'licence ?'} · {_shape(facts)}"]
     met = facts.get("metrics") or {}
     if met:
         iou = facts.get("iou") or {}
@@ -1056,17 +1094,63 @@ def _cli_audit(args):
                      f"{max(iou.values()) if iou else '-'} · figures {FIGURES[facts.get('tabular')]} · "
                      f"langs {','.join(facts['langs'])}")
     order = {"gate": 0, "warn": 1, "info": 2}
-    for f in sorted(findings, key=lambda f: order[f["severity"]]):
-        line = f"{f['severity'].upper():4}  {f['id']}: {f['message']}"
-        if f.get("suggested_fix") and (args.full or f["severity"] == "gate"):
-            line += f"  -> {f['suggested_fix']}"
-        lines.append(line)
+    lines += [_finding_line(f, full) for f in sorted(findings, key=lambda f: order[f["severity"]])]
     lines.append(f"result: {'FAIL' if counts['gate'] else 'PASS'} ({counts['gate']} gate, {counts['warn']} warn, "
                  f"{counts['info']} info)")
-    if args.full:
+    if full:
         lines.append(f"file: {facts.get('file')}")
+    return lines
+
+
+def _cli_audit(args):
+    if not args.query:
+        print("error: fonts audit needs a FAMILY or a font file path", file=sys.stderr)
+        return 2
+    langs = [x.strip() for x in (args.langs or "en").split(",") if x.strip()]
+    if len(args.query) > 1:
+        return _cli_audit_batch(args, langs)
+    findings, facts = _audit(args.query[0], langs, numbers=args.numbers)
+    failed = _counts(findings)["gate"] > 0
+    if args.json:
+        print(json.dumps(_audit_json(findings, facts), ensure_ascii=False, default=str))
+        return 1 if failed else 0
+    lines = _audit_block(findings, facts, args.full)
     print("\n".join(lines if args.full else _clip(lines[:-1]) + lines[-1:]))
-    return 1 if counts["gate"] else 0
+    return 1 if failed else 0
+
+
+def _cli_audit_batch(args, langs):
+    """Several families: a summary line each with its gates (at most 3), or each full block with --full.
+    A family that cannot be found is a FAIL line; the others are still audited. Exit 1 only if none passes."""
+    results = []                                         # (name, findings, facts) or (name, None, error)
+    for name in args.query:
+        try:
+            findings, facts = _audit(name, langs, numbers=args.numbers)
+            results.append((name, findings, facts))
+        except FontError as e:
+            results.append((name, None, str(e)))
+    passed = sum(1 for _, findings, _ in results if findings is not None and not _counts(findings)["gate"])
+    code = 0 if passed else 1
+    if args.json:
+        fams = [_audit_json(findings, facts) if findings is not None else
+                {"family": name, "passed": False, "error": facts} for name, findings, facts in results]
+        print(json.dumps({"families": fams, "passed": passed}, ensure_ascii=False, default=str))
+        return code
+    lines = []
+    for name, findings, facts in results:
+        if findings is None:
+            lines.append(f"FAIL  {name} not found: {facts}")
+        elif args.full:
+            lines += _audit_block(findings, facts, True) + [""]
+        else:
+            counts = _counts(findings)
+            lines.append(f"{facts['family']} · {facts['source']} · {facts.get('license') or 'licence ?'} · "
+                         f"{_shape(facts)} · {'FAIL' if counts['gate'] else 'PASS'} ({counts['gate']} gate, "
+                         f"{counts['warn']} warn)")
+            lines += [_finding_line(f, False) for f in findings if f["severity"] == "gate"][:3]
+    lines.append(f"result: {passed} of {len(results)} pass")
+    print("\n".join(lines if args.full else _clip(lines[:-1]) + lines[-1:]))
+    return code
 
 
 def cli_fonts(args):

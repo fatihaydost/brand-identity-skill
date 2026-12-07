@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "code": "af7ba40",
+    "code": "4e2809a",
     "platform": "linux",
     "machine": "96a441d72ff5",
-    "browser": "/usr/bin/google-chrome-stable",
+    "browser": "/usr/sbin/google-chrome-stable",
     "browser_version": "Google Chrome 158.0.8127.88"
   },
   "result": {
@@ -33,9 +33,16 @@
             "url": "<FIXTURES>/cafe.html",
             "host": "",
             "status": "ok",
-            "title": "Kahve Durağı | Specialty coffee",
-            "siteName": null,
-            "description": "Small-batch roastery and café",
+            "untrusted_text": {
+              "title": "Kahve Durağı | Specialty coffee",
+              "description": "Small-batch roastery and café",
+              "siteName": null,
+              "font_families": [
+                "system-ui",
+                "sans-serif"
+              ],
+              "final_url": "<FIXTURES>/cafe.html"
+            },
             "lang": "en",
             "themeColor": "#1f5f7a",
             "darkModeSupport": false,
@@ -168,17 +175,23 @@
             "url": "<FIXTURES>/blocked.html",
             "host": "",
             "status": "blocked",
-            "error": "blocked: page title \"Just a moment...\"",
+            "error": "blocked: page-title",
             "blocked": true,
-            "reason": "page title \"Just a moment...\""
+            "reason": "page-title",
+            "untrusted_text": {
+              "detail": "Just a moment..."
+            }
           },
           {
             "url": "<FIXTURES>/access-denied.html",
             "host": "",
             "status": "blocked",
-            "error": "blocked: page title \"Access Denied\"",
+            "error": "blocked: page-title",
             "blocked": true,
-            "reason": "page title \"Access Denied\""
+            "reason": "page-title",
+            "untrusted_text": {
+              "detail": "Access Denied"
+            }
           }
         ]
       }

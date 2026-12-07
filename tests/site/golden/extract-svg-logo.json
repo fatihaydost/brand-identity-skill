@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "code": "af7ba40",
+    "code": "4e2809a",
     "platform": "linux",
     "machine": "96a441d72ff5",
-    "browser": "/usr/bin/google-chrome-stable",
+    "browser": "/usr/sbin/google-chrome-stable",
     "browser_version": "Google Chrome 158.0.8127.88"
   },
   "result": {
@@ -225,13 +225,13 @@
                 "p"
               ]
             }
-          }
+          },
+          "files": []
         },
         "logo": {
           "kind": "svg",
           "tag": "svg",
           "src": null,
-          "alt": null,
           "score": 11,
           "box": {
             "x": 40,
@@ -250,13 +250,15 @@
         },
         "favicon": null,
         "signals": {
-          "title": "Kettle Works",
-          "description": null,
-          "siteName": null,
           "lang": "en",
           "themeColor": null,
           "colorScheme": null,
-          "generator": null,
+          "darkModeSupport": true
+        },
+        "untrusted_text": {
+          "title": "Kettle Works",
+          "description": null,
+          "siteName": null,
           "h1": [
             "An inline SVG logo"
           ],
@@ -265,7 +267,14 @@
             "Teas",
             "Visit"
           ],
-          "darkModeSupport": true
+          "logo_alt": null,
+          "logo_text": null,
+          "generator": null,
+          "font_families": [
+            "Arial",
+            "sans-serif"
+          ],
+          "final_url": "<FIXTURES>/svg-logo.html"
         },
         "shots": {
           "desktop": "current/desktop.png",

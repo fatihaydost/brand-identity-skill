@@ -21,7 +21,9 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import draft_sync  # noqa: E402
 import fake_components as fake  # noqa: E402
+import identitylib  # noqa: E402
 import logolib as L  # noqa: E402
+from test_build_incremental import run_brand, write_draft  # noqa: E402
 
 WORK = os.path.join(tempfile.gettempdir(), "draft-sync-test-no-such-work")  # no site/logo.svg here
 PIPELINE_KEYS = ("schema", "brand", "components", "derived", "audit")
@@ -168,7 +170,80 @@ class MergeIdentity(unittest.TestCase):
         self.assertEqual(m["components"]["logo"], {"mode": "new", "status": "proposed", "source": None, "sha256": None})
 
 
+class ComponentStates(unittest.TestCase):
+    """The brief is the full authority for the mode and source of every component it names."""
+
+    def test_source_removed_from_brief_leaves_the_identity(self):
+        old = {"type": identitylib.component_entry("refresh", "source/a.woff2")}
+        brief = {"components": {"type": "refresh"}, "sources": {}}
+        self.assertIsNone(draft_sync.component_states(brief, old, WORK)["type"]["source"])
+
+    def test_site_logo_is_the_source_when_the_brief_names_none(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, "site"))
+        with open(os.path.join(tmp, "site", "logo.svg"), "w", encoding="utf-8") as fh:
+            fh.write(DISC_WITH_HOLE)
+        states = draft_sync.component_states({"components": {"logo": "keep"}}, {}, tmp)
+        self.assertEqual(states["logo"]["source"], "site/logo.svg")
+        # init --force on a folder whose identity already took the site logo: no change line, the source stays
+        cache = os.path.join(tmp, "xdg-cache")
+        os.makedirs(cache)
+        env = {**os.environ, "XDG_CACHE_HOME": cache}
+        r = run_brand("init", "Ferrow", "--sets", "1", "--langs", "en", "--state", "logo=keep", env=env, cwd=tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        work = os.path.join(tmp, "brand-identity", "ferrow")
+        shutil.copytree(os.path.join(tmp, "site"), os.path.join(work, "site"))
+        ip = os.path.join(work, "sets", "A", "identity.json")
+        with open(ip, encoding="utf-8") as fh:
+            ident = json.load(fh)
+        ident["components"]["logo"] = identitylib.component_entry("keep", "site/logo.svg")  # as a build saves it
+        with open(ip, "w", encoding="utf-8") as fh:
+            json.dump(ident, fh)
+        r = run_brand("init", "Ferrow", "--sets", "1", "--langs", "en", "--force", env=env, cwd=tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("logo source", r.stdout)
+        write_draft(work, {"schema": "brand-identity/sets@1", "sets": [entry()]})
+        recs = draft_sync.sync(work, write=False)
+        self.assertEqual(recs[0]["identity"]["components"]["logo"]["source"], "site/logo.svg")
+
+    def test_site_logo_is_the_source_of_a_kept_logo_when_the_brief_has_no_components(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, "site"))
+        with open(os.path.join(tmp, "site", "logo.svg"), "w", encoding="utf-8") as fh:
+            fh.write(DISC_WITH_HOLE)
+        old = {"logo": identitylib.component_entry("keep", None)}
+        brief = {"schema": "brand-identity/brief@1", "brand": "Ferrow", "languages": ["en"]}  # v1.0: no components
+        self.assertEqual(draft_sync.component_states(brief, old, tmp)["logo"]["source"], "site/logo.svg")
+
+    def test_brief_without_the_component_keeps_the_old_entry(self):
+        old = {"type": {"mode": "refresh", "status": "proposed", "source": "source/a.woff2", "sha256": "abc"}}
+        brief = {"schema": "brand-identity/brief@1", "brand": "Ferrow", "languages": ["en"]}  # v1.0: no components
+        self.assertEqual(draft_sync.component_states(brief, old, WORK)["type"], old["type"])
+
+    def test_unchanged_entry_keeps_status_and_sha256(self):
+        old = {"logo": {"mode": "keep", "status": "fixed", "source": "l.svg", "sha256": "abc"}}
+        brief = {"components": {"logo": "keep"}, "sources": {"logo": "l.svg"}}
+        self.assertEqual(draft_sync.component_states(brief, old, WORK)["logo"], old["logo"])
+
+
 class Sync(unittest.TestCase):
+    def test_misuse_svgs_that_is_not_an_object_is_one_error(self):
+        for bad in ([], ["<svg/>"], "<svg/>"):
+            with self.subTest(misuse_svgs=bad):
+                work = Work(self, [entry(misuse_svgs=bad)])
+                errors = draft_sync.sync(work.path, write=False)[0]["errors"]
+                self.assertEqual(len([e for e in errors if "misuse_svgs" in e]), 1, errors)
+
+    def test_an_invalid_brief_brand_field_is_one_error(self):
+        brief = {"schema": "brand-identity/brief@1", "brand": "Ferrow", "languages": "en"}
+        work = Work(self, [entry()], brief=brief)
+        errors = draft_sync.sync(work.path, write=False)[0]["errors"]
+        self.assertEqual([e for e in errors if "languages" in e],
+                         ["brief: languages: non-empty list of language codes, e.g. [\"en\", \"tr\"]"])
+        self.assertFalse([e for e in errors if e.startswith("identity: ")], errors)
+
     def test_sync_writes_symbols_only(self):
         with tempfile.TemporaryDirectory() as work:
             sdir = os.path.join(work, "sets", "A")

@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -541,8 +542,17 @@ def _record_build(work, st, entry, brief):
             pass
 
 
-def run_build(work, sets=None, site=True, extra=None, force=False):
-    """extra: {set id: [finding]} added to that set's findings before the audit (disk and card).
+def mixed_finding(sid, mixed_from):
+    """cohesion.mixed for a set brand.py mix made (identity.set.mixed_from: {component: set id}), else None."""
+    if not (isinstance(mixed_from, dict) and mixed_from):
+        return None
+    names = ", ".join(f"{c} from {s}" for c, s in mixed_from.items())
+    return finding("cohesion.mixed", "cohesion", "warn",
+                   f"set {sid} mixes parts ({names}); the mechanism may no longer hold")
+
+
+def run_build(work, sets=None, site=True, force=False):
+    """A set made by brand.py mix gets cohesion.mixed before the audit (disk and card), on every build.
     A set whose inputs hash (set_inputs_sha) matches its build record is not built again; force builds every set and
     draws every card, the board and the review."""
     records = draft_sync.sync(work, sets)  # raises draft_sync.DraftError when sets.json cannot be read
@@ -572,7 +582,8 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
             except Exception as exc:  # noqa: BLE001 - one set's crash must not take down the others
                 st = _failed_state(rec, exc)
             st["built"] = True
-        st["findings"] += (extra or {}).get(sid) or []
+        mixed = mixed_finding(sid, ((rec.get("identity") or {}).get("set") or {}).get("mixed_from"))
+        st["findings"] += [mixed] if mixed else []
         states[rec["id"]] = st
     for st in states.values():  # every set's identity.json exists before any card counts the sets
         if not os.path.isfile(st["path"]):
@@ -599,22 +610,80 @@ def run_build(work, sets=None, site=True, extra=None, force=False):
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                code = site_preview.cli_site(argparse.Namespace(action="apply", targets=[brief["site"], work],
+                code = site_preview.cli_site(argparse.Namespace(action="apply", targets=[work, brief["site"]],
                                                                 sets=",".join(sets) if sets else None, full=False,
                                                                 board=False))
         except SystemExit as e:  # a missing driver or an unreachable site must not swallow the build summary
             code = e.code if isinstance(e.code, int) else 1
         except Exception as e:  # noqa: BLE001
             code, buf = 1, io.StringIO(str(e))
-        last = (buf.getvalue().strip().splitlines() or [""])[-1][:120]
+        last = ([x for x in buf.getvalue().strip().splitlines() if not x.startswith(site_preview.SITE_TEXT_PREFIX)]
+                or [""])[-1][:120]  # never a line of the page's own text in the build summary
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
     # once, after the site shots it shows; a --sets force redraws the board but not the other sets' cards
     board = _board(work, cards, rerender=force and not sets, redraw_board=force)
     board["skipped"] = skipped + (board.get("skipped") or [])
+    if not board.get("error"):
+        _touch_board_record(work)
     return states, board, site_line
 
 
-def _summary(states, board, site_line, full=False):
+def _touch_board_record(work):
+    """Make .cache/board.json newer than sets.json and brief.json after a build that drew or kept the board: the
+    record is rewritten only when the board changes, and `brand.py next` compares its mtime with the inputs'.
+    The hash in it (what the board cache decides) is not changed."""
+    import identity_board
+    try:
+        os.utime(identity_board.board_cache(work))
+    except OSError:
+        pass  # no record (the board's inputs could not be hashed): next asks for a build again, as it should
+
+
+def _shown(path, cwd):
+    """path relative to cwd, or None when it is not under cwd (another drive on Windows, or a `..` path)."""
+    try:
+        rel = os.path.relpath(path, cwd)
+    except ValueError:
+        return None
+    return None if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel
+
+
+def _is_temporary(work, tmp=None):
+    """True when the work folder (symlinks resolved) is inside the system temp directory."""
+    real, base = os.path.realpath(work), os.path.realpath(tmp or tempfile.gettempdir())
+    try:
+        return os.path.commonpath([real, base]) == base
+    except ValueError:
+        return False
+
+
+def board_paths(work, board, cwd=None, tmp=None):
+    """`build --json` board fields: path (relative to cwd, else absolute), abs and temporary."""
+    cwd = cwd or os.getcwd()
+    abs_ = os.path.abspath(board["board"])
+    return {"path": _shown(abs_, cwd) or abs_, "abs": abs_, "temporary": _is_temporary(work, tmp)}
+
+
+def board_lines(work, board, cwd=None, tmp=None):
+    """The review and board lines of the build summary, relative to cwd where the path is under it, and a warning
+    when the work folder is in the system temp directory, where the user cannot find board.png. No lines on a
+    board error."""
+    if board.get("error"):
+        return []
+    cwd = cwd or os.getcwd()
+    review, png, table = (os.path.abspath(board[k]) for k in ("review", "board", "table"))
+    rel = _shown(png, cwd)
+    lines = [f"review: {_shown(review, cwd) or review}",
+             f"board: {rel} · {png} · table: {_shown(table, cwd) or table}" if rel else
+             f"board: {png} · table: {_shown(table, cwd) or table}"]
+    if _is_temporary(work, tmp):
+        lines.append(f"warn work.temporary: the work folder is in the system temp directory "
+                     f"({tmp or tempfile.gettempdir()}); the user cannot find it there. Copy board.png (and any sheet "
+                     f"you want an opinion on) into the user's project and give that path.")
+    return lines
+
+
+def _summary(states, board, site_line, work, full=False):
     lines = []
     failed = False
     for sid in sorted(states):
@@ -625,31 +694,44 @@ def _summary(states, board, site_line, full=False):
         failed = failed or bool(g)
         s = st["ident"].get("set") or {}
         star = "*" if s.get("recommended") else " "
-        lines.append(f"{sid}{star} {s.get('name', '')} · {'✘ ' + str(len(g)) + ' gate' if g else '✔'} · "
-                     f"{len(w)} warn · defaults: {', '.join(st['hits']) or 'none'}")
-        for f in (fs if full else g[:3]):
-            lines.append(f"  {f['severity'].upper()} {f['id']}: {f['message']}"[:170])
+        lines.append((None, f"{sid}{star} {s.get('name', '')} · {'✘ ' + str(len(g)) + ' gate' if g else '✔'} · "
+                            f"{len(w)} warn · defaults: {', '.join(st['hits']) or 'none'}"))
+        for rank, f in enumerate(fs if full else g[:3]):
+            lines.append((rank, f"  {f['severity'].upper()} {f['id']}: {f['message']}"[:170]))
     i18n = next((f for sid in sorted(states) for f in (states[sid].get("final") or states[sid]["findings"])
                  if f.get("id") == "i18n.missing"), None)
     if i18n:  # once for the run: the labels of every output are affected, not one set
-        lines.append(f"warn i18n.missing: {i18n['message']}"[:170] + f" → {i18n.get('suggested_fix') or ''}"[:200])
+        lines.append((0, f"warn i18n.missing: {i18n['message']}"[:170]
+                      + f" → {i18n.get('suggested_fix') or ''}"[:200]))
     tail = []  # board, review and site lines survive the cap
     if board.get("error"):
         failed = True
         tail.append(f"board: failed: {board['error']}"[:300])
     else:
-        tail.append(f"review: {board['review']}")
-        tail.append(f"board: {board['board']} · table: {board['table']}")
+        tail += board_lines(work, board)
         tail += [f"{f['severity']} {f['id']}: {f['message']}"[:300] for f in board.get("board_findings") or []
                  if f["id"] == "board.set-unreadable"]
     if site_line:
         tail.append(site_line)
-    text = "\n".join(lines + tail)
+    text = "\n".join([t for _, t in lines] + tail)
     if not full and len(text.encode()) > STDOUT_CAP:
         room = max(STDOUT_CAP - len("\n".join(tail).encode()) - 60, 300)
-        text = "\n".join(lines).encode()[:room].decode("utf-8", "ignore").rsplit("\n", 1)[0]
-        text += "\n... details: sets/X/identity.json audit (--full)\n" + "\n".join(tail)
+        text = "\n".join(_fit(lines, room) + ["... details: sets/X/identity.json audit (--full)"] + tail)
     return text, failed
+
+
+def _fit(lines, room):
+    """The summary lines that fit in room bytes, in their order: every set's result line (rank None) whatever its
+    size, then detail lines by rank (each set's first gate before any set's second) while they fit. Long work
+    paths make the board lines kept after the cap long; they must not push a set's result off stdout."""
+    keep = {i for i, (rank, _) in enumerate(lines) if rank is None}
+    used = sum(len(lines[i][1].encode()) + 1 for i in keep)
+    for i in sorted((i for i in range(len(lines)) if i not in keep), key=lambda i: (lines[i][0], i)):
+        size = len(lines[i][1].encode()) + 1
+        if used + size <= room:
+            keep.add(i)
+            used += size
+    return [text for i, (_, text) in enumerate(lines) if i in keep]
 
 
 def cli_build(args):
@@ -673,10 +755,11 @@ def cli_build(args):
             "rendered": [os.path.relpath(p, work).replace(os.sep, "/") for p in identity_card.RENDERS[n0:]],
             "skipped": board.get("skipped") or [],
             "board": {"error": board["error"]} if board.get("error") else {
-                "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"]}}
+                "findings": [f for f in board.get("board_findings") or [] if f["id"] == "board.set-unreadable"],
+                **board_paths(work, board)}}
         print(json.dumps(out, indent=1, default=str))
-        return 1 if _summary(states, board, site_line)[1] else 0
-    text, failed = _summary(states, board, site_line, getattr(args, "full", False))
+        return 1 if _summary(states, board, site_line, work)[1] else 0
+    text, failed = _summary(states, board, site_line, work, getattr(args, "full", False))
     print(text)
     return 1 if failed else 0
 
@@ -686,7 +769,9 @@ def cli_build(args):
 def mix_entry(by_id, parts, new_id):
     """A new sets.json entry from named parts ({component: set id}; by_id: {set id: entry}). The base is a copy of
     the entry that gives the first part in registration order; each part brings its component's identity keys and
-    entry keys from its set (a key the set lacks is dropped). Pure: the inputs are not changed."""
+    entry keys from its set (a key the set lacks is dropped). Its differs_by is empty: the agent writes it in the
+    document language (spec 7.10a.3); set.mixed_from records the parts, so every build warns cohesion.mixed. Pure:
+    the inputs are not changed."""
     first = next(c for c in components.names() if c in parts)
     base = copy.deepcopy(by_id[parts[first]])
     ident = base.setdefault("identity", {})
@@ -699,23 +784,26 @@ def mix_entry(by_id, parts, new_id):
                     owner[k] = copy.deepcopy(source[k])
                 else:
                     owner.pop(k, None)
-    names = ", ".join(f"{c} from {s}" for c, s in parts.items())
     ident["set"] = dict(ident.get("set") or {}, id=new_id, recommended=False,
-                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)",
-                        differs_by=f"Mixed set: {names}. Check that one idea still drives all three parts.")
+                        name=f"{(ident.get('set') or {}).get('name', 'Mix')} (mix)", differs_by="",
+                        mixed_from=dict(parts))
     return base
 
 
 def cli_mix(args):
-    """New set from named parts: A:logo A:type B:palette --as D. The logo is re-coloured with D's palette."""
+    """New set from named parts: A:logo A:type B:palette --as D. The logo is re-coloured with D's palette.
+    sets.json is read and checked whole before anything is written: a draft error is exit 2 with nothing written."""
     identitylib.utf8_console()
     work = os.path.abspath(args.work)
     path = os.path.join(work, "sets.json")
-    draft = _json(path)
-    if not draft:
-        print(f"error: {path} not found", file=sys.stderr)
+    try:
+        draft = draft_sync.read_draft(work)
+    except draft_sync.DraftError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
-    by_id = {(((e.get("identity") or {}).get("set") or {}).get("id")): e for e in draft.get("sets") or []}
+    by_id = {}
+    for i, e in enumerate(draft["sets"]):
+        by_id.setdefault(identitylib.set_id_of(e, i), e)  # a repeated id: the first entry wins, as in sync
     new_id = args.as_id.upper()
     if not (len(new_id) == 1 and "A" <= new_id <= "Z"):
         print(f"error: --as must be one letter A-Z, got {args.as_id!r}", file=sys.stderr)
@@ -731,20 +819,28 @@ def cli_mix(args):
                   file=sys.stderr)
             return 2
         parts[comp] = sid.upper()
+    if len(draft["sets"]) >= identitylib.SETS_MAX:
+        print(f"error: {path}: already holds {len(draft['sets'])} sets, the most a draft can hold; remove one "
+              f"before mixing", file=sys.stderr)
+        return 2
     base = mix_entry(by_id, parts, new_id)
-    names = ", ".join(f"{c} from {s}" for c, s in parts.items())
     draft["sets"].append(base)
     _write_json(path, draft)
-    mixed = finding("cohesion.mixed", "cohesion", "warn",
-                    f"set {new_id} mixes parts ({names}); the mechanism may no longer hold")
     try:
-        states, board, site_line = run_build(work, [new_id], site=False, extra={new_id: [mixed]})
+        states, board, site_line = run_build(work, [new_id], site=False)
     except draft_sync.DraftError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    text, failed = _summary(states, board, site_line)
-    print(text)
-    return 1 if failed else 0
+    text, failed = _summary(states, board, site_line, work)
+    out = sys.stderr if getattr(args, "json", False) else sys.stdout
+    print(text, file=out)
+    print(f"warn cohesion.mixed: {mixed_finding(new_id, parts)['message']}", file=out)  # next: names the order
+    code = 1 if failed else 0
+    if getattr(args, "json", False):
+        st = states.get(new_id) or {}
+        print(json.dumps({"ok": code == 0, "set": new_id, "parts": parts,
+                          "findings": st.get("final") or st.get("findings") or []}, ensure_ascii=False, default=str))
+    return code
 
 
 # ---------------------------------------------------------------- critique
@@ -772,8 +868,8 @@ def cli_critique(args):
             os.makedirs(crit, exist_ok=True)
             try:
                 with contextlib.redirect_stdout(buf):
-                    sp.cli_site(argparse.Namespace(action="extract", targets=[args.site, crit], sets=None,
-                                                   full=False))
+                    sp.cli_site(argparse.Namespace(action="extract", targets=[crit, args.site], sets=None,
+                                                   full=False, download_fonts=False))  # nothing uses it here
             except SystemExit:
                 pass
             if not args.logo and os.path.isfile(os.path.join(crit, "site", "logo.svg")):
@@ -815,5 +911,10 @@ def cli_critique(args):
     text = "\n".join(lines) or "no assets given (use --site, --fonts, --palette, --logo)"
     if not full and len(text.encode()) > STDOUT_CAP:
         text = text.encode()[:STDOUT_CAP - 40].decode("utf-8", "ignore").rsplit("\n", 1)[0] + "\n... (--full)"
-    print(text)
-    return 1 if any(f["severity"] == "gate" for f in findings) else 0
+    code = 1 if any(f["severity"] == "gate" for f in findings) else 0
+    if getattr(args, "json", False):
+        print(text, file=sys.stderr)
+        print(json.dumps({"ok": code == 0, "findings": findings}, ensure_ascii=False, default=str))
+    else:
+        print(text)
+    return code

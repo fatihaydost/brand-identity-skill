@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: refresh-type-web-font
+expected_outcome: |
+  Refresh a typeface that exists only as a web font on the user's site (GitHub issue #9): site extract saves the font as a source and prints the init flags, init takes type=refresh with that source, build passes without a missing-source gate, checkpoint and stop.
+  site extract on the local file, init with --state type=refresh and --source type=, the type source in identity.json is the site's own font file, no components.type.source gate in any set's audit, build ran, checkpoint message per set, no kit.
+context:
+  scaffold_script: place-files.sh

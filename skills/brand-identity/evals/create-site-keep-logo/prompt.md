@@ -1,6 +1,6 @@
 ---
 tags: [task, create, site, keep, budget, en]
-max_turns: 45
+max_turns: 38
 timeout_seconds: 1800
 allowed_tools: [Read, Glob, Grep, Skill, Bash, Write, Edit]
 ---

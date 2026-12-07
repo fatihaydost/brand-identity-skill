@@ -36,6 +36,7 @@ import presentlib as pl  # noqa: E402
 import render_png  # noqa: E402
 
 e = pl.e
+BOARD_PNG = "board.png"  # workflow.BOARD names it too
 
 
 def _num_word(t, n):
@@ -358,7 +359,8 @@ def inputs_sha(page, review, cards, scale, shots):
                                "tool": freshness.tool_fingerprint(), "scale": scale})
 
 
-def _board_cache(work):
+def board_cache(work):
+    """<work>/.cache/board.json: the inputs hash the board and the review were last drawn from."""
     return os.path.join(work, ".cache", "board.json")
 
 
@@ -431,7 +433,7 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None, redra
             skipped.append(rel(os.path.join(info["dir"], "card.png")))
     t = _t(infos)
     board_html = os.path.join(work, "board.html")
-    board_png, review_png = os.path.join(work, "board.png"), os.path.join(work, "review.png")
+    board_png, review_png = os.path.join(work, BOARD_PNG), os.path.join(work, "review.png")
     table = os.path.join(work, "table.md")
     out = {"board": board_png, "board_html": board_html, "review": review_png, "table": table,
            "cards": {os.path.basename(k): v["png"] for k, v in drawn.items()},
@@ -446,7 +448,7 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None, redra
         h = inputs_sha(_fill_board(values, freshness.DATE_SENTINEL), review_page, hashes, scale, shots)
     except Exception:  # noqa: BLE001 - cannot hash: draw it (the render reports the problem)
         h = None
-    cache_path = _board_cache(work)
+    cache_path = board_cache(work)
     cached = _board_record(cache_path)
     if (h and not (rerender or redraw_board) and cached and cached["inputs_sha256"] == h
             and all(os.path.isfile(p) for p in (board_png, review_png, table))):

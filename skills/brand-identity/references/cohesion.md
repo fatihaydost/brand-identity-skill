@@ -5,7 +5,8 @@ One voice per set, real difference between sets. Tags: `[strong]` `[limited]` `[
 ## Mechanism and expression move
 - **Mechanism:** one sentence naming the single visual idea that yields the mark, the type choice and the palette
   together ("a ledger's ruled line: hairline-cut wordmark, rule-thin symbol, ink-on-paper palette"): one idea,
-  three expressions. `[practice]`
+  three expressions. `[practice]` Write it, `differs_by` and `logo.concept` about the brand, in the third person,
+  naming no other set: the kit's idea page prints them as written.
 - **Expression move:** exactly one loud component. Expressive mark → quiet type and palette; expressive palette →
   plain mark; expressive type → minimal graphics. `[practice]`
 - Cohesion is consistency with the strategy, not "everything in one style"; art directors also seek an *ownable*

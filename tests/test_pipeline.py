@@ -4,6 +4,7 @@ Needs a Chromium-based browser for the card render; skipped when none is install
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -122,12 +123,35 @@ class Build(unittest.TestCase):
     def test_mix_adds_a_set(self):
         pipeline.run_build(self.work, site=False)
         import argparse
-        code = pipeline.cli_mix(argparse.Namespace(work=self.work, parts=["A:logo", "A:type", "B:palette"],
-                                                   as_id="D"))
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = pipeline.cli_mix(argparse.Namespace(work=self.work, parts=["A:logo", "A:type", "B:palette"],
+                                                       as_id="D"))
         self.assertIn(code, (0, 1))
         with open(os.path.join(self.work, "sets", "D", "identity.json"), encoding="utf-8") as fh:
             ident = json.load(fh)
         self.assertIn("cohesion.mixed", {f["id"] for f in ident["audit"]["findings"]})
+        self.assertEqual(ident["set"]["differs_by"], "")
+        lines = out.getvalue().splitlines()
+        self.assertIn("warn cohesion.mixed: set D mixes parts (logo from A, type from A, palette from B); the "
+                      "mechanism may no longer hold", lines)
+        self.assertFalse([ln for ln in lines if "then:" in ln], lines)  # the order is next's alone
+        import workflow
+        step = workflow.next_step(self.work)
+        self.assertEqual((step.command, step.why), (f"build {shlex.quote(self.work)} --sets D",
+                                                    "write set D's differs_by in sets.json first (document language)"))
+        # the build next asks for keeps the warning: the mix is recorded in the draft
+        with open(os.path.join(self.work, "sets.json"), encoding="utf-8") as fh:
+            draft = json.load(fh)
+        draft["sets"][-1]["identity"]["set"]["differs_by"] = "Warmer than the field."
+        with open(os.path.join(self.work, "sets.json"), "w", encoding="utf-8") as fh:
+            json.dump(draft, fh)
+        states, _board, _site = pipeline.run_build(self.work, ["D"], site=False)
+        self.assertIn("cohesion.mixed", {f["id"] for f in states["D"]["final"]})
+        with open(os.path.join(self.work, "sets", "D", "identity.json"), encoding="utf-8") as fh:
+            self.assertIn("cohesion.mixed", {f["id"] for f in json.load(fh)["audit"]["findings"]})
 
 
 class MixDraftError(unittest.TestCase):
@@ -147,6 +171,58 @@ class MixDraftError(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("error: ", err.getvalue())
         self.assertIn("sets[2].identity.set.id", err.getvalue())
+
+    def mix(self, draft, *parts, as_id="D"):
+        """cli_mix on a fresh folder holding draft: (exit code, stderr, sets.json bytes before, after)."""
+        import argparse
+        import contextlib
+        import io
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        write_draft(tmp, draft)
+        path = os.path.join(tmp, "sets.json")
+        with open(path, "rb") as fh:
+            before = fh.read()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = pipeline.cli_mix(argparse.Namespace(work=tmp, parts=list(parts), as_id=as_id))
+        with open(path, "rb") as fh:
+            after = fh.read()
+        return code, err.getvalue(), before, after
+
+    def test_a_wrong_id_elsewhere_writes_nothing(self):
+        draft = offline_sets(3)
+        draft["sets"][2]["identity"]["set"]["id"] = "cc"
+        code, err, before, after = self.mix(draft, "A:logo", "B:palette")
+        self.assertEqual(code, 2)
+        self.assertIn("sets[2].identity.set.id", err)
+        self.assertEqual(after, before)
+
+    def test_a_27th_set_is_an_error_line(self):
+        draft = offline_sets(1)
+        one = draft["sets"][0]
+        draft["sets"] = []
+        for i in range(26):  # A..Y, then Y again: Z is free, but the draft already holds the most sets
+            entry = json.loads(json.dumps(one))
+            entry["identity"]["set"]["id"] = chr(ord("A") + min(i, 24))
+            draft["sets"].append(entry)
+        code, err, before, after = self.mix(draft, "A:logo", "B:palette", as_id="Z")
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertTrue(err.startswith("error: "), err)
+        self.assertEqual(after, before)
+
+
+class MixEntry(unittest.TestCase):
+    def test_mixed_set_has_no_tool_written_differs_by(self):
+        draft = offline_sets(2)
+        by_id = {e["identity"]["set"]["id"]: e for e in draft["sets"]}
+        base_name = by_id["A"]["identity"]["set"]["name"]
+        entry = pipeline.mix_entry(by_id, {"logo": "A", "palette": "B"}, "D")
+        self.assertEqual(entry["identity"]["set"]["differs_by"], "")
+        self.assertEqual(entry["identity"]["set"]["name"], f"{base_name} (mix)")
+        self.assertEqual(entry["identity"]["set"]["id"], "D")
+        self.assertEqual(entry["identity"]["set"]["mixed_from"], {"logo": "A", "palette": "B"})
 
 class TypeWithoutWeightAxis(unittest.TestCase):
     def setUp(self):
@@ -353,6 +429,74 @@ class PaletteInProcess(unittest.TestCase):
         pal, findings = pipeline.build_palette(set_dir, ident, partial, work)
         self.assertIsNone(pal)
         self.assertEqual([f["id"] for f in findings], ["palette.build"])
+
+
+class BoardLines(unittest.TestCase):
+    """pipeline.board_lines: the board path relative to cwd and absolute; a warning in the system temp folder."""
+
+    def setUp(self):
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self.project = os.path.join(root, "project")
+        self.systmp = os.path.join(root, "systmp")
+        os.makedirs(self.project)
+        os.makedirs(self.systmp)
+
+    def board(self, work):
+        return {"review": os.path.join(work, "review.png"), "board": os.path.join(work, "board.png"),
+                "table": os.path.join(work, "table.md")}
+
+    def test_board_line_has_relative_and_absolute_path(self):
+        work = os.path.join(self.project, "brand-identity", "ferrow")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        rel = os.path.join("brand-identity", "ferrow")
+        self.assertEqual(lines, [
+            f"review: {os.path.join(rel, 'review.png')}",
+            f"board: {os.path.join(rel, 'board.png')} · {os.path.join(work, 'board.png')} · "
+            f"table: {os.path.join(rel, 'table.md')}"])
+
+    def test_work_outside_cwd_prints_the_absolute_path_only(self):
+        work = os.path.join(self.project, "brand-identity", "ferrow")
+        cwd = os.path.join(self.project, "elsewhere")
+        lines = pipeline.board_lines(work, self.board(work), cwd=cwd, tmp=self.systmp)
+        self.assertEqual(lines, [
+            f"review: {os.path.join(work, 'review.png')}",
+            f"board: {os.path.join(work, 'board.png')} · table: {os.path.join(work, 'table.md')}"])
+        self.assertFalse(any(".." in x for x in lines), lines)
+
+    def test_temp_work_folder_warns(self):
+        work = os.path.join(self.systmp, "brand-identity", "ferrow")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.systmp, tmp=self.systmp)
+        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(lines[2], f"warn work.temporary: the work folder is in the system temp directory "
+                                   f"({self.systmp}); the user cannot find it there. Copy board.png (and any sheet "
+                                   f"you want an opinion on) into the user's project and give that path.")
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_symlink_into_temp_still_warns(self):
+        real = os.path.join(self.systmp, "ferrow")
+        os.makedirs(real)
+        work = os.path.join(self.project, "ferrow")
+        os.symlink(real, work)
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        self.assertTrue(lines[-1].startswith("warn work.temporary: "), lines)
+
+    def test_path_with_spaces_and_non_ascii_is_printed_whole(self):
+        work = os.path.join(self.project, "Marka Kimliği", "çay ocağı")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        rel = os.path.join("Marka Kimliği", "çay ocağı", "board.png")
+        self.assertEqual(lines[1], f"board: {rel} · {os.path.join(work, 'board.png')} · "
+                                   f"table: {os.path.join('Marka Kimliği', 'çay ocağı', 'table.md')}")
+
+    def test_no_warning_in_a_project_folder(self):
+        work = os.path.join(self.project, "brand-identity", "ferrow")
+        lines = pipeline.board_lines(work, self.board(work), cwd=self.project, tmp=self.systmp)
+        self.assertFalse([x for x in lines if "work.temporary" in x], lines)
+
+    def test_board_error_prints_no_path_lines(self):
+        work = os.path.join(self.systmp, "brand-identity", "ferrow")
+        self.assertEqual(pipeline.board_lines(work, {"error": "RuntimeError: boom"}, cwd=self.systmp,
+                                              tmp=self.systmp), [])
 
 
 if __name__ == "__main__":

@@ -2,19 +2,25 @@
 """brand.py — the one entry point of the brand-identity skill.
 
 Every command prints a short summary (data on stdout, diagnostics on stderr) and exits non-zero on failure.
-Add --full for detail and --json for machine-readable output where offered. See docs/architecture.md section 4.1.
+Add --full for detail and --json for one JSON object on stdout (every command; a failure prints
+{"ok": false, "error": "..."} when the command printed nothing else). See docs/architecture.md section 4.1.
 
 Examples:
   python3 brand.py check
   python3 brand.py init "Moonvault" --sets 3 --site https://example.com
   python3 brand.py fonts search --class sans --exclude-defaults
   python3 brand.py fonts audit "IBM Plex Sans" --langs en,tr --numbers
+  python3 brand.py schema sets
+  python3 brand.py validate brand-identity/moonvault
   python3 brand.py logos brand-identity/moonvault
   python3 brand.py build brand-identity/moonvault
-  python3 brand.py site apply https://example.com brand-identity/moonvault
+  python3 brand.py site apply brand-identity/moonvault https://example.com
   python3 brand.py mix brand-identity/moonvault A:type B:palette --as D
-  python3 brand.py kit brand-identity/moonvault/sets/A
+  python3 brand.py kit brand-identity/moonvault A
   python3 brand.py critique --site https://example.com
+  python3 brand.py next brand-identity/moonvault
+
+Every command but critique ends with one `next:` line naming the command to run next (on stderr with --json).
 """
 import argparse
 import importlib.util
@@ -30,12 +36,13 @@ sys.path.insert(0, HERE)
 
 import pydeps  # noqa: E402
 
-if __name__ == "__main__":
+if __name__ == "__main__" and pydeps.needs_packages(sys.argv[1:]):
     pydeps.ensure()  # missing packages: re-run in uv's cached environment (or the fallback venv)
 
 import components  # noqa: E402
 import identitylib  # noqa: E402
 import targets  # noqa: E402
+import workflow  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
 
@@ -71,6 +78,8 @@ def _module(name, what):
         import pipeline as mod
     elif name == "kit_build":
         import kit_build as mod
+    elif name == "precheck":
+        import precheck as mod
     else:
         raise ValueError(f"no delegated command lives in {name!r}")
     return mod
@@ -93,46 +102,63 @@ def slugify(name):
 # ---------------------------------------------------------------- check
 
 def cmd_check(args):
-    missing, lines = [], []
+    """Python packages and a real browser start; --json: {ok, python: {module: bool}, browser: launch_check's dict}."""
+    out = _human_out(args)
+    python, lines = {}, []
     for mod, _req, feature in pydeps.MODULES:
         ok = importlib.util.find_spec(mod) is not None
+        python[mod] = ok
         lines.append(f"[{'ok' if ok else '--'}] python: {mod}" + ("" if ok else f"  (needed for {feature})"))
-        if not ok:
-            missing.append(mod)
+    missing = [m for m, ok in python.items() if not ok]
     env = os.environ.get(pydeps.ENV_FLAG)
     if env:
         lines.append(f"[ok] python packages from {'uv (cached environment)' if env == 'uv' else pydeps.venv_dir()}")
-    lines.append(_browser_line())
-    browser_ok = lines[-1].startswith("[ok]")
-    print("\n".join(lines))
+    line, browser = _browser_line()
+    lines.append(line)
+    print("\n".join(lines), file=out)
     if missing:
-        print("\n".join(pydeps.install_lines()))
-    return 1 if (missing or not browser_ok) else 0
+        print("\n".join(pydeps.install_lines()), file=out)
+    code = 1 if (missing or not browser["ok"]) else 0
+    _print_json(args, code, python=python, browser=browser)
+    return code
 
 
 def _browser_line():
-    """Start the browser for real (about:blank over DevTools, then close): finding it is not enough, a container
-    can have Chromium that cannot start."""
+    """(line, result) after starting the browser for real (about:blank over DevTools, then close): finding it is
+    not enough, a container can have Chromium that cannot start. result is render_png.launch_check's dict."""
     try:
         import render_png
         r = render_png.launch_check(timeout=20)
     except Exception as exc:  # noqa: BLE001 - report, do not crash the health check
-        return f"[--] browser: the start-up check failed ({exc})"
+        return (f"[--] browser: the start-up check failed ({exc})",
+                {"browser": None, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": str(exc)})
     if not r["browser"]:
-        return "[--] browser  (Chrome, Chromium, Edge or Brave; needed for every render)"
+        return "[--] browser  (Chrome, Chromium, Edge or Brave; needed for every render)", r
     if r["ok"]:
         how = ("; started only with --no-sandbox: this system has no usable Chrome sandbox (typical in a container), "
                "so the skill runs the browser without it" if r["no_sandbox"] else "")
-        return f"[ok] browser: {r['browser']} (started in {r['seconds']:g} s{how})"
+        return f"[ok] browser: {r['browser']} (started in {r['seconds']:g} s{how})", r
     return (f"[--] browser: {r['browser']} does not start: {r['error']}\n"
             "     Install Google Chrome or Chromium (in a container: the distribution's chromium package and its "
-            "libraries), or point BRAND_IDENTITY_BROWSER at a browser that starts.")
+            "libraries), or point BRAND_IDENTITY_BROWSER at a browser that starts."), r
+
+
+def _human_out(args):
+    """Where a command's summary lines go: stdout, or stderr with --json (stdout is then one JSON object)."""
+    return sys.stderr if getattr(args, "json", False) else sys.stdout
+
+
+def _print_json(args, code, **fields):
+    """With --json: {"ok": exit code 0, **fields} as one line on stdout."""
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": code == 0, **fields}, ensure_ascii=False, default=str))
 
 
 # ---------------------------------------------------------------- init
 
 def _source_path(comp, val, work):
-    """--source value -> path relative to the work folder. palette=#hex,#hex writes a locked partial palette."""
+    """--source value -> a path: absolute, or relative to the current folder, else to the work folder (absolute in
+    the brief). palette=#hex,#hex writes a locked partial palette (source/palette-kept.json)."""
     if comp == "palette" and val.strip().startswith("#"):
         hexes = [h.strip() for h in val.split(",") if h.strip()]
         names = ("Primary", "Accent", "Ground", "Extra 1", "Extra 2")
@@ -146,6 +172,8 @@ def _source_path(comp, val, work):
             fh.write("\n")
         return "source/palette-kept.json"
     p = os.path.abspath(os.path.expanduser(val))
+    if not os.path.exists(p) and not os.path.isabs(os.path.expanduser(val)):
+        p = os.path.abspath(os.path.join(work, val))  # e.g. source/fonts/x.woff2, saved there by site extract
     if not os.path.exists(p):
         _fail(f"--source {comp}: {val} not found")
     return p
@@ -183,12 +211,14 @@ def _skeleton(brand, set_id, languages, states, numbers=False, sources=None, doc
     }
 
 
-def _sync_components(path, states, sources):
-    """Bring the component modes and sources of one set's identity.json into line with the brief.
+def _apply_states(path, brief, work):
+    """Bring the component modes and sources of one set's identity.json into line with the brief, by the rule the
+    build's merge uses (draft_sync.component_states).
 
     An entry whose mode and source already match is left as it is (status, sha256). Returns one line per change
     ("logo new -> none"), or a single "warn: ..." line when the file cannot be read or the result does not validate
     (the file is then left untouched)."""
+    import draft_sync
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -198,12 +228,12 @@ def _sync_components(path, states, sources):
         return [f"warn: {path} not updated: expected a JSON object"]
     comps = data.get("components") if isinstance(data.get("components"), dict) else {}
     lines = []
-    for c in components.names("set"):
-        mode, source = states.get(c, "new"), sources.get(c)
+    for c, entry in draft_sync.component_states(brief, comps, work).items():
         old = comps.get(c) if isinstance(comps.get(c), dict) else {}
+        mode, source = entry["mode"], entry["source"]
         if old.get("mode") == mode and old.get("source") == source:
             continue
-        comps[c] = identitylib.component_entry(mode, source)
+        comps[c] = entry
         if old.get("mode") != mode:
             lines.append(f"{c} {old.get('mode')} -> {mode}")
         if old.get("source") != source:
@@ -296,15 +326,20 @@ def cmd_init(args):
         with open(draft_path, "w", encoding="utf-8") as fh:
             json.dump(draft, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
-    print(f"work: {work}")
-    print(f"brief: {os.path.join(work, 'brief.json')}")
-    print(f"draft: {draft_path}  (write every set here in one go; logos/build sync it into sets/X/)")
+    out = _human_out(args)
+    print(f"work: {work}", file=out)
+    print(f"brief: {os.path.join(work, 'brief.json')}", file=out)
+    print(f"draft: {draft_path}  (write every set here in one go; logos/build sync it into sets/X/)", file=out)
     for p in made:
-        print(f"set: {p}")
+        print(f"set: {p}", file=out)
+    changes = {}
     if old_brief:
         for sdir in identitylib.set_dirs(work):
-            for line in _sync_components(os.path.join(sdir, "identity.json"), states, sources):
-                print(f"set {os.path.basename(sdir)}: {line}")
+            for line in _apply_states(os.path.join(sdir, "identity.json"), brief, work):
+                changes.setdefault(os.path.basename(sdir), []).append(line)
+                print(f"set {os.path.basename(sdir)}: {line}", file=out)
+    _print_json(args, 0, work=work, brief=os.path.join(work, "brief.json"), draft=draft_path, sets=made,
+                changes=changes)
     return 0
 
 
@@ -317,12 +352,16 @@ def _delegate(module, func, what):
     return run
 
 
+JSON_HELP = "one JSON object on stdout (ok + the result); the summary goes to stderr"
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="brand.py", description=__doc__.split("\n\n")[0],
                                  epilog=__doc__.split("Examples:")[1], formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("check", help="Python packages and browser")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("init", help="create a brand work folder with set skeletons")
@@ -352,21 +391,24 @@ def build_parser():
     p.add_argument("--force", action="store_true",
                    help="rewrite brief.json and the component modes of every set in an existing work folder")
     p.add_argument("--reset-draft", action="store_true", help="also replace sets.json with an empty draft")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     p.set_defaults(func=cmd_init)
 
     p = sub.add_parser("site", help="read or apply to a live site")
     p.add_argument("action", choices=["extract", "competitors", "apply"])
-    p.add_argument("targets", nargs="+", help="extract URL WORK | competitors WORK URL... | apply URL WORK")
+    p.add_argument("targets", nargs="+", help="extract WORK URL | competitors WORK URL... | apply WORK [URL|mock[:t1,t2]]"
+                                              " (URL WORK also works for extract and apply)")
     p.add_argument("--sets")
     p.add_argument("--full", action="store_true")
     p.add_argument("--ignore-cert-errors", action="store_true", dest="ignore_cert_errors",
                    help="accept an untrusted TLS certificate in the browser (your own local site with a "
                         "self-signed certificate only; logo downloads are still verified)")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     p.set_defaults(func=_delegate("site_preview", "cli_site", "brand.py site"))
 
     p = sub.add_parser("fonts", help="search the font catalogue or audit a family")
     p.add_argument("action", choices=["search", "audit"])
-    p.add_argument("query", nargs="?")
+    p.add_argument("query", nargs="*", help="search: words of a name; audit: one or more families or font files")
     p.add_argument("--class", dest="klass",
                    help="sans, serif, slab, mono, display, handwriting, geometric, grotesque, neo-grotesque, humanist, "
                         "rounded, didone, transitional, old-style, condensed, wide (aliases: grotesk, neo-grotesk, "
@@ -379,10 +421,21 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_delegate("font_audit", "cli_fonts", "brand.py fonts"))
 
+    p = sub.add_parser("validate", help="every draft, brief, palette and font-name problem at once, no browser")
+    p.add_argument("work")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_delegate("precheck", "cli_validate", "brand.py validate"))
+
+    p = sub.add_parser("schema", help="a short field guide for sets.json (default), identity.json or brief.json")
+    p.add_argument("kind", nargs="?", default="sets", choices=["sets", "identity", "brief"])
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_delegate("precheck", "cli_schema", "brand.py schema"))
+
     p = sub.add_parser("logos", help="build marks for all sets and render one contact sheet")
     p.add_argument("work")
     p.add_argument("--sets")
     p.add_argument("--full", action="store_true")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     p.set_defaults(func=_delegate("logo_audit", "cli_logos", "brand.py logos"))
 
     p = sub.add_parser("build", help="full pipeline per set, cards, board and comparison table")
@@ -398,15 +451,19 @@ def build_parser():
     p.add_argument("work")
     p.add_argument("parts", nargs="+", help="e.g. A:logo A:type B:palette")
     p.add_argument("--as", dest="as_id", required=True)
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     p.set_defaults(func=_delegate("pipeline", "cli_mix", "brand.py mix"))
 
     p = sub.add_parser("kit", help="brand guidelines kit for the chosen set")
-    p.add_argument("set_dir")
+    p.add_argument("target", help="a set folder (WORK/sets/A), or the work folder")
+    p.add_argument("set_id", nargs="?", metavar="SET", help="the set id when TARGET is the work folder")
+    p.add_argument("--set", dest="set_opt", metavar="X", help="the set id, as SET")
     p.add_argument("--full", action="store_true")
     kit_targets = ", ".join(targets.names("kit"))
     sel = p.add_mutually_exclusive_group()
     sel.add_argument("--only", metavar="A,B", help=f"rebuild only these kit targets ({kit_targets})")
     sel.add_argument("--skip", metavar="A,B", help=f"rebuild every kit target but these ({kit_targets})")
+    p.add_argument("--json", action="store_true")
     p.set_defaults(func=_delegate("kit_build", "cli_kit", "brand.py kit"))
 
     p = sub.add_parser("critique", help="audit an existing identity")
@@ -416,11 +473,98 @@ def build_parser():
     p.add_argument("--palette")
     p.add_argument("--langs", default="en")
     p.add_argument("--full", action="store_true")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     p.set_defaults(func=_delegate("pipeline", "cli_critique", "brand.py critique"))
+
+    p = sub.add_parser("next", help="the one command to run next in a work folder")
+    p.add_argument("work")
+    p.add_argument("--json", action="store_true", help="the step's fields: command, read, stop, why")
+    p.set_defaults(func=workflow.cli_next)
     return ap
 
 
+NO_NEXT_LINE = ("critique", "next")  # critique has no next step; next prints its own line
+
+
+def _work_of(args):
+    """The work folder a command names, as given (relative stays relative); None for check, fonts and schema."""
+    if args.cmd == "init":
+        return os.path.join(args.root, slugify(args.name))
+    if args.cmd == "site":
+        import site_preview  # imported by the command already
+        return site_preview.parse_targets(args.action, args.targets)[0]
+    if args.cmd == "kit":
+        target = args.target
+        if os.path.isfile(os.path.join(target, "identity.json")):  # a set folder: WORK/sets/X
+            return os.path.dirname(os.path.dirname(os.path.normpath(target))) or os.curdir
+        return target
+    return getattr(args, "work", None)
+
+
+def _print_next(args):
+    """The next: line after a command (stderr with --json, where stdout is one JSON object)."""
+    if args.cmd in NO_NEXT_LINE:
+        return
+    try:
+        line = workflow.next_line(workflow.next_step(_work_of(args), args.cmd))
+        stream = sys.stderr if getattr(args, "json", False) else sys.stdout
+        stream.flush()
+        print(line, file=stream)
+    except Exception:  # noqa: BLE001 - the hint never turns a command's result into a crash
+        pass
+
+
+class _Watch:
+    """A stream that passes every write through and remembers what it saw: whether anything reached stdout, and the
+    first `error: ...` message on stderr (brand.py's, a module's or argparse's `prog: error: ...`). `passthrough` is
+    the stream itself, for a child tool's relayed diagnostics: they reach the user but are not this command's error."""
+
+    def __init__(self, stream):
+        self._stream, self.wrote, self.error = stream, False, None
+        self.passthrough = stream
+
+    def write(self, text):
+        if text.strip():
+            self.wrote = True
+        if self.error is None:
+            m = re.search(r"(?:^|: )error: (.+)", text, re.MULTILINE)
+            if m:
+                self.error = m.group(1).strip()
+        return self._stream.write(text)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 def main(argv=None):
+    """Run one command. With --json a failing command that printed nothing on stdout prints
+    {"ok": false, "error": "<the message>"} there; without --json the streams are not touched."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--json" not in argv:
+        return _main(argv)
+    _utf8()
+    real_out, real_err = sys.stdout, sys.stderr
+    out, err = _Watch(real_out), _Watch(real_err)
+    sys.stdout, sys.stderr = out, err
+    code, crash = 1, None
+    try:
+        code = _main(argv)
+        return code
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        raise
+    except BaseException as exc:
+        crash = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        sys.stdout, sys.stderr = real_out, real_err
+        if code and not out.wrote:
+            real_out.write(json.dumps({"ok": False, "error": err.error or crash or f"exit {code}"},
+                                      ensure_ascii=False) + "\n")
+            real_out.flush()
+
+
+def _main(argv):
     _utf8()
     args = build_parser().parse_args(argv)
     try:
@@ -429,6 +573,8 @@ def main(argv=None):
         _fail(str(e))
     except subprocess.CalledProcessError as e:
         _fail(f"{' '.join(map(str, e.cmd))} exited with {e.returncode}")
+    finally:  # also after an error exit (_fail, SystemExit)
+        _print_next(args)
 
 
 if __name__ == "__main__":

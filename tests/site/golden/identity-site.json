@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "code": "af7ba40",
+    "code": "4e2809a",
     "platform": "linux",
     "machine": "96a441d72ff5",
-    "browser": "/usr/bin/google-chrome-stable",
+    "browser": "/usr/sbin/google-chrome-stable",
     "browser_version": "Google Chrome 158.0.8127.88"
   },
   "result": {
@@ -427,13 +427,26 @@
                 "span.chip"
               ]
             }
-          }
+          },
+          "files": [
+            {
+              "family": "Site Sans",
+              "role": "body",
+              "url": "file://<ROOT>/tests/fixtures/fonts/Outfit[wght].ttf",
+              "format": "ttf"
+            },
+            {
+              "family": "Site Slab",
+              "role": "heading",
+              "url": "file://<ROOT>/tests/fixtures/fonts/Arvo-Regular.ttf",
+              "format": "ttf"
+            }
+          ]
         },
         "logo": {
           "kind": "img",
           "tag": "img",
           "src": "<FIXTURES>/old-logo.svg",
-          "alt": "Kettle Works",
           "score": 13,
           "box": {
             "x": 40,
@@ -446,13 +459,15 @@
         },
         "favicon": null,
         "signals": {
-          "title": "Kettle Works | Small batch tea",
-          "description": null,
-          "siteName": null,
           "lang": "en",
           "themeColor": "#2f6b4f",
           "colorScheme": null,
-          "generator": null,
+          "darkModeSupport": false
+        },
+        "untrusted_text": {
+          "title": "Kettle Works | Small batch tea",
+          "description": null,
+          "siteName": null,
           "h1": [
             "Tea that tastes of the hillside"
           ],
@@ -467,7 +482,20 @@
             "Visit",
             "Shop teas"
           ],
-          "darkModeSupport": false
+          "logo_alt": "Kettle Works",
+          "logo_text": null,
+          "generator": null,
+          "font_families": [
+            "Site Slab",
+            "Georgia",
+            "serif",
+            "Site Sans",
+            "Arial",
+            "sans-serif",
+            "ui-monospace",
+            "monospace"
+          ],
+          "final_url": "<FIXTURES>/identity-site.html"
         },
         "shots": {
           "desktop": "current/desktop.png",

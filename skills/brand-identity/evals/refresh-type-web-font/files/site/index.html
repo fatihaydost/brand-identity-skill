@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Larkpaper - notebooks and pens</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* fonts/LarkpaperSans.woff2 is Outfit (OFL-1.1, see fonts/OFL.txt), served under the shop's own family name */
+@font-face { font-family: "Larkpaper Sans"; src: url("fonts/LarkpaperSans.woff2") format("woff2"); font-weight: 100 900; }
+:root { --brand: #2f4a3a; --accent: #c8553d; --paper: #f8f5ee; --ink: #1f2421; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Larkpaper Sans", Arial, sans-serif; font-size: 17px; line-height: 1.5; }
+header { display: flex; align-items: center; gap: 32px; height: 72px; padding: 0 40px; border-bottom: 1px solid #ddd6c8; background: #ffffff; }
+.logo { font-weight: 700; font-size: 22px; color: var(--brand); text-decoration: none; letter-spacing: -0.01em; }
+nav a { color: var(--ink); text-decoration: none; margin-right: 20px; }
+main { max-width: 960px; margin: 0 auto; padding: 56px 40px; }
+h1 { font-weight: 700; font-size: 48px; line-height: 1.1; margin: 0 0 20px; }
+.btn { display: inline-block; background: var(--brand); color: #ffffff; padding: 14px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; }
+.tag { display: inline-block; background: var(--accent); color: #ffffff; padding: 4px 10px; border-radius: 4px; font-size: 14px; }
+section { margin-top: 40px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+article { background: #ffffff; border: 1px solid #ddd6c8; border-radius: 8px; padding: 20px; }
+article a { color: var(--brand); }
+.price { font-variant-numeric: tabular-nums; font-weight: 600; }
+</style>
+</head>
+<body>
+<header><a class="logo" href="/">Larkpaper</a><nav><a href="/">Notebooks</a><a href="/">Pens</a><a href="/">Journal</a></nav></header>
+<main>
+<span class="tag">Autumn paper</span>
+<h1>Paper that takes a fountain pen</h1>
+<p>Larkpaper makes sewn notebooks and sells the pens that suit them, from a small workshop in Bristol. Every page
+is set in our own typeface, Larkpaper Sans.</p>
+<p><a class="btn" href="/">Browse the notebooks</a></p>
+<section>
+<article><h2>Notebooks</h2><p>Dot grid, ruled and plain, 90 gsm, lay-flat binding. From <span class="price">£14.00</span>. <a href="/">See all</a></p></article>
+<article><h2>Pens</h2><p>Fine liners and fountain pens that do not bleed through. From <span class="price">£6.50</span>. <a href="/">See all</a></p></article>
+<article><h2>Journal</h2><p>Notes on paper weights, inks and writing by hand. <a href="/">Read</a></p></article>
+</section>
+</main>
+</body>
+</html>

@@ -8,8 +8,10 @@ README.md) are not. Per case:
   name        ^[a-z][a-z0-9-]*$ and not a reserved word (results, mocks, node_modules, files, true, false, null)
   prompt.md   starts with a --- settings block, keys within tags/max_turns/timeout_seconds/allowed_tools, body not empty
   case.yaml   schema_version "1.1", name = folder name, expected_outcome filled
-  graders/    at least one *.md, each with a --- block; type: llm needs focus: trace and weight: 1; a type: regex
-              pattern must compile with Python's re
+  graders/    at least one *.md, each with a --- block; type: llm needs a focus (trace, last_message,
+              files or { source: file, path }) and weight: 1; a type: regex
+              pattern must compile with Python's re; an input_match that names brand.py must be
+              brand_call(<command>): the direct call or the call through a shell function, alias or variable
   scaffold    files/ needs context.scaffold_script: place-files.sh; a named scaffold_script must exist
 --scaffold also runs each scaffold_script with bash in a temporary folder (60 s limit): the files on the prompt's
 `Input files:` line must be placed there, and every `type: regex` grader with `target.source: file` whose path
@@ -36,6 +38,32 @@ KEY = re.compile(r"^([A-Za-z_][\w-]*):(?:\s+(.*))?$")
 BLOCK = re.compile(r"^---\n(.*?)^---[ \t]*$\n?(.*)", re.S | re.M)
 REGEX_FLAGS = {"i": re.I, "m": re.M, "s": re.S, "x": re.X}
 SCAFFOLD_TIMEOUT = 60  # seconds
+BRAND_DIRECT = r"brand\.py\W{0,3}\s+"
+CALL_SEP = r"(?:[;&|(\n]|\\n|\bdo|\bthen)\s*"
+FUNCTION_FORM = r"|(\w+)\s*\(\)\s*\{"
+
+
+def brand_call(command):
+    r"""The input_match for one brand.py command (a regex for what follows the script, e.g. `kit\s+(?:…)A\b`).
+
+    It accepts `…/brand.py <command>` and the three indirect forms agents write: a shell function
+    `b(){ … brand.py "$@"; }; b <command>`, an alias `alias bi='… brand.py'; bi <command>` and a variable
+    `B=…/brand.py; python3 $B <command>` (or `${B}`). The function or alias call must follow a command separator
+    (`; & | (`, a newline, `do`, `then`). The CLI tests the pattern against the tool input, where a newline can be
+    the two characters `\n`, hence `\\n` beside a real newline. `command` must hold no capturing group (the three
+    forms refer back to groups 1-3)."""
+    return (BRAND_DIRECT + command
+            + FUNCTION_FORM + r"[^}]*brand\.py[^}]*\}[\s\S]*?" + CALL_SEP + r"\1\s+" + command
+            + r"|(?:\\n|\b)alias\s+(\w+)=[^;&|]*brand\.py[\s\S]*?" + CALL_SEP + r"\2\s+" + command
+            + r"|(\w+)=(?:\\?\")?[^\"\;&|]*brand\.py[\s\S]*?\$\{?\3\}?\s+" + command)
+
+
+def brand_tail(pattern):
+    """The command part of a brand_call() pattern, or None when the pattern is not brand_call(command)."""
+    if not pattern.startswith(BRAND_DIRECT) or FUNCTION_FORM not in pattern:
+        return None
+    command = pattern[len(BRAND_DIRECT):pattern.index(FUNCTION_FORM)]
+    return command if brand_call(command) == pattern else None
 
 
 def split_items(text):
@@ -233,8 +261,14 @@ def check_case(case, scaffold):
                 problems.append(f"graders/{grader}: regex pattern does not compile: {exc}")
                 continue
         graders.append((grader, settings))
-        if settings.get("type") == "llm" and (settings.get("focus") != "trace" or settings.get("weight") != 1):
-            problems.append(f"graders/{grader}: llm block needs focus: trace and weight: 1")
+        for match in (settings.get("input_match"), (settings.get("before") or {}).get("input_match"),
+                      (settings.get("after") or {}).get("input_match")):
+            if isinstance(match, str) and re.search(r"brand\W{0,4}py", match) and brand_tail(match) is None:
+                problems.append(f"graders/{grader}: a brand.py input_match must accept the function, alias and "
+                                "variable call forms (brand_call in tools/check_eval_cases.py)")
+        if settings.get("type") == "llm" and (not llm_focus_ok(settings.get("focus")) or settings.get("weight") != 1):
+            problems.append(f"graders/{grader}: llm block needs a focus ({' | '.join(LLM_FOCUS)} | "
+                            "{ source: file, path: … }) and weight: 1")
 
     context = meta.get("context")
     script = context.get("scaffold_script") if isinstance(context, dict) else None
@@ -245,6 +279,17 @@ def check_case(case, scaffold):
     elif script and scaffold:
         problems.extend(check_scaffold(case, script, body, graders))
     return problems
+
+
+LLM_FOCUS = ("trace", "last_message", "files")
+
+
+def llm_focus_ok(focus):
+    """The focus values `claude plugin eval` takes for an llm grader: a named source or one file of the run."""
+    if isinstance(focus, dict):
+        return focus.get("source") == "file" and isinstance(focus.get("path"), str) and bool(focus["path"]) \
+            and set(focus) == {"source", "path"}
+    return focus in LLM_FOCUS
 
 
 def check(evals_dir, scaffold=False):

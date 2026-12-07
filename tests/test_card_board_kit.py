@@ -3,6 +3,7 @@
 Runs on a copy of templates/demo (fictional brand "Ferrow", 3 sets). Fonts come from tests/fixtures/fonts:
 typelib is switched off so nothing is downloaded. Browser tests are skipped without Chromium.
 """
+import argparse
 import copy
 import importlib.util
 import json
@@ -190,6 +191,14 @@ class TestDemoData(unittest.TestCase):
         error = {"id": "type.error", "component": "type", "severity": "gate"}
         note = {"id": "type.license", "component": "type", "severity": "gate"}
         ident["audit"] = {"findings": [error, note]}
+        self.assertEqual(pl.shown_findings(ident), [error])
+
+    def test_a_build_error_of_a_set_with_only_kept_components_is_shown(self):
+        ident = copy.deepcopy(pl.load_set(identitylib.set_dirs(DEMO)[0])["identity"])
+        for c, entry in ident["components"].items():
+            entry["mode"] = "none" if c == "logo" else "keep"
+        error = {"id": "build.error", "component": "cohesion", "severity": "gate"}  # pipeline._failed_state's
+        ident["audit"] = {"findings": [error]}
         self.assertEqual(pl.shown_findings(ident), [error])
 
     def test_number_format_and_tracking_scope(self):
@@ -599,6 +608,30 @@ class TestKit(unittest.TestCase):
         self.assertFalse(ra["skipped"])
         self.assertTrue(os.path.isfile(marker))  # a rebuild of A does not delete a file the kit did not write
         self.assertTrue(ra["passed"])
+
+    def test_text_naming_another_set_is_a_kit_warning_printed_first(self):
+        import contextlib
+        import io
+        tmp = tempfile.mkdtemp(prefix="bi-kit-text-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        work = _copy_demo(tmp)
+        sd = os.path.join(work, "sets", "A")
+        _edit(os.path.join(sd, "identity.json"),
+              lambda d: d["set"].update(differs_by="Calmer than Night Ride; one orange spoke."))
+        r = kb.build(sd)
+        hits = [f for f in r["findings"] if f["id"] == "text.other-set"]
+        self.assertEqual([(f["severity"], f["set"]) for f in hits], [("warn", "A")])
+        self.assertTrue(r["passed"])
+        self.assertEqual(len(r["pages"]), 8)  # the warning does not stop the kit
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = kb.cli_kit(argparse.Namespace(target=sd, full=False, only=None, skip=None, json=False))
+        self.assertEqual(code, 0)
+        lines = out.getvalue().splitlines()
+        warn = [i for i, ln in enumerate(lines) if ln.startswith("warn text.other-set: ")]
+        kit = [i for i, ln in enumerate(lines) if ln.startswith("kit: ")]
+        self.assertEqual(len(warn), 1, lines)
+        self.assertLess(warn[0], kit[0], lines)
 
     def test_none_component_pages_omitted(self):
         sd = os.path.join(self.work, "sets", "B")

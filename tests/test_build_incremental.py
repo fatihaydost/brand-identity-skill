@@ -160,7 +160,13 @@ class Incremental(unittest.TestCase):
         self.assertEqual(only(self.snap_noop, idents), only(self.snap_cold, idents))
 
     def test_noop_build_writes_no_file(self):
-        self.assertEqual(self.snap_noop, self.snap_cold)
+        """Only the board record's modification time moves (touched so `brand.py next` sees the build as done);
+        its size, like every other file's mtime and size, stays."""
+        record = ".cache/board.json"
+        noop, cold = dict(self.snap_noop), dict(self.snap_cold)
+        self.assertGreater(noop[record][0], cold[record][0])
+        self.assertEqual(noop.pop(record)[1], cold.pop(record)[1])
+        self.assertEqual(noop, cold)
 
     def test_noop_build_skips_set_builds(self):
         cold, noop = json.loads(self.cold.stdout), json.loads(self.noop.stdout)
@@ -218,6 +224,13 @@ class SiteMock(unittest.TestCase):
         rendered = Counter(build_info(self.r)["rendered"])
         self.assertEqual(rendered["board.png"], 1, rendered)
         self.assertEqual(rendered["review.png"], 1, rendered)
+
+    def test_build_json_board_has_its_paths(self):
+        board = build_info(self.r)["board"]
+        self.assertEqual(board["abs"], os.path.join(self.work, "board.png"))
+        self.assertEqual(board["path"], board["abs"])  # the work folder is not under the test's cwd
+        self.assertIs(board["temporary"], True)
+        self.assertIn("findings", board)
 
     def test_site_apply_prints_the_board_path(self):
         self.assertEqual(self.apply.returncode, 0, self.apply.stdout + self.apply.stderr)
@@ -422,6 +435,42 @@ class Isolation(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class LongPath(unittest.TestCase):
+    """Isolation's three sets built in a work folder under a long path with spaces and Turkish letters: the board,
+    review, table and temp-folder lines carry that path and fill the stdout cap, which must still keep every set's
+    result line. ~90 characters, so the deepest kit file stays under Windows' 260 even from CI's temp folder."""
+
+    LONG = "a long folder for the brand work with spaces Çalışma Klasörü ve uzun bir klasör adı şğüöçı"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = os.path.join(tempfile.mkdtemp(), cls.LONG)
+        os.makedirs(cls.tmp)
+        cls.work, env, draft = make_work(cls.tmp, 3)
+        del draft["sets"][1]["identity"]["type"]["display"]["family"]
+        draft["sets"][2]["identity"]["axes"] = {"warm_cool": 9, "quiet_loud": 1}
+        write_draft(cls.work, draft)
+        cls.r = run_brand("build", cls.work, env=env)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(os.path.dirname(cls.tmp), ignore_errors=True)
+
+    def test_capped_summary_keeps_every_set_line_and_the_board_lines(self):
+        out = self.r.stdout
+        self.assertEqual(self.r.returncode, 1, out + self.r.stderr)
+        self.assertIn("... details: sets/X/identity.json audit (--full)", out)  # the cap was hit
+        lines = out.splitlines()
+        for sid, mark in (("A", "✔"), ("B", "✘"), ("C", "✘")):
+            line = next((x for x in lines if x.startswith(sid)), None)
+            self.assertIsNotNone(line, f"set {sid} line cut from:\n{out}")
+            self.assertIn(mark, line)
+        for prefix in ("review: ", "board: ", "warn work.temporary: ", "warn board.set-unreadable: "):
+            self.assertTrue(any(x.startswith(prefix) for x in lines), f"{prefix!r} missing from:\n{out}")
+        self.assertIn("  GATE ", out)  # detail lines are cut to fit, not all dropped
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
 class Exit(unittest.TestCase):
     """`build --json` exits 1 on a gate or a failed board, like the text summary."""
 
@@ -448,7 +497,9 @@ class Exit(unittest.TestCase):
         self.assertIs(json.loads(self.second.stdout)["A"]["built"], True)
 
     def test_json_board_findings_on_success(self):
-        self.assertEqual(build_info(self.first)["board"], {"findings": []})
+        board = build_info(self.first)["board"]
+        self.assertEqual(board["findings"], [])
+        self.assertEqual(sorted(board), ["abs", "findings", "path", "temporary"])
 
     def test_json_reports_no_readable_set(self):
         tmp = tempfile.mkdtemp()

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Webfont Co</title>
+<meta name="theme-color" content="#1a5c8a">
+<style>
+/* Outfit-Variable.woff2: Outfit (OFL-1.1, see OFL-Outfit.txt) from tests/fixtures/fonts, recompressed as WOFF2 */
+@font-face { font-family: "Web Sans"; src: url("Outfit-Variable.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Data Display"; src: url("data:font/woff2;base64,d09GMgABAAAAAA") format("woff2"); }
+:root { --brand: #1a5c8a; --accent: #e8590c; --paper: #fbfaf7; --ink: #1d2320; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Web Sans", Arial, sans-serif; font-size: 17px; line-height: 1.5; }
+header { display: flex; align-items: center; gap: 32px; height: 72px; padding: 0 40px; border-bottom: 1px solid #dcd9d0; background: #ffffff; }
+.logo { font-weight: 700; font-size: 22px; color: var(--brand); text-decoration: none; }
+nav a { color: var(--ink); text-decoration: none; margin-right: 20px; }
+main { max-width: 960px; margin: 0 auto; padding: 56px 40px; }
+h1 { font-family: "Data Display", Georgia, serif; font-size: 48px; line-height: 1.1; margin: 0 0 20px; }
+.btn { display: inline-block; background: var(--brand); color: #ffffff; padding: 14px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; }
+.tag { display: inline-block; background: var(--accent); color: #ffffff; padding: 4px 10px; border-radius: 4px; font-size: 14px; }
+section { margin-top: 40px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+article { background: #ffffff; border: 1px solid #dcd9d0; border-radius: 8px; padding: 20px; }
+article a { color: var(--brand); }
+</style>
+</head>
+<body>
+<header><a class="logo" href="/">Webfont Co</a><nav><a href="/">Shop</a><a href="/">Journal</a><a href="/">About</a></nav></header>
+<main>
+<span class="tag">New season</span>
+<h1>Type that ships with the site</h1>
+<p>Webfont Co sells sturdy notebooks and pens for people who write every day. The pages are set in a web font the
+site serves itself, and the headings use a second face that only exists as an inline data URL.</p>
+<p><a class="btn" href="/">Browse the notebooks</a></p>
+<section>
+<article><h2>Notebooks</h2><p>Dot grid, ruled and plain paper, sewn bindings that open flat. <a href="/">See all</a></p></article>
+<article><h2>Pens</h2><p>Fine liners and fountain pens that do not bleed through the paper. <a href="/">See all</a></p></article>
+<article><h2>Journal</h2><p>Notes on paper weights, inks and the habit of writing by hand. <a href="/">Read</a></p></article>
+</section>
+</main>
+</body>
+</html>
