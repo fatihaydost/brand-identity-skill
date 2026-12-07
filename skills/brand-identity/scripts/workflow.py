@@ -290,7 +290,8 @@ def _fit(text, room):
 
 def next_line(step) -> str:
     """`next: brand.py CMD · read: a.md, b.md · why`, `next: STOP · why` or `next: why`; one line of at most
-    LINE_MAX bytes (the reading list is dropped, then the reason cut, when the line would be longer)."""
+    LINE_MAX bytes (the reading list is dropped, then the reason cut, when the line would be longer). The command is
+    never cut: a command longer than LINE_MAX makes the line longer and drops the rest."""
     one = lambda s: " ".join(str(s).split())  # noqa: E731
     why = one(step.why)
     if step.stop:
@@ -299,7 +300,7 @@ def next_line(step) -> str:
         head = f"next: brand.py {one(step.command)}"
     else:
         head, why = f"next: {why}", ""
-    line = _fit(head, LINE_MAX)
+    line = head if step.command and not step.stop else _fit(head, LINE_MAX)
     if step.read and len((line + SEP + "read: " + ", ".join(step.read)).encode("utf-8")) <= LINE_MAX:
         line += SEP + "read: " + ", ".join(step.read)
     room = LINE_MAX - len((line + SEP).encode("utf-8"))

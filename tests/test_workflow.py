@@ -437,6 +437,20 @@ class NextStep(unittest.TestCase):
                 if step.command:
                     self.assertTrue(line.startswith(f"next: brand.py {step.command}"))
 
+    def test_a_long_command_is_never_cut(self):
+        """Only the reason is cut: a command longer than the line still parses (shlex) and is whole."""
+        work = os.path.join(self.tmp, *["Çalışma Klasörü ğüşıöç"] * 12, "acme co")
+        step = workflow.Step(f"build {shlex.quote(work)} --sets D", ("kit.md",), False, "ş" * 300)
+        line = workflow.next_line(step)
+        self.assertGreater(len(f"next: brand.py {step.command}".encode("utf-8")), 240)
+        self.assertEqual(line, f"next: brand.py {step.command}")
+        self.assertEqual(shlex.split(line.removeprefix("next: brand.py ")), ["build", work, "--sets", "D"])
+        short = workflow.Step(f"build {shlex.quote(work[:80])}", (), False, "ş" * 300)
+        line = workflow.next_line(short)
+        self.assertLessEqual(len(line.encode("utf-8")), 240)
+        self.assertTrue(line.startswith(f"next: brand.py {short.command} · ş"), line)
+        self.assertTrue(line.endswith("…"))
+
     def test_file_names_match_the_commands_that_write_them(self):
         work = os.path.join(self.tmp, "w")
         self.assertEqual(workflow.LOGO_SHEET, logo_audit.SHEET_NAME)
