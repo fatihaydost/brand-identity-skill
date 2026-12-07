@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -470,11 +471,19 @@ class TestBatchCLI(TempCache):
             code = fa.cli_fonts(args)
         return code, out.getvalue(), err.getvalue()
 
+    def sizeless(self, result):
+        """(code, stdout, stderr) with the WOFF2 size estimate as ~N KB: the estimate depends on the installed
+        compressor (brotli version), everything else on the line is pinned."""
+        code, out, err = result
+        self.assertRegex(out, r"type\.web-weight: \w+: ~\d+ KB WOFF2 ")
+        return code, re.sub(r"~\d+ KB WOFF2", "~N KB WOFF2", out), err
+
     def test_single_family_output_is_unchanged(self):
-        self.assertEqual(self.fonts("audit", ARVO, "--langs", "tr"), (1, ARVO_TR, ""))
-        self.assertEqual(self.fonts("audit", ARVO, "--langs", "tr", "--full"),
-                         (1, ARVO_TR_FULL.format(path=ARVO), ""))
-        self.assertEqual(self.fonts("audit", OUTFIT, "--langs", "en", "--numbers"), (0, OUTFIT_EN_NUMBERS, ""))
+        self.assertEqual(self.sizeless(self.fonts("audit", ARVO, "--langs", "tr")), self.sizeless((1, ARVO_TR, "")))
+        self.assertEqual(self.sizeless(self.fonts("audit", ARVO, "--langs", "tr", "--full")),
+                         self.sizeless((1, ARVO_TR_FULL.format(path=ARVO), "")))
+        self.assertEqual(self.sizeless(self.fonts("audit", OUTFIT, "--langs", "en", "--numbers")),
+                         self.sizeless((0, OUTFIT_EN_NUMBERS, "")))
         code, out, _ = self.fonts("audit", ARVO, "--langs", "tr", "--json")
         data = json.loads(out)
         self.assertEqual((code, data["schema"], data["passed"], data["counts"]),
