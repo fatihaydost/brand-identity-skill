@@ -96,7 +96,7 @@ def write_if_changed(path, data) -> bool:
         return False
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:  # the same bytes on every OS
         json.dump(data, fh, indent=1, ensure_ascii=False)
         fh.write("\n")
     os.replace(tmp, path)

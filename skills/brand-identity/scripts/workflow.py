@@ -191,7 +191,7 @@ def note_logo_sheet(work, ids):
     path = os.path.join(work, LOGO_RECORD)
     try:  # a hint for next: without it, the sheet's mtime alone decides
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"marks": sorted(marks)}, fh)
     except OSError:
         pass

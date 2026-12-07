@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
@@ -56,6 +57,15 @@ def kit_line(stdout):
     return [ln for ln in stdout.splitlines() if ln.startswith("kit: ")]
 
 
+def windows_open(real_open):
+    """open() with Windows' text-mode default: a write without newline= turns each "\\n" into "\\r\\n"."""
+    def fake(file, mode="r", *args, **kwargs):
+        if "b" not in mode and set(mode) & set("wax") and len(args) < 4 and kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"
+        return real_open(file, mode, *args, **kwargs)
+    return fake
+
+
 class TestSelectionRecord(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bi-wf-")
@@ -73,6 +83,21 @@ class TestSelectionRecord(unittest.TestCase):
         self.assertFalse(workflow.write_selection(self.work, "B"))
         self.assertTrue(workflow.write_selection(self.work, "A"))
         self.assertEqual(workflow.read_selection(self.work), "A")
+
+    def test_records_are_the_same_bytes_on_windows(self):
+        """selection.json (freshness.write_if_changed: also the kit manifest and build records) and the logo sheet
+        record, written under Windows' text-mode newline: no "\\r" reaches the file."""
+        import builtins
+        with mock.patch("builtins.open", windows_open(builtins.open)):
+            self.assertTrue(workflow.write_selection(self.work, "B"))
+            workflow.note_logo_sheet(self.work, ["A"])
+        for name in (workflow.SELECTION_FILE, workflow.LOGO_RECORD):
+            with open(os.path.join(self.work, name), "rb") as fh:
+                data = fh.read()
+            self.assertNotIn(b"\r", data, name)
+        self.assertTrue(data.startswith(b'{"marks": '), data)  # the logo record was written
+        with open(os.path.join(self.work, workflow.SELECTION_FILE), "rb") as fh:
+            self.assertEqual(fh.read(), b'{\n "schema": "brand-identity/selection@1",\n "set": "B"\n}\n')
 
     def test_broken_or_dangling_record_reads_as_none(self):
         path = os.path.join(self.work, "selection.json")
