@@ -1312,7 +1312,7 @@ class TestSourceDownload(unittest.TestCase):
                 p = sp.source_proposal(self.work, font_extract(outside, page=page_url))
                 self.assertIsNone(p["type"])
                 self.assertEqual(len(p["notes"]), 1)
-        self.assertEqual(os.listdir(self.fonts_dir()), ["NOTICE.txt", "site-body.woff2"])
+        self.assertEqual(sorted(os.listdir(self.fonts_dir())), ["NOTICE.txt", "site-body.woff2"])
 
     @needs_openssl
     def test_tls_is_verified(self):
