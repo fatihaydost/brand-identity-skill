@@ -343,6 +343,31 @@ class SetTextTest(unittest.TestCase):
                                             "B": ident("B", "Tide", differs_by="Softer than A in every part")})
         self.assertEqual(self.ids(found), [("B", "text.other-set")])
 
+    def test_a_letter_counts_only_in_a_set_reference(self):
+        """A brand-name letter ("each A's crossbar") is not a set; a set letter counts in "set A", "A's set",
+        "as in A", "unlike A", "than A" (and Turkish "A seti", "A'daki")."""
+        others = {"A": ident("A", "Harbor"), "C": ident("C", "Night Ride")}
+        for text in ("PEDALKA: each A's crossbar is cut short.", "The bowl of the A stays open.",
+                     "The D's bowl and the E are narrow.", "Letters A to Z, all caps.",
+                     "A crate, a wheel. A plain mark."):
+            with self.subTest(text=text):
+                found = precheck.set_text_findings({**others, "B": ident("B", "Tide", concept=text)})
+                self.assertEqual(found, [], text)
+        for text in ("Unlike set A, the mark is round.", "A's set is greener.", "The same wheel as in A.",
+                     "Unlike A, it is round.", "Bolder than C.", "Sets A and C share the wheel.",
+                     "A setindeki çark.", "A’daki çark."):
+            with self.subTest(text=text):
+                found = precheck.set_text_findings({**others, "B": ident("B", "Tide", concept=text)})
+                self.assertEqual(self.ids(found), [("B", "text.other-set")], text)
+
+    def test_a_set_name_counts_only_as_a_whole_word(self):
+        found = precheck.set_text_findings({"A": ident("A", "Close"),
+                                            "B": ident("B", "Tide", mechanism="A closed counter, enclosed forms.")})
+        self.assertEqual(found, [])
+        found = precheck.set_text_findings({"A": ident("A", "Close"),
+                                            "B": ident("B", "Tide", mechanism="Wider than Close, and warmer.")})
+        self.assertEqual(self.ids(found), [("B", "text.other-set")])
+
     def test_english_article_at_sentence_start_is_not_flagged(self):
         found = precheck.set_text_findings({
             "A": ident("A", "Harbor"), "B": ident("B", "Tide"),

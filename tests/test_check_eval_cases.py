@@ -302,10 +302,18 @@ class SetTextThirdPerson(unittest.TestCase):
         for field in ("mechanism", "differs_by", "concept"):
             for text in ("Your riders carry the crate.", "We suggest a green ground.", "If you like it, keep it.",
                          "Unlike set B, the mark is round.", "The same wheel as in A.", "Bolder than C.",
-                         "A's crate, redrawn.", "It shares B's green.", "Sets A and C share the wheel.",
+                         "A's set, redrawn.", "Unlike B, it is green.", "Sets A and C share the wheel.",
                          "Let's keep the crate."):
                 with self.subTest(field=field, text=text):
                     self.assertTrue(self.found(sets_json(**{field: text})))
+
+    def test_letters_of_the_brand_name_pass(self):
+        """A letter counts only in a set reference, as in precheck's text.other-set (the regression's two false
+        hits): PEDALKA's own letters pass."""
+        for text in ("Each A's crossbar is cut short.", "The D's bowl is narrow.", "The E is narrow.",
+                     "The bowl of the A.", "It shares the K's green.", "Letters P and E are wide."):
+            with self.subTest(text=text):
+                self.assertFalse(self.found(sets_json(concept=text)))
 
     def test_other_fields_are_not_judged(self):
         self.assertIn("You see it on every box.", sets_json())

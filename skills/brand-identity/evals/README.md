@@ -54,9 +54,11 @@ so a failed vote names the point):
   that way: `refresh-type-web-font` checks instead that the set's `components.type.source` is the site's own file
   (`source/fonts/` or `site/fonts/LarkpaperSans.woff2`).
 - **Text and paths**: in `create-no-site-full`, a regex over `mechanism`, `differs_by` and `logo.concept` fails on
-  "you", "your", "we", "our", "us", "let's" and on another set's letter ("set B", "B's", "unlike C", "as in A");
-  an `llm` grader on `sets.json` checks only that no set names another set by its name (a regex cannot know the
-  names a run chooses). The checkpoint must give a board path the user can open.
+  "you", "your", "we", "our", "us", "let's" and on a set letter only in a set reference ("set B", "B's set",
+  "unlike C", "than B", "as in A"), the shapes `text.other-set` uses, so a letter of the brand name ("each A's
+  crossbar", "the E") passes. It reads English only (a Turkish "siz" passes); read the matched text before calling
+  a FAIL a skill failure. An `llm` grader on `sets.json` checks only that no set names another set by its name
+  (a regex cannot know the names a run chooses). The checkpoint must give a board path the user can open.
 - **Turn budget**: `max_turns` is 38 for Create cases (the v1.2 turn criterion), 25 after the checkpoint, so a run
   over budget ends before the checkpoint and fails its graders. The report's `turns` column gives the exact count
   (v1.1 measured mean 40.5); read it there or with `tools/measure_run.py`, it is not graded.

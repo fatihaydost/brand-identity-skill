@@ -42,7 +42,6 @@ _I18N_DIR = os.path.join(os.path.dirname(HERE), "assets", "i18n")
 SCHEMA_GUIDE = os.path.join(os.path.dirname(HERE), "templates", "schema-guide.json")
 SCHEMA_KINDS = ("sets", "identity", "brief")
 _APOSTROPHES = "'\u2019"
-_SENTENCE_START = re.compile(r"(?:^|[.!?:]\s+)$")
 
 
 def _finding(id, component, severity, message, set_id):
@@ -160,19 +159,30 @@ def _alnum(text, i):
     return 0 <= i < len(text) and text[i].isalnum()
 
 
+_LETTER_BEFORE = re.compile(r"(?:\bsets?|\bas in|\bunlike|\bthan|\bvs\.?|\bversus)\s+$", re.I)
+_LETTER_AFTER = re.compile(r"['\u2019]s\s+set\b|\s+seti", re.I)  # "A's set", Turkish "A seti", "A setindeki"
+
+
 def _names_letter(text, letter):
-    """Whether a capital set letter stands alone in text (no letter or digit on either side) and reads as a set:
-    followed by an apostrophe and a letter (A'daki, B\u2019nin), or not at the start of a sentence (an English
-    article "A" opens a sentence)."""
+    """Whether a capital set letter stands alone in text (no letter or digit on either side) in a set reference:
+    after "set", "as in", "unlike", "than", "vs" ("unlike B"), before "'s set" or Turkish "seti" ("A's set",
+    "A setindeki"), or with a Turkish suffix after an apostrophe (A'daki, B\u2019nin). A letter of the brand name
+    ("each A's crossbar", "the E") is not a set."""
     for m in re.finditer(re.escape(letter), text):
         i, j = m.start(), m.end()
         if _alnum(text, i - 1) or _alnum(text, j):
             continue
-        if j + 1 < len(text) and text[j] in _APOSTROPHES and text[j + 1].isalpha():
+        if _LETTER_BEFORE.search(text[:i]) or _LETTER_AFTER.match(text, j):
             return True
-        if not _SENTENCE_START.search(text[:i]):
+        if j + 1 < len(text) and text[j] in _APOSTROPHES and text[j + 1].isalpha() and \
+                not re.match(r"s\b", text[j + 1:]):
             return True
     return False
+
+
+def _names_set(text, name):
+    """Whether a set's name stands in text as a whole word (casefolded): "Close" is not in "closed"."""
+    return re.search(r"(?<![^\W_])" + re.escape(name.casefold()) + r"(?![^\W_])", text.casefold()) is not None
 
 
 def _second_person_lists():
@@ -206,7 +216,7 @@ def _second_person_pattern(words):
 
 def set_text_findings(identities, second_person=None):
     """Warns on each set's text (TEXT_FIELDS), which the user reads alone on that set's card: `text.other-set` when
-    it names another set (its name, 3+ characters, anywhere; its letter where it reads as a set, see _names_letter)
+    it names another set (its name, 3+ characters, as a whole word; its letter in a set reference, see _names_letter)
     and `text.second-person` when it addresses the reader, by the word list of the brand's document language
     (second_person: {language: words}; default: the shipped catalogues' lint.second_person; a language without a
     list is not checked). identities: {set id: identity dict}. Findings carry `set`; never raises on a partial
@@ -224,7 +234,7 @@ def set_text_findings(identities, second_person=None):
             if other == sid:
                 continue
             for path, text in texts.items():
-                if len(name) >= MIN_NAME and name.casefold() != own and name.casefold() in text.casefold():
+                if len(name) >= MIN_NAME and name.casefold() != own and _names_set(text, name):
                     hits.setdefault(path, []).append(f'"{name}"')
                 elif isinstance(other, str) and len(other) == 1 and _names_letter(text, other):
                     hits.setdefault(path, []).append(other)
