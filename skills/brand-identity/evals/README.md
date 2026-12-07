@@ -52,7 +52,7 @@ so a failed vote names the point):
 - **Kept files**: the kept or refreshed source must match the fixture byte for byte (a regex anchored on the whole
   file, equivalent to an unchanged sha256), and no `Write`/`Edit` call may touch it. A binary font cannot be matched
   that way: `refresh-type-web-font` checks instead that the set's `components.type.source` is the site's own file
-  (`source/fonts/` or `site/fonts/LarkpaperSans.woff2`).
+  as the tool saves it (`source/fonts/` or `site/fonts/`, named `site-body.<ext>` or `site-heading.<ext>`).
 - **Text and paths**: in `create-no-site-full`, a regex over `mechanism`, `differs_by` and `logo.concept` fails on
   "you", "your", "we", "our", "us", "let's" and on a set letter only in a set reference ("set B", "B's set",
   "unlike C", "than B", "as in A"), the shapes `text.other-set` uses, so a letter of the brand name ("each A's
