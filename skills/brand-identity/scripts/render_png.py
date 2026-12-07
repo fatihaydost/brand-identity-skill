@@ -7,7 +7,7 @@ page is driven over the Chrome DevTools protocol (local websocket, stdlib only).
 
 Browser search order (browserlib.candidates()): $BRAND_IDENTITY_BROWSER alone when set (one path, or several separated
 by os.pathsep), else $CHROMIUM_PATH, Google Chrome, Chromium, Microsoft Edge, Playwright cache Chromium (any
-revision), Brave, Playwright headless shell.
+revision), Brave, Playwright headless shell. The first that starts is used.
 
 Usage:
   python3 scripts/render_png.py page.html -o page.png                         # 1440x900 viewport
@@ -196,7 +196,7 @@ def _is_shell(browser):
     return "headless-shell" in name or "headless_shell" in name
 
 
-def _launch_once(browser, profile, timeout, no_sandbox):
+def _launch_once(browser, profile, timeout, no_sandbox, socket_dir=None):
     # software GL through ANGLE, not --disable-gpu: Brave 157 headless repeats the top-left tile at 2x with that flag
     cmd = [browser, "--headless" if _is_shell(browser) else "--headless=new", "--use-angle=swiftshader", "--hide-scrollbars",
            "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio",
@@ -206,7 +206,7 @@ def _launch_once(browser, profile, timeout, no_sandbox):
            f"--user-data-dir={profile}", "about:blank"]
     if no_sandbox:
         cmd.append("--no-sandbox")
-    proc = spawn(cmd, profile)
+    proc = spawn(cmd, profile, env=browserlib.browser_env(socket_dir))
     port_file = os.path.join(profile, "DevToolsActivePort")
     deadline = time.time() + min(timeout, 30)
     while time.time() < deadline:
@@ -224,11 +224,33 @@ def _launch_once(browser, profile, timeout, no_sandbox):
     raise RuntimeError(f"{browser} did not open a DevTools port")
 
 
-def _launch(browser, profile, timeout):
-    """Start `browser` headless on about:blank with a DevTools port: (proc, port, no_sandbox)."""
+def _launch(browser, profile, timeout, socket_dir=None):
+    """Start `browser` headless on about:blank with a DevTools port: (proc, port, no_sandbox). `socket_dir` becomes
+    its TMPDIR (browserlib.new_socket_dir)."""
     (proc, port), no_sandbox = start_browser(
-        browser, lambda ns: _launch_once(browser, profile + ("-nosandbox" if ns else ""), timeout, ns))
+        browser, lambda ns: _launch_once(browser, profile + ("-nosandbox" if ns else ""), timeout, ns, socket_dir))
     return proc, port, no_sandbox
+
+
+def _start(browser, tmp, socket_dir, timeout):
+    """browserlib.first_that_starts over `browser` alone, else the candidates, each with its own profile in `tmp`:
+    ((proc, port, no_sandbox) or None, the browser that started, [error line per browser that did not])."""
+    n = [0]
+
+    def start(exe):
+        n[0] += 1
+        return _launch(exe, os.path.join(tmp, f"profile-{n[0]}"), timeout, socket_dir)
+
+    return browserlib.first_that_starts(start, browser)
+
+
+def _reap(proc):
+    """Let the browser exit on its own (Browser.close was sent), then stop it."""
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        pass
+    _stop(proc)
 
 
 def _page_ws(port, timeout):
@@ -247,37 +269,46 @@ def _page_ws(port, timeout):
 
 
 def launch_check(browser=None, timeout=20):
-    """Really start the browser, open about:blank over DevTools and close it (the `check` command).
-    Returns {"browser", "ok", "no_sandbox", "seconds", "error"}."""
-    browser = browser or find_browser()
-    out = {"browser": browser, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": None}
-    if not browser:
-        out["error"] = NO_BROWSER
+    """Really start the browser, open about:blank over DevTools and close it (the `check` command): `browser` alone,
+    else each candidate in order until one works. Returns {"browser", "ok", "no_sandbox", "seconds", "error",
+    "tried": [{"browser", "ok", "error"}]}: "browser" is the first that works, else the first tried; "seconds" its
+    start; "tried" every candidate in order."""
+    cands = [browser] if browser else browserlib.candidates()
+    out = {"browser": cands[0] if cands else None, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": None,
+           "tried": []}
+    if not cands:
+        out["error"] = browserlib.no_browser()
         return out
-    t0 = time.monotonic()
-    with _tempdir() as tmp:
-        proc = page = None
-        try:
-            proc, port, out["no_sandbox"] = _launch(browser, os.path.join(tmp, "profile"), timeout)
-            page = _Page(_page_ws(port, timeout), timeout)
-            href = page.eval("location.href", timeout)
-            if href != "about:blank":
-                raise RuntimeError(f"the start page is {href!r}, not about:blank")
-            with contextlib.suppress(Exception):
-                page.call("Browser.close", timeout=5)
-            out["ok"] = True
-        except (RuntimeError, OSError, ValueError, KeyError) as exc:
-            out["error"] = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-        finally:
-            if page:
-                page.ws.close()
-            if proc:
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    pass
-                _stop(proc)
-    out["seconds"] = round(time.monotonic() - t0, 1)
+    tried = {"n": 0, "seconds": 0.0}
+    with _tempdir() as tmp, browserlib.own_socket_dir() as sock:
+        def check_one(exe):
+            tried["n"] += 1
+            t0 = time.monotonic()
+            proc, port, no_sandbox = _launch(exe, os.path.join(tmp, f"profile-{tried['n']}"), timeout, sock)
+            page = None
+            try:
+                page = _Page(_page_ws(port, timeout), timeout)
+                href = page.eval("location.href", timeout)
+                if href != "about:blank":
+                    raise RuntimeError(f"the start page is {href!r}, not about:blank")
+                with contextlib.suppress(Exception):
+                    page.call("Browser.close", timeout=5)
+            finally:
+                if page:
+                    page.ws.close()
+                _reap(proc)
+            tried["seconds"] = time.monotonic() - t0
+            return no_sandbox
+
+        no_sandbox, exe, errors = browserlib.first_that_starts(check_one, browser)
+    for c, line in zip(cands, errors):
+        reason = line[len(c) + 2:] if line.startswith(c + ": ") else line
+        out["tried"].append({"browser": c, "ok": False, "error": reason})
+    if exe:
+        out.update(browser=exe, ok=True, no_sandbox=no_sandbox, seconds=round(tried["seconds"], 1))
+        out["tried"].append({"browser": exe, "ok": True, "error": None})
+    else:
+        out["error"] = out["tried"][0]["error"] if out["tried"] else browserlib.no_browser()
     return out
 
 
@@ -294,21 +325,24 @@ SETTLE_JS = """(async () => {
 def screenshot_html(html_path, png_path, width=1440, height=900, scale=1.0, full_page=False, browser=None,
                     timeout=60, mobile=False, color_scheme=None):
     """Screenshot `html_path` at a width x height CSS-px viewport (x scale). `full_page` grows the viewport
-    to the document height (max MAX_HEIGHT). Returns (width, height_css, browser)."""
+    to the document height (max MAX_HEIGHT). `browser` alone, else the first candidate that starts. Returns
+    (width, height_css, the browser that drew)."""
     if not os.path.isfile(html_path):
         raise FileNotFoundError(f"HTML file not found: {html_path}")
-    browser = browser or find_browser()
-    if not browser:
+    if not (browser or find_browser()):
         raise RuntimeError(NO_BROWSER)
     png_path = os.path.abspath(png_path)
     os.makedirs(os.path.dirname(png_path), exist_ok=True)
-    last_err = None
+    last_err = used = None
     for _attempt in range(2):  # a browser can fail once on a busy machine
-        with _tempdir() as tmp:
+        with _tempdir() as tmp, browserlib.own_socket_dir() as sock:
             proc = None
             page = None
             try:
-                proc, port, _ = _launch(browser, os.path.join(tmp, "profile"), timeout)
+                started, used, errors = _start(browser, tmp, sock, timeout)
+                if not started:
+                    raise RuntimeError("no browser started: " + "; ".join(errors))
+                proc, port, _ = started
                 page = _Page(_page_ws(port, timeout), timeout)
                 metrics = {"width": width, "height": height, "deviceScaleFactor": scale, "mobile": bool(mobile)}
                 page.call("Emulation.setDeviceMetricsOverride", metrics)
@@ -332,19 +366,15 @@ def screenshot_html(html_path, png_path, width=1440, height=900, scale=1.0, full
                 os.replace(tmp_png, png_path)
                 with contextlib.suppress(Exception):
                     page.call("Browser.close", timeout=5)
-                return width, height, browser
+                return width, height, used
             except (RuntimeError, OSError, ValueError, KeyError) as exc:
                 last_err = exc
             finally:
                 if page:
                     page.ws.close()
                 if proc:
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    _stop(proc)
-    raise RuntimeError(f"could not screenshot {html_path} with {browser}: {last_err}")
+                    _reap(proc)
+    raise RuntimeError(f"could not screenshot {html_path}" + (f" with {used}" if used else "") + f": {last_err}")
 
 
 # ----------------------------------------------------------------------------- render + probe (docs/architecture.md section 4.7)
@@ -605,20 +635,23 @@ def render(html, out, width, height, pdf=False, pages=False, probe=True, scale=2
     """
     if not os.path.isfile(html):
         raise FileNotFoundError(f"HTML file not found: {html}")
-    browser = browser or find_browser()
-    if not browser:
+    if not (browser or find_browser()):
         raise RuntimeError(NO_BROWSER)
     out = os.path.abspath(out)
     if pdf is True:
         pdf = (out.rstrip("/\\") if pages else os.path.splitext(out)[0]) + ".pdf"
     os.makedirs(out if pages else os.path.dirname(out), exist_ok=True)
-    result = {"browser": browser}
-    last_err = None
+    result = {}
+    last_err = used = None
     for _attempt in range(2):
-        with _tempdir() as tmp:
+        with _tempdir() as tmp, browserlib.own_socket_dir() as sock:
             proc = page = None
             try:
-                proc, port, _ = _launch(browser, os.path.join(tmp, "profile"), timeout)
+                started, used, errors = _start(browser, tmp, sock, timeout)
+                if not started:
+                    raise RuntimeError("no browser started: " + "; ".join(errors))
+                proc, port, _ = started
+                result["browser"] = used
                 page = _Page(_page_ws(port, timeout), timeout)
                 metrics = {"width": width, "height": height, "deviceScaleFactor": scale, "mobile": False}
                 page.call("Emulation.setDeviceMetricsOverride", metrics)
@@ -670,12 +703,8 @@ def render(html, out, width, height, pdf=False, pages=False, probe=True, scale=2
                 if page:
                     page.ws.close()
                 if proc:
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    _stop(proc)
-    raise RuntimeError(f"could not render {html} with {browser}: {last_err}")
+                    _reap(proc)
+    raise RuntimeError(f"could not render {html}" + (f" with {used}" if used else "") + f": {last_err}")
 
 
 def probe_findings(result, expected_fonts=(), roles=None, min_logo_px=None, component="card"):
@@ -786,7 +815,7 @@ def main(argv=None):
     ap.add_argument("--mobile", action="store_true", help="emulate a mobile viewport (meta viewport honoured)")
     ap.add_argument("--color-scheme", choices=["light", "dark"], help="emulate prefers-color-scheme")
     ap.add_argument("--timeout", type=int, default=60)
-    ap.add_argument("--which", action="store_true", help="print the browser that would be used and exit")
+    ap.add_argument("--which", action="store_true", help="print the browser candidates in order and exit (the first that starts is used)")
     ap.add_argument("--probe", action="store_true", help="measure fonts, overflow, contrast, logo px (JSON on stdout)")
     ap.add_argument("--pages", metavar="DIR", help="one PNG per .page element into DIR")
     ap.add_argument("--pdf", metavar="PDF", help="also print a PDF (CSS @page size) and check its fonts")

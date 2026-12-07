@@ -359,8 +359,7 @@ def mock_preview(a):
     if missing:
         have = sorted(f[:-5] for f in os.listdir(TEMPLATE_DIR) if f.endswith(".html")) if os.path.isdir(TEMPLATE_DIR) else []
         fail(f"mock template(s) not found: {', '.join(missing)} in {TEMPLATE_DIR} (available: {', '.join(have) or 'none'})", 2)
-    browser = render_png.find_browser()
-    if not browser:
+    if not render_png.find_browser():
         fail(render_png.NO_BROWSER, 3)
     logo = read_logo(a.logo)
     copy = load_copy(a.copy)
@@ -410,19 +409,19 @@ def mock_preview(a):
 
     def run(job):
         page, png, spec = job
-        render_png.screenshot_html(page, png, spec["width"], spec["height"], spec["scale"], mobile=spec["mobile"],
-                                   browser=browser)
-        return png
+        return render_png.screenshot_html(page, png, spec["width"], spec["height"], spec["scale"],
+                                          mobile=spec["mobile"])[2]
 
-    log(f"mock: rendering {len(jobs)} screenshots with {browser}")
-    errors = []
+    errors, used = [], set()
     with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 2))) as ex:
         futs = [ex.submit(run, j) for j in jobs]
         for f, j in zip(futs, jobs):
             try:
-                f.result()
+                used.add(f.result())
             except Exception as exc:  # keep going; report all failures at the end
                 errors.append(f"{os.path.basename(j[1])}: {exc}")
+    if used:
+        log(f"mock: rendered {len(jobs) - len(errors)} screenshots with {', '.join(sorted(used))}")
     if errors:
         fail("some mock renders failed:\n  " + "\n  ".join(errors))
     return {"source": "mock", "url": None, "templates": templates, "brandName": a.brand_name, "tagline": a.tagline,
@@ -1130,8 +1129,7 @@ def _apply_live(args, work, url, dirs):
 
 def _apply_mock(args, work, templates, dirs):
     out = os.path.join(work, "site")
-    browser = render_png.find_browser()
-    if not browser:
+    if not render_png.find_browser():
         fail(render_png.NO_BROWSER, 3)
     missing = [t for t in templates if not os.path.isfile(os.path.join(TEMPLATE_DIR, f"{t}.html"))]
     if missing:
@@ -1180,8 +1178,7 @@ def _apply_mock(args, work, templates, dirs):
 
     def run(job):
         page, png, spec = job
-        render_png.screenshot_html(page, png, spec["width"], spec["height"], spec["scale"], mobile=spec["mobile"],
-                                   browser=browser)
+        render_png.screenshot_html(page, png, spec["width"], spec["height"], spec["scale"], mobile=spec["mobile"])
 
     errors = []
     with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 2))) as ex:

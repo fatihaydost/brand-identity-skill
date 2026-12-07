@@ -130,6 +130,10 @@ class JsonWithBrowser(JsonRows, unittest.TestCase):
             (["site", "apply", self.work, "mock:landing"], ("action", "path", "gates")),
             (["critique", "--palette", os.path.join(self.work, "sets", "A", "palette.json")], ("findings",)),
         ])
+        code, out, _err = in_process("check", "--json")
+        browser = json.loads(out)["browser"]
+        self.assertIn("tried", browser)
+        self.assertEqual(browser["tried"][-1], {"browser": browser["browser"], "ok": True, "error": None})
         code, out, _err = in_process("logos", self.work, "--json")
         sets = json.loads(out)["sets"]
         self.assertEqual(sorted(sets), ["A", "B"])

@@ -1381,14 +1381,9 @@ def cmd_check():
             import shutil
             shutil.rmtree(out, ignore_errors=True)
     else:
-        info["browserError"] = "; ".join(errors) or render_png_no_browser()
+        info["browserError"] = "; ".join(errors) or browserlib.no_browser()
     info["ok"] = bool(info["pythonOk"] and info["engineOk"] and info.get("browser") and (info.get("selfTest") or {}).get("ok"))
     return info
-
-
-def render_png_no_browser():
-    import render_png
-    return render_png.NO_BROWSER
 
 
 # ----------------------------------------------------------------------------- compact summaries (what the agent reads)
@@ -1580,8 +1575,12 @@ def main(argv=None):
                 "logo downloads are still verified")
         browser, errors = browserlib.launch()
         if not browser:
-            raise Die("no usable Chromium-based browser.\nTried:\n  " + ("\n  ".join(errors) or "(none found)") +
-                      "\nInstall Chrome or Chromium, or set BRAND_IDENTITY_BROWSER=/path/to/chrome.\n" + NO_SITE_FALLBACK, 4)
+            if not errors:
+                raise Die(browserlib.no_browser() + "\n" + NO_SITE_FALLBACK, 4)
+            fix = ("point BRAND_IDENTITY_BROWSER at a browser that starts" if browserlib.pinned()
+                   else "set BRAND_IDENTITY_BROWSER=/path/to/chrome")
+            raise Die("no usable Chromium-based browser.\nTried:\n  " + "\n  ".join(errors) +
+                      f"\nInstall Chrome or Chromium, or {fix}.\n" + NO_SITE_FALLBACK, 4)
         S = Session(browser, ignore_cert_errors=ignore)
         if a.get("verbose"):
             log(f"browser: {browser.executable} ({browser.version}), DevTools protocol driver")

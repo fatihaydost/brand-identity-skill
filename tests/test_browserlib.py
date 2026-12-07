@@ -46,10 +46,10 @@ class _Tmp(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def discovery(self):
-        """A Linux machine with only these browsers: brave, chromium and google-chrome on PATH, a Playwright Chromium
-        and headless shell (revision 1200) in PLAYWRIGHT_BROWSERS_PATH, an empty default cache."""
+        """A Linux machine with only these browsers: brave, chromium, google-chrome and microsoft-edge on PATH, a
+        Playwright Chromium and headless shell (revision 1200) in PLAYWRIGHT_BROWSERS_PATH, an empty default cache."""
         bin_dir = os.path.join(self.tmp, "bin")
-        made = {n: self.fake("bin", n) for n in ("brave", "chromium", "google-chrome")}
+        made = {n: self.fake("bin", n) for n in ("brave", "chromium", "google-chrome", "microsoft-edge")}
         made["pw"] = self.fake("pw", "chromium-1200", "chrome-linux", "chrome")
         made["shell"] = self.fake("pw", "chromium_headless_shell-1200", "chrome-linux", "chrome-headless-shell")
         os.makedirs(os.path.join(self.tmp, "xdg"))
@@ -66,6 +66,9 @@ class Candidates(_Tmp):
         self.env(BRAND_IDENTITY_BROWSER=a + os.pathsep + b)
         self.assertEqual(browserlib.candidates(), [a, b])
         self.assertTrue(browserlib.pinned())
+        self.env(BRAND_IDENTITY_BROWSER="  ", CHROMIUM_PATH=a)  # a blank value is no value
+        self.assertFalse(browserlib.pinned())
+        self.assertEqual(browserlib.candidates()[:1], [a])
 
     def test_env_naming_no_existing_file_is_empty_and_says_so(self):
         missing = os.path.join(self.tmp, "missing", "chrome")
@@ -81,7 +84,8 @@ class Candidates(_Tmp):
         made, values = self.discovery()
         self.env(**values)
         self.assertEqual(browserlib.candidates(),
-                         [made["google-chrome"], made["chromium"], made["pw"], made["brave"], made["shell"]])
+                         [made["google-chrome"], made["chromium"], made["microsoft-edge"], made["pw"], made["brave"],
+                          made["shell"]])
         self.assertFalse(browserlib.pinned())
 
     @linux_only
@@ -90,7 +94,8 @@ class Candidates(_Tmp):
         hint = self.fake("hint", "chrome")
         self.env(CHROMIUM_PATH=hint, **values)
         self.assertEqual(browserlib.candidates(),
-                         [hint, made["google-chrome"], made["chromium"], made["pw"], made["brave"], made["shell"]])
+                         [hint, made["google-chrome"], made["chromium"], made["microsoft-edge"], made["pw"],
+                          made["brave"], made["shell"]])
         self.assertFalse(browserlib.pinned())
         pinned = self.fake("pinned", "chrome")
         self.env(CHROMIUM_PATH=hint, BRAND_IDENTITY_BROWSER=pinned, **values)
@@ -122,6 +127,16 @@ class Candidates(_Tmp):
         site_list = json.loads(check.stdout)["browsers"]
         self.assertEqual(render_list, listed)
         self.assertEqual(site_list, render_list)
+
+
+class NextCandidate(_Tmp):
+    def test_next_skips_the_dead_and_ends_with_none(self):
+        a, b, c = self.fake("a", "chrome"), self.fake("b", "chrome"), self.fake("c", "chrome")
+        self.env(BRAND_IDENTITY_BROWSER=os.pathsep.join([a, b, c]))
+        with mock.patch.object(browserlib, "_DEAD", {os.path.realpath(b): f"{b}: exited"}, create=True):
+            self.assertEqual(browserlib.next_candidate(a), c)
+            self.assertIsNone(browserlib.next_candidate(c))
+            self.assertIsNone(browserlib.next_candidate(self.fake("elsewhere", "chrome")))
 
 
 class Imports(unittest.TestCase):

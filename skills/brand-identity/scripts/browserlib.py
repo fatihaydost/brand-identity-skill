@@ -5,7 +5,11 @@ render_png.
   candidates()        the one browser list of the render path and the site tool: BRAND_IDENTITY_BROWSER (the whole
                       list when set), else CHROMIUM_PATH and discovery (Chrome, Chromium, Edge, Playwright Chromium,
                       Brave, Playwright headless shell)
+  first_that_starts() the one candidate loop: each candidate in order until one starts, one error line per candidate;
+                      one that exited during start-up is not started again in this process (StartupExit)
   start_browser()     a start with the sandbox, again with --no-sandbox when the browser exits during start-up
+  socket_base()       where the browser's own short TMPDIR folder goes (POSIX): its SingletonSocket path must fit the
+                      104-byte Unix socket path of macOS
 
 The driver does what the former Node tool got from playwright-core, with the same Chrome settings, so the pages
 render and measure the same way:
@@ -170,8 +174,9 @@ def browser_hidden():
 
 
 def pinned():
-    """True when BRAND_IDENTITY_BROWSER is set: its paths are then the whole candidate list (no discovery)."""
-    return bool(os.environ.get("BRAND_IDENTITY_BROWSER"))
+    """True when BRAND_IDENTITY_BROWSER is set (a blank value is unset): its paths are then the whole candidate list
+    (no discovery)."""
+    return bool(os.environ.get("BRAND_IDENTITY_BROWSER", "").strip())
 
 
 def candidates():
@@ -242,6 +247,8 @@ class StartupExit(RuntimeError):
 
 
 _NO_SANDBOX = set()  # real paths of browsers that started only with --no-sandbox in this process
+_DEAD = {}  # real path -> its error line: browsers that exited during start-up in this process (not started again)
+LAUNCHES = []  # every browser process started in this process (its path; the --no-sandbox retry is not counted)
 
 # Localhost DevTools requests never go through a proxy: urlopen() follows HTTP_PROXY and, on Windows, the system
 # proxy in the registry, which does not bypass 127.0.0.1 unless NO_PROXY names it.
@@ -269,6 +276,7 @@ def start_browser(browser, start):
     more with --no-sandbox and remember that for this browser. `start` raises StartupExit for an early exit and
     cleans up after itself."""
     no_sandbox = _no_sandbox_first(browser)
+    LAUNCHES.append(browser)
     try:
         return start(no_sandbox), no_sandbox
     except StartupExit as first:
@@ -280,6 +288,110 @@ def start_browser(browser, start):
             raise StartupExit(f"{first}; with --no-sandbox: {second}") from None
     _NO_SANDBOX.add(os.path.realpath(browser))
     return result, True
+
+
+def first_that_starts(start, executable=None):
+    """Call start(candidate) for `executable` alone, else for each of candidates() in order, until one returns.
+    Returns (its result or None, the candidate or None, [one "path: reason" line per candidate that did not start]).
+
+    A candidate that exits during start-up (StartupExit) is dead for the rest of this process: it is not started
+    again, its line is reported again. A time-out or any other error is not remembered (the next call tries it)."""
+    errors = []
+    for exe in ([executable] if executable else candidates()):
+        real = os.path.realpath(exe)
+        if real in _DEAD:
+            errors.append(_DEAD[real])
+            continue
+        try:
+            return start(exe), exe, errors
+        except (RuntimeError, OSError, ValueError, KeyError) as exc:  # StartupExit and CDPError are RuntimeErrors
+            line = f"{exe}: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}"
+            if isinstance(exc, StartupExit):
+                _DEAD[real] = line
+            errors.append(line)
+    return None, None, errors
+
+
+def next_candidate(executable):
+    """The first candidate after `executable` in candidates() that is not dead in this process, else None."""
+    cands = candidates()
+    reals = [os.path.realpath(c) for c in cands]
+    real = os.path.realpath(executable)
+    if real not in reals:
+        return None
+    i = reals.index(real) + 1
+    return next((c for c, r in zip(cands[i:], reals[i:]) if r not in _DEAD), None)
+
+
+# The browser's TMPDIR on POSIX is a folder of our own (bi-sock-XXXXXXXX), where it makes the folder of its process
+# singleton socket: <prefix>XXXXXX/SingletonSocket. A Unix socket path has 104 bytes on macOS (108 on Linux), the
+# final NUL included. Prefixes measured on Linux (2026-12-07): Google Chrome 158 com.google.Chrome., Chromium and Brave
+# org.chromium.Chromium.; the headless shell makes no socket; Edge was not measured (com.microsoft.Edge. is shorter).
+SOCKET_PREFIXES = ("com.google.Chrome.", "org.chromium.Chromium.")
+SOCKET_PATH_MAX = 103
+SOCKET_BASES = ("/tmp", "/var/tmp")  # tried after the default temp folder, before the user cache
+
+
+def _user_cache():
+    if sys.platform == "darwin":
+        return str(Path.home() / "Library" / "Caches")
+    return os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+
+
+def _socket_bases(default=None):
+    out = []
+    for b in (default or tempfile.gettempdir(), *SOCKET_BASES, _user_cache()):
+        b = os.path.abspath(b) if b else None
+        if b and b not in out:
+            out.append(b)
+    return out
+
+
+def _socket_fits(base):
+    longest = max(len(p) for p in SOCKET_PREFIXES) + len("XXXXXX")
+    path = os.path.join(base, "bi-sock-" + "X" * 8, "X" * longest, "SingletonSocket")
+    return len(os.fsencode(path)) <= SOCKET_PATH_MAX
+
+
+def socket_base(default=None):
+    """The folder for the browser's own socket folder: `default` (the temp folder when None) if it is writable and
+    short enough for the longest prefix, else /tmp, /var/tmp, the user cache; None when none is."""
+    for b in _socket_bases(default):
+        if os.path.isdir(b) and os.access(b, os.W_OK | os.X_OK) and _socket_fits(b):
+            return b
+    return None
+
+
+def no_socket_base():
+    """`check`'s line when no folder is short enough for the browser's socket (POSIX), else None."""
+    if os.name != "posix" or socket_base():
+        return None
+    return (f"No directory is short enough for the browser's socket (tried {', '.join(_socket_bases())}); "
+            "set TMPDIR to a short writable path.")
+
+
+def new_socket_dir():
+    """POSIX: a new folder (0700) for the browser's TMPDIR, in socket_base() (the temp folder when none fits). The
+    caller removes it after the browser. Windows: None (no Unix socket there)."""
+    if os.name != "posix":
+        return None
+    return tempfile.mkdtemp(prefix="bi-sock-", dir=socket_base())
+
+
+@contextlib.contextmanager
+def own_socket_dir():
+    """new_socket_dir() for the length of a with block."""
+    path = new_socket_dir()
+    try:
+        yield path
+    finally:
+        if path:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def browser_env(socket_dir):
+    """The browser's environment: ours with TMPDIR=socket_dir (None: inherit ours)."""
+    return None if socket_dir is None else dict(os.environ, TMPDIR=socket_dir)
 
 
 def stderr_log(profile):
@@ -875,11 +987,13 @@ class Browser:
     """A launched Chromium-based browser. On Linux and macOS it is driven over --remote-debugging-pipe with
     Playwright's command line (one client); on Windows over the websocket port, where any number of clients
     (one websocket each) can attach. Threads need a client each (Connection is single-threaded).
-    The sandbox is on unless the browser only starts without it (`no_sandbox`, see start_browser)."""
+    The sandbox is on unless the browser only starts without it (`no_sandbox`, see start_browser). On POSIX its
+    TMPDIR is `socket_dir`, a short folder of its own (new_socket_dir), removed by close() with the profile."""
 
     def __init__(self, executable, timeout=60, pipe=None):
         self.executable = executable
         self._tmp = tempfile.mkdtemp(prefix="bi-site-")
+        self.socket_dir = None
         if pipe is None:  # BRAND_IDENTITY_CDP=websocket runs the Windows transport anywhere (tests, diagnosis)
             pipe = os.name == "posix" and os.environ.get("BRAND_IDENTITY_CDP", "").strip().lower() != "websocket"
         self.pipe = pipe
@@ -890,6 +1004,7 @@ class Browser:
         self.proc = self.main = None
         self._attempt = 0
         try:
+            self.socket_dir = new_socket_dir()  # the browser's TMPDIR, removed by close()
             _, self.no_sandbox = start_browser(executable, lambda ns: self._start(ns, timeout))
         except BaseException:
             self.close()
@@ -907,10 +1022,10 @@ class Browser:
             else:
                 # the browser socket path is line 2 of DevToolsActivePort: no HTTP request (and no proxy) involved
                 self.proc = spawn([self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}",
-                                              "--remote-debugging-port=0", "about:blank"], profile)
+                                   "--remote-debugging-port=0", "about:blank"], profile, env=browser_env(self.socket_dir))
                 port, path = self._port(profile, timeout)
                 self.ws_url = f"ws://127.0.0.1:{port}{path}"
-            self.main = self.client()
+            self.main = self.client(timeout)
             info = self.main.conn.call("Browser.getVersion", timeout=timeout)
         except Exception as exc:
             gone = False
@@ -943,7 +1058,7 @@ class Browser:
         cmd = [self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}", "--remote-debugging-pipe",
                "--no-startup-window"]
         try:
-            self.proc = spawn(cmd, profile, preexec_fn=fds, close_fds=False)
+            self.proc = spawn(cmd, profile, preexec_fn=fds, close_fds=False, env=browser_env(self.socket_dir))
         except BaseException:
             for fd in (to_chrome_w, from_chrome_r):
                 os.close(fd)
@@ -975,11 +1090,11 @@ class Browser:
         with self.lock:
             return {t for t, c in self.created.items() if c is not client}
 
-    def client(self):
+    def client(self, timeout=60):
         """A new client. Over the pipe there is exactly one; use another Browser for parallel work."""
         if self.pipe and self.clients:
             raise CDPError("a pipe-driven browser has a single client")
-        c = Client(self)
+        c = Client(self, timeout)
         self.clients.append(c)
         return c
 
@@ -1012,7 +1127,8 @@ class Browser:
 
     def close(self):
         self._shutdown()
-        import shutil
+        if self.socket_dir:
+            shutil.rmtree(self.socket_dir, ignore_errors=True)
         for _ in range(10):
             shutil.rmtree(self._tmp, ignore_errors=True)
             if not os.path.exists(self._tmp):
@@ -1030,13 +1146,14 @@ class Client:
     has let it go. So a client must keep reading its socket while other clients work (`idle`), or be closed
     (`close`): a client nobody pumps stalls every later page of the other clients (page.goto times out)."""
 
-    def __init__(self, browser):
+    def __init__(self, browser, timeout=60):
         self.browser = browser
         self.conn = Connection(browser._transport if browser.pipe else browser.ws_url)
         self.attached = {}   # target id -> session id
         self.mine = set()    # target ids this client created
         self.conn.on("Target.attachedToTarget", self._on_attached)
-        self.conn.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True})
+        self.conn.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True},
+                       timeout=timeout)
 
     def _on_attached(self, p, _session):
         info, sid = p.get("targetInfo") or {}, p.get("sessionId")
@@ -1091,16 +1208,11 @@ class Client:
         return page
 
 
-def launch(executable=None):
-    """Launch the first browser that starts: `executable`, else candidates(). Returns (Browser or None,
-    [error per browser tried])."""
-    errors = []
-    for exe in ([executable] if executable else candidates()):
-        try:
-            return Browser(exe), errors
-        except (CDPError, StartupExit, OSError, ValueError, KeyError) as exc:
-            errors.append(f"{exe}: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}")
-    return None, errors
+def launch(executable=None, timeout=60):
+    """Launch the first browser that starts: `executable` alone, else candidates() in order (first_that_starts).
+    Returns (Browser or None, [error line per browser that did not start])."""
+    browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, timeout), executable)
+    return browser, errors
 
 
 # ----------------------------------------------------------------------------- frames and network idle

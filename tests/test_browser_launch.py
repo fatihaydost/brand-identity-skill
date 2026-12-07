@@ -1,8 +1,10 @@
 """Browser start-up shared by render_png.py and browserlib.py: the --no-sandbox fallback, proxy-free localhost DevTools
-calls, no --remote-allow-origins, the real start in `brand.py check`, and no orphaned browser when site_palette.py is
-interrupted. Everything here needs a Chromium-based browser and is skipped without one.
+calls, no --remote-allow-origins, the real start in `brand.py check`, no orphaned browser when site_palette.py is
+interrupted, the fallback inside the candidate list, the browser's own short socket folder and `check` reporting every
+candidate it tried. Most of it needs a Chromium-based browser and is skipped without one.
 """
 import base64
+import json
 import os
 import shutil
 import socket
@@ -18,15 +20,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import browserlib  # noqa: E402
 import render_png as rp  # noqa: E402
+from test_site_tools import make_set  # noqa: E402
 
 BROWSER = rp.find_browser()
 needs_browser = unittest.skipUnless(BROWSER, "no Chromium-based browser found")
 posix_only = unittest.skipIf(os.name == "nt", "the fake browser is a shell script")
 
+BRAND = os.path.join(SCRIPTS, "brand.py")
 PAGE = "<!doctype html><html><body style='margin:0;background:#c2410c'></body></html>"
 SANDBOX_MSG = "[1:1:ERROR:zygote_host_impl_linux.cc(129)] No usable sandbox! you can try using --no-sandbox."
+SOCKET_BAN = ("[1:1:ERROR:process_singleton_posix.cc(1051)] process_singleton_posix.cc: socket() failed: "
+              "Operation not permitted (1)")
 
 
 class _Tmp(unittest.TestCase):
@@ -227,6 +234,255 @@ class CheckStartsTheBrowser(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn(f"[--] browser: {fake} does not start", r.stdout)
         self.assertIn("BRAND_IDENTITY_BROWSER", r.stdout)
+
+
+class _Start(_Tmp):
+    """A clean start-up state per test: no browser variables, no candidate counted dead by an earlier test."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(browserlib, "_DEAD", {}, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def env(self, **values):
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_BROWSER", "CHROMIUM_PATH")}
+        env.update(values)
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return env
+
+    def pin(self, *browsers):
+        return self.env(BRAND_IDENTITY_BROWSER=os.pathsep.join(browsers))
+
+    def dead(self, name="dead-chrome", line="broken"):
+        """Exits during start-up, with and without the sandbox (a library missing, a socket ban, ...)."""
+        return self.fake(name, f'echo "{line}" >&2\nexit 3\n')
+
+    def long_dir(self, size=91):
+        """A folder whose absolute path is `size` bytes long, with spaces and Turkish letters in it."""
+        stem = os.path.join(self.tmp, "uzun klasör çğış ")
+        pad = size - len(os.fsencode(stem))
+        path = stem + "x" * pad
+        self.assertEqual(len(os.fsencode(path)), size)
+        os.makedirs(path)
+        return path
+
+
+@needs_browser
+@posix_only
+class Fallback(_Start):
+    """A candidate that does not start hands over to the next one in the same list; a pinned list never falls back to
+    discovery; a candidate that exited during start-up is not started again in this process, a slow one is."""
+
+    def test_dead_candidate_in_the_list_second_starts(self):
+        dead = self.dead()
+        env = self.pin(dead, BROWSER)
+        b, errors = browserlib.launch()
+        try:
+            self.assertIsNotNone(b, errors)
+            self.assertEqual(b.executable, BROWSER)
+        finally:
+            if b:
+                b.close()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(dead, errors[0])
+        out = os.path.join(self.tmp, "page.png")
+        r = rp.render(self.html, out, 64, 48, probe=False, scale=1, timeout=30)
+        self.assertEqual(r["browser"], BROWSER)
+        self.assertEqual(rp.png_size(out), (64, 48))
+        work = os.path.join(self.tmp, "work")
+        make_set(work)
+        p = subprocess.run([sys.executable, BRAND, "site", "apply", work, "mock"], capture_output=True, text=True,
+                           encoding="utf-8", env=env, stdin=subprocess.DEVNULL, timeout=600)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        with open(os.path.join(work, "site", "apply.json"), encoding="utf-8") as fh:
+            shots = json.load(fh)["sets"]["A"]["shots"]
+        self.assertTrue(shots)
+        for rel in shots.values():
+            self.assertTrue(os.path.isfile(os.path.join(work, rel)), rel)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "PATH and the Playwright cache layout of Linux")
+    def test_discovery_falls_through(self):
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_dir)
+        os.makedirs(os.path.join(self.tmp, "xdg"))
+        dead = self.fake(os.path.join("bin", "google-chrome"), "exit 3\n")
+        real = self.fake(os.path.join("bin", "chromium"), f'PATH="{os.environ["PATH"]}" exec "{BROWSER}" "$@"\n')
+        self.env(PATH=bin_dir, PLAYWRIGHT_BROWSERS_PATH=os.path.join(self.tmp, "pw"),
+                 XDG_CACHE_HOME=os.path.join(self.tmp, "xdg"))
+        self.assertEqual(browserlib.candidates(), [dead, real])
+        b, errors = browserlib.launch()
+        try:
+            self.assertIsNotNone(b, errors)
+            self.assertEqual(b.executable, real)
+        finally:
+            if b:
+                b.close()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(dead, errors[0])
+
+    def test_single_pinned_browser_has_no_fallback(self):
+        dead = self.dead()
+        self.pin(dead)
+        b, errors = browserlib.launch()
+        self.assertIsNone(b)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(dead, errors[0])
+
+    def test_dead_candidate_is_tried_once_per_process(self):
+        dead = self.dead()
+        self.pin(dead, BROWSER)
+        for name in ("one.png", "two.png"):
+            r = rp.render(self.html, os.path.join(self.tmp, name), 64, 48, probe=False, scale=1, timeout=30)
+            self.assertEqual(r["browser"], BROWSER)
+        calls = self.calls(dead)
+        self.assertEqual(len(calls), 2, calls)
+        self.assertIn("--no-sandbox", calls[1].split())
+
+    def test_timed_out_candidate_is_tried_again(self):
+        slow = self.fake("slow-chrome", "exec sleep 30\n")
+        self.pin(slow)
+        for n in (1, 2):
+            b, errors = browserlib.launch(timeout=1)
+            self.assertIsNone(b)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertEqual(len(self.calls(slow)), n)
+
+    def test_explicit_executable_has_no_fallback(self):
+        dead = self.dead()
+        self.pin(dead, BROWSER)
+        b, errors = browserlib.launch(dead)
+        self.assertIsNone(b)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(dead, errors[0])
+
+
+@posix_only
+class SocketPath(_Start):
+    """The browser's TMPDIR is a short folder of our own (its SingletonSocket must fit the 104-byte socket path of
+    macOS), made per start and removed with the browser."""
+
+    def private_tmpdir(self, path):
+        patcher = mock.patch.object(tempfile, "tempdir", path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.env(TMPDIR=path)
+
+    @needs_browser
+    def test_long_tmpdir_with_spaces_and_non_ascii_starts(self):
+        long = self.long_dir(91)
+        self.private_tmpdir(long)
+        r = rp.launch_check()
+        self.assertTrue(r["ok"], r)
+        out = os.path.join(long, "page.png")
+        rp.render(self.html, out, 64, 48, probe=False, scale=1, timeout=30)
+        self.assertEqual(rp.png_size(out), (64, 48))
+        b, errors = browserlib.launch()
+        self.assertIsNotNone(b, errors)
+        sock, profile = b.socket_dir, b._tmp
+        try:
+            self.assertFalse(sock.startswith(long), sock)
+            self.assertTrue(os.path.isdir(sock))
+        finally:
+            b.close()
+        self.assertFalse(os.path.exists(sock))
+        self.assertFalse(os.path.exists(profile))
+        self.assertEqual([n for n in os.listdir(long) if n.startswith("bi-")], [])
+
+    @needs_browser
+    def test_socket_dir_is_ours_and_removed(self):
+        short = tempfile.mkdtemp(prefix="bi-t-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, short, True)
+        self.private_tmpdir(short)
+        b, errors = browserlib.launch()
+        self.assertIsNotNone(b, errors)
+        try:
+            self.assertEqual(os.path.dirname(b.socket_dir), short)
+            self.assertTrue(os.path.basename(b.socket_dir).startswith("bi-sock-"))
+        finally:
+            b.close()
+        self.assertEqual(os.listdir(short), [])
+
+    def short_dir(self, size):
+        """A new folder in /tmp whose path is `size` bytes long."""
+        stem = tempfile.mkdtemp(prefix="bi-b-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, stem, True)
+        path = os.path.join(stem, "y" * (size - len(stem) - 1))
+        os.makedirs(path)
+        self.assertEqual(len(os.fsencode(path)), size)
+        return path
+
+    def test_budget_uses_the_longest_prefix(self):
+        # base + /bi-sock-XXXXXXXX + /<prefix>XXXXXX + /SingletonSocket within 103 bytes: Chrome's prefix
+        # (com.google.Chrome.) fits up to a 45-byte base, Chromium's and Brave's (org.chromium.Chromium.) up to 41
+        fits = self.short_dir(41)
+        self.assertEqual(browserlib.socket_base(fits), fits)
+        chrome_only = self.short_dir(43)
+        base = browserlib.socket_base(chrome_only)
+        self.assertNotEqual(base, chrome_only)
+        self.assertIsNotNone(base)
+
+    @unittest.skipIf(os.name != "nt" and os.geteuid() == 0, "root writes anywhere")
+    def test_base_must_be_writable(self):
+        locked = self.short_dir(30)
+        os.chmod(locked, 0o500)
+        self.addCleanup(os.chmod, locked, 0o700)
+        base = browserlib.socket_base(locked)
+        self.assertNotEqual(base, locked)
+        self.assertIsNotNone(base)
+
+    def test_no_base_fits_is_reported_by_check(self):
+        import brand
+        long = self.long_dir(91)
+        self.private_tmpdir(long)
+        self.pin(self.dead())
+        for name, value in (("SOCKET_BASES", (long,)), ("_user_cache", lambda: long)):
+            patcher = mock.patch.object(browserlib, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.assertIsNone(browserlib.socket_base())
+        line, r = brand._browser_line()
+        self.assertFalse(r["ok"])
+        self.assertIn(f"No directory is short enough for the browser's socket (tried {long}); set TMPDIR to a short "
+                      "writable path.", line)
+
+
+@posix_only
+class Check(_Start):
+    """`brand.py check` starts the candidates in order and reports every one it tried."""
+
+    def check(self, *argv, env):
+        return subprocess.run([sys.executable, BRAND, "check", *argv], capture_output=True, text=True,
+                              encoding="utf-8", env=env, stdin=subprocess.DEVNULL, timeout=300)
+
+    @needs_browser
+    def test_every_candidate_tried_is_reported(self):
+        one, two = self.dead("one-chrome"), self.dead("two-chrome")
+        env = self.pin(one, two, BROWSER)
+        r = self.check("--json", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(r.stdout)
+        self.assertTrue(data["browser"]["ok"])
+        self.assertEqual(data["browser"]["browser"], BROWSER)
+        tried = data["browser"]["tried"]
+        self.assertEqual([t["browser"] for t in tried], [one, two, BROWSER])
+        self.assertEqual([t["ok"] for t in tried], [False, False, True])
+        self.assertIn("broken", tried[0]["error"])
+        self.assertIsNone(tried[2]["error"])
+        lines = [ln for ln in r.stderr.splitlines() if ln.startswith("[") and "browser" in ln]
+        self.assertEqual([ln[:4] for ln in lines], ["[--]", "[--]", "[ok]"], r.stderr)
+        self.assertIn(f"[--] browser: {one} does not start: ", lines[0])
+        self.assertIn(f"[--] browser: {two} does not start: ", lines[1])
+
+    def test_socket_ban_names_the_headless_shell(self):
+        env = self.pin(self.dead("one-chrome", SOCKET_BAN), self.dead("two-chrome", SOCKET_BAN))
+        r = self.check(env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("This environment forbids the Unix socket Chrome needs. A Chromium headless shell starts "
+                      "without it: set BRAND_IDENTITY_BROWSER to one (Playwright installs it as "
+                      "chromium_headless_shell).", r.stdout)
 
 
 class NoBrowserSwitch(unittest.TestCase):
