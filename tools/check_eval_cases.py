@@ -263,7 +263,7 @@ def check_case(case, scaffold):
         graders.append((grader, settings))
         for match in (settings.get("input_match"), (settings.get("before") or {}).get("input_match"),
                       (settings.get("after") or {}).get("input_match")):
-            if isinstance(match, str) and "brand\\.py" in match and brand_tail(match) is None:
+            if isinstance(match, str) and re.search(r"brand\W{0,4}py", match) and brand_tail(match) is None:
                 problems.append(f"graders/{grader}: a brand.py input_match must accept the function, alias and "
                                 "variable call forms (brand_call in tools/check_eval_cases.py)")
         if settings.get("type") == "llm" and (not llm_focus_ok(settings.get("focus")) or settings.get("weight") != 1):

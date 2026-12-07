@@ -65,6 +65,16 @@ def direct_only_brand_call(evals):
          cec.brand_call(r"build\b"), r"brand\.py\W{0,3}\s+build\b")
 
 
+def unescaped_brand_call(evals):
+    edit(os.path.join(evals, "create-site-keep-logo", "graders", "build-ran.md"),
+         cec.brand_call(r"build\b"), r"brand.py\s+build\b")
+
+
+def bracketed_brand_call(evals):
+    edit(os.path.join(evals, "create-site-keep-logo", "graders", "build-ran.md"),
+         cec.brand_call(r"build\b"), r"brand[.]py\s+build\b")
+
+
 def bad_case_name(evals):
     os.rename(os.path.join(evals, "negative-css-bug"), os.path.join(evals, "Bad_Name"))
 
@@ -104,6 +114,8 @@ class CheckEvalCases(unittest.TestCase):
             (bad_case_name, "case name"),
             (broken_regex, "does not compile"),
             (direct_only_brand_call, "function, alias and variable"),
+            (unescaped_brand_call, "function, alias and variable"),
+            (bracketed_brand_call, "function, alias and variable"),
         ):
             with self.subTest(corrupt.__name__):
                 evals = self.copy_cases()

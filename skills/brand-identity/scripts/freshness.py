@@ -98,5 +98,6 @@ def write_if_changed(path, data) -> bool:
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=1, ensure_ascii=False)
+        fh.write("\n")
     os.replace(tmp, path)
     return True

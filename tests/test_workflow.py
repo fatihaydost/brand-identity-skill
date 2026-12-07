@@ -66,6 +66,8 @@ class TestSelectionRecord(unittest.TestCase):
         self.assertIsNone(workflow.read_selection(self.work))
         self.assertTrue(workflow.write_selection(self.work, "B"))
         self.assertEqual(read_record(self.work), {"schema": "brand-identity/selection@1", "set": "B"})
+        with open(os.path.join(self.work, workflow.SELECTION_FILE), "rb") as fh:
+            self.assertTrue(fh.read().endswith(b"}\n"))  # a text file: one final newline
         self.assertEqual(workflow.SELECTION_SCHEMA, "brand-identity/selection@1")
         self.assertEqual(workflow.read_selection(self.work), "B")
         self.assertFalse(workflow.write_selection(self.work, "B"))
