@@ -78,9 +78,25 @@ claude plugin eval . --tag budget --scaffold --allow-tools Write Edit Bash --run
 
 - `--scaffold` is needed for cases with input files (it runs the case's `place-files.sh` as you; it only copies files).
 - Task cases need `Bash`, `Write` and `Edit` granted. Bash runs in Claude Code's OS sandbox (Linux needs
-  `bubblewrap` and `socat`). Renders and site previews need a Chromium-based browser that works inside it.
-  Fonts come from Google Fonts, so the sandbox needs network for them or a warm cache in
-  `${XDG_CACHE_HOME:-~/.cache}/brand-identity/`.
+  `bubblewrap` and `socat`). What a working Linux setup needed (Claude Code 2.1.337, measured in the v1.2 runs):
+  - **Temp folder off `/tmp`, short path.** The sandbox denies writes under `/tmp`, which also covers an eval root
+    there; set `TMPDIR` to a short folder elsewhere (`TMPDIR=~/.cache/bie`). A long path fails with "Failed to
+    create bridge sockets".
+  - **Network only through `--allow-tools`.** The sandbox has no network unless domains are granted:
+    `--allow-tools "WebFetch(domain:fonts.googleapis.com)" "WebFetch(domain:fonts.gstatic.com)"
+    "WebFetch(domain:raw.githubusercontent.com)" "WebFetch(domain:pypi.org)" "WebFetch(domain:files.pythonhosted.org)"`.
+    This also lets the agent call WebFetch on those domains; grant the same in both arms.
+  - **A browser the sandbox lets start.** Chrome and Brave fail `socket()` under the sandbox's seccomp filter (the
+    SUID sandbox, and with `--no-sandbox` the process singleton). A Chromium headless shell (for example
+    Playwright's `chrome-headless-shell`) linked as `google-chrome` in a folder first on `PATH` worked: the child
+    inherits `PATH`, and `brand.py check` then reports it.
+  - **`requirements.txt` beside a copied skill.** The scripts look for it beside the skill or two levels up; a skill
+    folder copied elsewhere as an eval target needs the repo's `requirements.txt` copied in.
+  - **No warm font cache.** Each child run gets its own `HOME` and `XDG_CACHE_HOME`, so a warm cache in
+    `${XDG_CACHE_HOME:-~/.cache}/brand-identity/` does not reach it; fonts are downloaded in every run.
+- `llm` graders take `focus: last_message`, `trace` (cut to the first 80,000 and last 20,000 characters),
+  `files` or `{ source: file, path: … }`; `--judge-model` sets the judge (default haiku). There is no grade-only
+  mode: graders run inside a run, so changed graders need a new run.
 - The `skill-fired` graders are indicators in the two-arm run, not part of the score. The score difference between
   the with and without arms is what the skill contributes.
 - `mix-sets` and `kit-after-approval` copy `skills/brand-identity/templates/demo/` and `templates/sets.example.json`,

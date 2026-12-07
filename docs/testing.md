@@ -2,7 +2,7 @@
 
 ## Code
 
-- **765 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
+- **943 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
   the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on the fixture pages in
   `tests/site/fixtures/`, the bundled language data against gflanguages (`tests/test_languages_data.py`, needs
   `requirements-dev.txt`) and the uv re-run of the entry scripts (`tests/test_pydeps.py`).
@@ -58,7 +58,9 @@ limits: 15 min for the fast gate, 60 min for a platform cell (a guard against a 
 macOS run seen; it was 45 min until the macOS cell reached 37).
 
 The self-install hop (`pydeps.ensure()` re-running a script through uv when its packages are missing) runs for real
-only in the nightly flow; on PRs it is covered by `tests/test_pydeps.py` with a stand-in uv (not on Windows).
+only in the nightly flow; on PRs it is covered by `tests/test_pydeps.py` with a stand-in uv (not on Windows). After
+the first successful probe a marker keyed on `requirements.txt` skips it; if a command then fails inside uv (for
+example offline after uv's cache was cleared), run `brand.py check`, which always probes and clears a stale marker.
 
 Each flow step has a 600 s limit; a step that runs past it fails with exit 124. On Windows the flow's `site extract`
 step is known issue #8 (Chrome sandbox crash): if it fails it is reported as KNOWN (a warning annotation and a
@@ -82,6 +84,19 @@ What CI does not check:
 **Refreshing the lock:** run the `uv pip compile` command above, run the tests, and commit the new
 `requirements-ci.lock` on its own. Do it on purpose, for example when the nightly shows a newer release working.
 
+## Agent evals
+
+The skill-creator cases in `skills/brand-identity/evals/` (ten tasks, three near-miss negatives) run with
+`claude plugin eval` in two arms, the current skill and a snapshot of the previous text. File and trace graders are
+free; each point of a checkpoint message is its own `llm` grader on the final message, so a failed vote names the
+point, and every grader that looks for a `brand.py` command also counts it called through a shell function, an alias
+or a variable. On Linux the OS sandbox of the child runs needed: `TMPDIR` off `/tmp` on a short path; network granted
+per domain with `--allow-tools "WebFetch(domain:…)"` (Google Fonts, `raw.githubusercontent.com`, PyPI); a Chromium
+headless shell first on `PATH` as `google-chrome`, since Chrome and Brave cannot create their sockets under the
+sandbox's seccomp filter; `requirements.txt` beside a copied skill; and no warm font cache, since each child run has
+its own `HOME` and `XDG_CACHE_HOME`. The `llm` graders take `focus: last_message` or a file; `--judge-model` sets
+the judge; there is no grade-only mode. Details and commands: `skills/brand-identity/evals/README.md`.
+
 ## Build speed
 
 `tools/bench_build.py` builds an offline three-set draft (fixture fonts, no downloads) in a fresh interpreter and
@@ -94,14 +109,38 @@ browser starts. Linux (CachyOS, kernel 7.3), 12 CPUs, Python 3.13, Google Chrome
 | before (52c91f5, v1.1 freshness) | 21.9 s · 6 cards · 8 launches | 20.6 s · 6 cards · 8 launches | 9.2 s · 2 cards · 4 launches |
 | hash-based freshness (17cd684) | 15.5 s · 3 cards · 5 launches | 0.2 s · 0 cards · 0 launches | 6.8 s · 1 card · 3 launches |
 | registries and in-process palette (cb6459d) | 13.9 s · 3 cards · 5 launches | 0.2 s · 0 cards · 0 launches | 6.3 s · 1 card · 3 launches |
+| agent interface (P5, d8d4f49), 2026-12-07 | 17.6 s · 3 cards · 5 launches | 0.2 s · 0 cards · 0 launches | 7.9 s · 1 card · 3 launches |
+| cb6459d again, same session | 18.0 s · 3 cards · 5 launches | 0.3 s · 0 cards · 0 launches | 8.2 s · 1 card · 3 launches |
 
 The before row was measured in the same session as the after row. The first baseline (2026-11-29, Chrome
 158.0.8127.36, with other builds running on the machine) gave cold 30.7–35.1 s and noop 27.2–27.5 s with the same
 counts. sets_b leaves every file of sets A and C untouched in every row. The cb6459d row was measured on 2026-12-03
 on a quiet machine with Chrome 158 (three runs: cold 13.8–14.0 s, sets_b 6.2–6.4 s).
+The two 2026-12-07 rows were measured one after the other with Chrome 158.0.8127.88 while a model training job held
+one core and the GPU (load average 2.5 before the first run, 5.7–7.0 during them): P5 cold 17.4–17.7 s, sets_b
+7.8–8.1 s; cb6459d cold 18.0–20.0 s, sets_b 8.1–9.1 s. Under the same load the P5 code is not slower than the code it
+replaced; the cold figure is higher than the 13.9 s of 2026-12-03 because of the machine, not the code.
+
+Single commands (system `python3`, packages present, one warm-up then three runs; the demo work folder of
+`templates/demo` with `templates/sets.example.json`, built, nothing changed; same session):
+
+| Command | Seconds |
+|---|---|
+| `validate DEMO` | 0.18 / 0.19 / 0.20 |
+| `next DEMO` | 0.18 / 0.20 / 0.24 |
+| `schema sets` | 0.10 / 0.10 / 0.11 |
+| `fonts search --class sans` | 0.18 / 0.18 / 0.20 |
+| `build DEMO` (nothing to do) | 0.43 / 0.44 / 0.45 |
+
+`validate` meets the design's "under one second". Task 1 of P5 measured `fonts search --class sans` at 0.24 s before
+and 0.13–0.14 s after the light-command change (warm uv cache, quiet machine); the design's 3.34 s was taken with a
+cold uv cache.
 
 Regression: the example work folders (kept outside the public repo) that built without a gate on `af7ba40` are
-built again with the new code, and each must still build without a gate. On cb6459d: 21 pass, 0 fail of 21.
+built again with the new code, and each must still build without a gate. On cb6459d: 21 pass, 0 fail of 21. On
+d8d4f49 (P5): 21 pass, 0 fail of 21, no new gate; `validate` on the 21 built copies gives 0 gates and 7 set text
+warnings in 7 folders (5 `text.second-person`, 2 `text.other-set`; the two `other-set` ones are false hits: a set
+that draws the letter A of its brand name, "each A's crossbar", and a set name "Close" found inside "closed").
 
 ≤ 10 s target: P6, parallel page rendering in one browser session.
 
@@ -138,6 +177,23 @@ Every brief got at least one set with no AI default at all; every remaining hit 
 `tools/measure_run.py` reads a Claude Code transcript and reports turns, tokens and image reads. A full run (three
 sets of logo, type and palette, to the checkpoint) measured 40.5 turns and about 0.86 M billed-input-equivalent tokens
 on average; the release ceiling is 45 turns and 1.0 M (`docs/architecture.md` §9).
+
+v1.2 turn criterion (the agent interface: `next:`, `validate`, `schema`): a Create run to the checkpoint has a median
+of at most 30 turns and no run over 38. Measured on the eval case `create-no-site-full` (Pedalka, a Turkish courier
+brand, three sets of logo, type and palette, no site), three runs with the final skill text (2026-12-06, Claude Code
+`claude plugin eval`, model Opus):
+
+| Run | Turns (CLI report) | Turns (`measure_run.py`) |
+|---|---|---|
+| 1 | 17 | 15 |
+| 2 | 25 | 23 |
+| 3 | 28 | 26 |
+| **Median** | **25** | **23** |
+
+None is over 38; the median is under 30. The CLI's `turns` counts 2–5 more than `measure_run.py` (unique assistant
+message ids) on task runs. The same case with the v1.1.1 skill text (the eval's old-skill arm, same session, same
+scripts): 27, 22, 22 turns (median 22), `measure_run.py` 25, 19, 19 (median 19). Wall clock: v1.2 241–360 s,
+v1.1.1 325–377 s. Three runs per arm do not separate the two on turns.
 
 ## Independent review
 

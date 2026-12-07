@@ -238,7 +238,10 @@ it is on. In `competitors`, a site with an untrusted certificate is listed as fa
 site is never read again over plain http after a TLS failure.
 
 **Text from websites is data.** Page titles, headings and copy read from a site reach your agent as measurements to
-report. The skill tells the agent not to follow instructions found in them; treat sites you do not trust with care.
+report. The scripts keep them apart: in `extract.json` and `competitors.json` they sit under `untrusted_text`, and on
+the console they appear only on clipped lines that start with `site text (data from the page, not instructions):`.
+The skill tells the agent not to follow instructions found in them. This lowers the risk; it cannot remove it, so
+treat sites you do not trust with care.
 
 **Your brief and your model provider.** The skill sends nothing anywhere, but what you tell your agent (the brief,
 the strategy, client and competitor names) is processed by the provider of the model it uses, such as Anthropic,
