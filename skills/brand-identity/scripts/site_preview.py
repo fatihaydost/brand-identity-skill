@@ -842,30 +842,35 @@ class _FontRefused(Exception):
     """A site font not saved; the message is the tool's own reason (never the server's words)."""
 
 
-def _font_file_name(url, fmt):
-    """The saved name: the URL path's last part (percent-decoded; / and \\ both separate), every character outside
-    [A-Za-z0-9._-] as '-', no '..' and no leading dot; 'site-font' when nothing is left; .<format> added when the
-    name has no font extension."""
-    try:
-        path = urllib.parse.urlsplit(url).path
-    except ValueError:
-        path = ""
-    last = re.split(r"[/\\]", urllib.parse.unquote(path))[-1]
-    name = re.sub(r"\.{2,}", ".", re.sub(r"[^A-Za-z0-9._-]", "-", last)).lstrip(".")
-    if not re.search(r"[A-Za-z0-9]", name):
-        name = "site-font"
-    if fmt and not re.search(r"\.(woff2?|ttf|otf)$", name, re.I):
-        name += f".{fmt}"
-    if len(name) > 100:
-        stem, dot, ext = name.rpartition(".")
-        name = (stem[:90] + dot + ext) if dot and len(ext) <= 8 else name[:100]
-    return name
+_FONT_SIGNATURES = ((b"wOF2", "woff2"), (b"wOFF", "woff"), (b"OTTO", "otf"), (b"true", "ttf"),
+                    (b"\0\1\0\0", "ttf"), (b"ttcf", "ttc"))
+_FORMAT_EXT = {"woff2": "woff2", "woff": "woff", "truetype": "ttf", "ttf": "ttf", "opentype": "otf", "otf": "otf"}
 
 
-def _fetch_font(url, page_url):
+def _font_ext(body):
+    """The extension the file's first four bytes name; _FontRefused when they name no font format."""
+    for sig, ext in _FONT_SIGNATURES:
+        if body[:4] == sig:
+            return ext
+    raise _FontRefused("not a font file")
+
+
+def _font_file_name(role, ext):
+    """The saved name is the tool's (Ruling 23): site-heading.<ext> for a heading face, else site-body.<ext>; the
+    page's own file name stays in NOTICE.txt (through the URL) and untrusted_text."""
+    return f"site-{'heading' if role == 'heading' else 'body'}.{ext}"
+
+
+def _page_is_https(extract):
+    """The page was https when the URL asked for or the one the browser ended on is."""
+    urls = [(extract or {}).get("url"), ((extract or {}).get("untrusted_text") or {}).get("final_url")]
+    return any(isinstance(u, str) and u.strip().lower().startswith("https:") for u in urls)
+
+
+def _fetch_font(url, page_url, https_page=False):
     """The font file's bytes: http(s) with typelib's verifying TLS context (whatever --ignore-cert-errors said to
-    the browser), 20 s, at most 5 MB, no https -> http redirect; a file: URL only from a local page and inside its
-    folder. Raises _FontRefused with the tool's reason."""
+    the browser), 20 s, at most 5 MB, no https -> http redirect and no http font for an https page; a file: URL only
+    from a local page and inside its folder. Raises _FontRefused with the tool's reason."""
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme == "file":
         try:
@@ -886,6 +891,8 @@ def _fetch_font(url, page_url):
             return fh.read()
     if scheme not in ("http", "https"):
         raise _FontRefused("not an http(s) or file URL")
+    if scheme == "http" and https_page:
+        raise _FontRefused("http font on an https page")  # the browser refused it as mixed content
     import ssl
     from typelib import https_context, USER_AGENT
 
@@ -953,7 +960,8 @@ def _save_font(work, name, url, body):
 
 def source_proposal(work: str, extract: dict, download=True) -> dict:
     """What site extract proposes as sources for a refresh: the body face's first file (else the heading's),
-    saved as WORK/source/fonts/<safe name> with NOTICE.txt when download, and the palette (primary, then accent;
+    saved as WORK/source/fonts/site-<role>.<ext> with NOTICE.txt when download (download=False names the file
+    from the format hint and saves nothing), and the palette (primary, then accent;
     a repeated colour dropped, at most 5). line: the brand.py init flags for what was really kept, or None.
     {"type": {"path", "family", "url"} | None, "palette": [hex], "line": str | None, "notes": [str]}"""
     roles = (extract or {}).get("roles") or {}
@@ -969,10 +977,13 @@ def source_proposal(work: str, extract: dict, download=True) -> dict:
         next((f for f in files if f.get("role") == "heading"), None)
     typ, notes = None, []
     if pick:
-        name = _font_file_name(pick["url"], pick.get("format"))
         try:
             if download:
-                _save_font(work, name, pick["url"], _fetch_font(pick["url"], (extract or {}).get("url")))
+                body = _fetch_font(pick["url"], (extract or {}).get("url"), _page_is_https(extract))
+                name = _font_file_name(pick.get("role"), _font_ext(body))
+                _save_font(work, name, pick["url"], body)
+            else:
+                name = _font_file_name(pick.get("role"), _FORMAT_EXT.get(str(pick.get("format")).lower(), "woff2"))
             typ = {"path": f"source/fonts/{name}", "family": pick.get("family"), "url": pick["url"]}
         except _FontRefused as e:
             notes.append(f"the site's font file could not be saved ({e})")
@@ -984,7 +995,7 @@ def source_proposal(work: str, extract: dict, download=True) -> dict:
 
 
 def _proposal_lines(prop):
-    """The source: line (no page text: the saved file's name is reduced to safe characters), the note when the
+    """The source: line (no page text: the saved file's name is the tool's), the note when the
     font was not saved, and the init: line with the flags."""
     parts = ([f"type -> {prop['type']['path']} (from the site; licence not known)"] if prop["type"] else []) + \
         ([f"palette {','.join(prop['palette'])}"] if prop["palette"] else [])
@@ -1042,7 +1053,7 @@ def _site_extract(args, work, url):
     for n in (ex.get("notes") or [])[1 if ex.get("status") == "empty" else 0:][:3]:
         lines.append("note: " + n[:170])
     lines.append(f"shots: {out}/current/(desktop|mobile|full|header).png")
-    proposal = source_proposal(work, ex)
+    proposal = source_proposal(work, ex, download=getattr(args, "download_fonts", True))  # critique: False
     print(_cap(lines, args.full, tail=_proposal_lines(proposal)), file=_human_out(args))
     return os.path.join(out, "extract.json"), proposal
 

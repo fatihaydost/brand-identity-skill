@@ -847,7 +847,7 @@ def cli_critique(args):
             try:
                 with contextlib.redirect_stdout(buf):
                     sp.cli_site(argparse.Namespace(action="extract", targets=[crit, args.site], sets=None,
-                                                   full=False))
+                                                   full=False, download_fonts=False))  # nothing uses it here
             except SystemExit:
                 pass
             if not args.logo and os.path.isfile(os.path.join(crit, "site", "logo.svg")):

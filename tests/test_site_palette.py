@@ -804,8 +804,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(files[2]["url"], fixture_url("webfont/Head-latin.woff2"))
         work = os.path.join(self.tmp, "work")
         prop = sp.source_proposal(work, read_json(os.path.join(self.tmp, "extract.json")))
-        self.assertEqual(prop["type"]["path"], "source/fonts/Outfit-Variable.woff2")
-        with open(os.path.join(work, "source", "fonts", "Outfit-Variable.woff2"), "rb") as a, \
+        self.assertEqual(prop["type"]["path"], "source/fonts/site-body.woff2")
+        with open(os.path.join(work, "source", "fonts", "site-body.woff2"), "rb") as a, \
                 open(os.path.join(FIXTURES, "webfont", "Outfit-Variable.woff2"), "rb") as b:
             self.assertEqual(a.read(), b.read())
 
