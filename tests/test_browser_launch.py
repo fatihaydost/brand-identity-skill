@@ -173,17 +173,14 @@ class NoRemoteAllowOrigins(_Tmp):
         finally:
             b.close()
 
-    def test_render_png_refuses_web_origins(self):
-        with rp._tempdir() as tmp:
-            proc, port, _ = rp._launch(BROWSER, os.path.join(tmp, "profile"), 30)
-            try:
-                ws = rp._page_ws(port, 10)
-                self.assertNotIn(" 101 ", self.handshake(ws, "https://evil.example"))
-                page = rp._Page(ws, 10)
-                self.assertEqual(page.eval("1 + 1"), 2)
-                page.ws.close()
-            finally:
-                rp._stop(proc)
+    def test_render_profile_refuses_web_origins(self):
+        b = browserlib.Browser(BROWSER, timeout=30, pipe=False, profile="render")
+        try:
+            page = b.new_page(viewport=(64, 48), plain=True)
+            self.assertEqual(page.eval("1 + 1"), 2)
+            self.assertNotIn(" 101 ", self.handshake(b.ws_url, "https://evil.example"))
+        finally:
+            b.close()
 
 
 @needs_browser
@@ -241,7 +238,7 @@ class _Start(_Tmp):
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.object(browserlib, "_DEAD", {}, create=True)
+        patcher = mock.patch.object(browserlib, "_DEAD", {})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -439,7 +436,7 @@ class SocketPath(_Start):
         self.private_tmpdir(long)
         self.pin(self.dead())
         for name, value in (("SOCKET_BASES", (long,)), ("_user_cache", lambda: long)):
-            patcher = mock.patch.object(browserlib, name, value, create=True)
+            patcher = mock.patch.object(browserlib, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.assertIsNone(browserlib.socket_base())
@@ -483,6 +480,87 @@ class Check(_Start):
         self.assertIn("This environment forbids the Unix socket Chrome needs. A Chromium headless shell starts "
                       "without it: set BRAND_IDENTITY_BROWSER to one (Playwright installs it as "
                       "chromium_headless_shell).", r.stdout)
+
+
+@posix_only
+class RenderProfile(_Start):
+    """The render path draws through browserlib: the render profile keeps today's render_png command line, its pages
+    are plain (only the device metrics emulated), and render_png keeps no DevTools client of its own."""
+
+    def test_render_command_line_keeps_todays_flags(self):
+        render, site = self.dead("render-chrome"), self.dead("site-chrome")
+        b, _ = browserlib.launch(render, profile="render")
+        self.assertIsNone(b)
+        b, _ = browserlib.launch(site, profile="site")
+        self.assertIsNone(b)
+        args = self.calls(render)[0].split()
+        for flag in ("--use-angle=swiftshader", "--allow-file-access-from-files", "--headless=new"):
+            self.assertIn(flag, args)
+        self.assertNotIn("--allow-file-access-from-files", self.calls(site)[0].split())
+
+    @needs_browser
+    def test_plain_page_does_not_override_fonts_or_locale(self):
+        default = "tr-TR"
+        self.env(LANG="tr_TR.UTF-8", LANGUAGE="tr_TR:tr", LC_ALL="tr_TR.UTF-8")
+        b, errors = browserlib.launch(BROWSER, profile="render")
+        self.assertIsNotNone(b, errors)
+        try:
+            plain = b.new_page(viewport=(64, 48), plain=True)
+            self.assertEqual(plain.eval("navigator.language"), default)
+            plain.close()
+            site = b.new_page(viewport=(64, 48))
+            self.assertEqual(site.evaluate("() => navigator.language"), "en-US")
+        finally:
+            b.close()
+
+    def test_no_private_client_left(self):
+        for name in ("_WebSocket", "_Page", "_launch", "_launch_once", "_page_ws", "_tempdir", "_stop"):
+            self.assertFalse(hasattr(rp, name), name)
+
+    def test_pinned_list_naming_no_file_is_said_by_render(self):
+        self.pin(os.path.join(self.tmp, "no-such-chrome"))
+        for draw in (lambda: rp.render(self.html, os.path.join(self.tmp, "a.png"), 64, 48, probe=False),
+                     lambda: rp.screenshot_html(self.html, os.path.join(self.tmp, "b.png"), 64, 48)):
+            with self.assertRaises(RuntimeError) as cm:
+                draw()
+            self.assertEqual(str(cm.exception), browserlib.no_browser())
+            self.assertIn("BRAND_IDENTITY_BROWSER", str(cm.exception))
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "render_png.py"), self.html, "-o",
+                            os.path.join(self.tmp, "c.png")], capture_output=True, text=True, encoding="utf-8",
+                           env=dict(os.environ), stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+
+
+class StartupDetails(_Tmp):
+    """The stderr line a failed start reports, and the browser's environment."""
+
+    def test_socket_line_wins_over_sandbox_and_last_lines(self):
+        log = os.path.join(self.tmp, "chrome.stderr.log")
+        Path(log).write_text(f"{SANDBOX_MSG}\n{SOCKET_BAN}\n[1:1:ERROR:chrome_main.cc] Aborting.\n",
+                             encoding="utf-8")
+        self.assertEqual(browserlib.stderr_hint(log), SOCKET_BAN)
+        Path(log).write_text(f"{SANDBOX_MSG}\nlast line\n", encoding="utf-8")
+        self.assertEqual(browserlib.stderr_hint(log), SANDBOX_MSG)
+
+    def test_macos_gets_its_own_tmpdir_variable(self):
+        with mock.patch.object(sys, "platform", "darwin"):
+            env = browserlib.browser_env("/tmp/bi-sock-x")
+        self.assertEqual(env["TMPDIR"], "/tmp/bi-sock-x")
+        self.assertEqual(env["MAC_CHROMIUM_TMPDIR"], "/tmp/bi-sock-x")
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertNotIn("MAC_CHROMIUM_TMPDIR", browserlib.browser_env("/tmp/bi-sock-x"))
+
+    def test_no_socket_base_is_a_warning_when_a_browser_started(self):
+        import brand
+        ok = {"browser": "/x/chrome", "ok": True, "no_sandbox": False, "seconds": 0.4, "error": None,
+              "tried": [{"browser": "/x/chrome", "ok": True, "error": None}]}
+        with mock.patch.object(browserlib, "check", return_value=ok), \
+                mock.patch.object(browserlib, "no_socket_base", return_value="No directory is short enough."):
+            line, r = brand._browser_line()
+        self.assertTrue(r["ok"])
+        self.assertIn("[ok] browser: /x/chrome", line)
+        self.assertIn("[warn] No directory is short enough.", line)
+        self.assertNotIn("     No directory", line)
 
 
 class NoBrowserSwitch(unittest.TestCase):

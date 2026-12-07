@@ -133,7 +133,7 @@ class NextCandidate(_Tmp):
     def test_next_skips_the_dead_and_ends_with_none(self):
         a, b, c = self.fake("a", "chrome"), self.fake("b", "chrome"), self.fake("c", "chrome")
         self.env(BRAND_IDENTITY_BROWSER=os.pathsep.join([a, b, c]))
-        with mock.patch.object(browserlib, "_DEAD", {os.path.realpath(b): f"{b}: exited"}, create=True):
+        with mock.patch.object(browserlib, "_DEAD", {os.path.realpath(b): f"{b}: exited"}):
             self.assertEqual(browserlib.next_candidate(a), c)
             self.assertIsNone(browserlib.next_candidate(c))
             self.assertIsNone(browserlib.next_candidate(self.fake("elsewhere", "chrome")))

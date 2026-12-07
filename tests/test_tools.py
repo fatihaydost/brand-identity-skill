@@ -199,5 +199,20 @@ class TestPackageSkillOutput(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(out, sm.SKILL_NAME + ".zip")))
 
 
+class TestBenchBuild(unittest.TestCase):
+    def test_browser_launches_is_a_number(self):
+        # one in-process build (here of a folder with no work in it: it fails before any render); the bench counts
+        # browserlib.LAUNCHES, so the field is a number whichever module starts the browser
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run([sys.executable, os.path.join(TOOLS, "bench_build.py"), "--child", tmp], cwd=ROOT,
+                                  env=env, capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL,
+                                  timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertIsInstance(res["launches"], int, res)
+        self.assertEqual(res["launches"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
-"""The browser layer (standard library only): which Chromium-based browser to use, how it starts, and a small Chrome
-DevTools protocol driver for the live-site tool (site_palette.py). render_png.py imports it; it never imports
-render_png.
+"""The browser layer (standard library only): which Chromium-based browser to use, how it starts, and the one Chrome
+DevTools protocol client of the skill, for the live-site tool (site_palette.py) and the render path (render_png.py).
+render_png.py imports it; it never imports render_png.
 
   candidates()        the one browser list of the render path and the site tool: BRAND_IDENTITY_BROWSER (the whole
                       list when set), else CHROMIUM_PATH and discovery (Chrome, Chromium, Edge, Playwright Chromium,
@@ -10,11 +10,17 @@ render_png.
   start_browser()     a start with the sandbox, again with --no-sandbox when the browser exits during start-up
   socket_base()       where the browser's own short TMPDIR folder goes (POSIX): its SingletonSocket path must fit the
                       104-byte Unix socket path of macOS
+  check()             the `check` command: start the browser for real (render profile) and report every candidate
+
+Two start-up profiles (PROFILES): "site" is Playwright's command line below, for third-party pages; "render" is the
+render path's own (RENDER_SWITCHES: software GL through ANGLE, file access from file:// pages for fonts outside the
+page's folder), for the skill's own pages. Its pages are plain (Client.new_page(plain=True)): only the device metrics
+(and a given prefers-color-scheme) are emulated, so a document draws as the browser draws it.
 
 The driver does what the former Node tool got from playwright-core, with the same Chrome settings, so the pages
 render and measure the same way:
 
-  launch()            Chrome with Playwright's switches (headless, --hide-scrollbars, hover/pointer blink settings,
+  launch()            Chrome with Playwright's switches (site profile) (headless, --hide-scrollbars, hover/pointer blink settings,
                       --force-color-profile=srgb, CDPScreenshotNewSurface, ...) except --no-sandbox; a pipe on
                       Linux and macOS, the websocket port on Windows
   Browser.new_page()  an incognito browser context per page (Target.createBrowserContext), emulated before its
@@ -80,6 +86,17 @@ SWITCHES = [
     "--hide-scrollbars", "--mute-audio",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ]
+# The render profile: render_png's command line (headless, the DevTools transport, the profile folder and --no-sandbox
+# are added per start). Software GL through ANGLE, not --disable-gpu: Brave 157 headless repeats the top-left tile at
+# 2x with that flag. --allow-file-access-from-files: cards load their fonts from file:// paths outside their folder.
+RENDER_SWITCHES = [
+    "--use-angle=swiftshader", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+    "--disable-extensions", "--mute-audio", "--use-mock-keychain", "--password-store=basic",
+    "--disable-background-networking", "--disable-component-update", "--disable-sync", "--force-color-profile=srgb",
+    "--allow-file-access-from-files",
+]
+PROFILES = ("site", "render")
+
 # Playwright also passes --no-sandbox. Here the sandbox stays on (these are third-party pages) and --no-sandbox is
 # added only when the browser cannot start with it (start_browser: containers without user namespaces).
 
@@ -290,14 +307,15 @@ def start_browser(browser, start):
     return result, True
 
 
-def first_that_starts(start, executable=None):
-    """Call start(candidate) for `executable` alone, else for each of candidates() in order, until one returns.
-    Returns (its result or None, the candidate or None, [one "path: reason" line per candidate that did not start]).
+def first_that_starts(start, executable=None, cands=None):
+    """Call start(candidate) for `executable` alone, else for each of `cands` (default candidates()) in order, until
+    one returns. Returns (its result or None, the candidate or None, [one "path: reason" line per candidate that did
+    not start]).
 
     A candidate that exits during start-up (StartupExit) is dead for the rest of this process: it is not started
     again, its line is reported again. A time-out or any other error is not remembered (the next call tries it)."""
     errors = []
-    for exe in ([executable] if executable else candidates()):
+    for exe in ([executable] if executable else candidates() if cands is None else cands):
         real = os.path.realpath(exe)
         if real in _DEAD:
             errors.append(_DEAD[real])
@@ -390,8 +408,14 @@ def own_socket_dir():
 
 
 def browser_env(socket_dir):
-    """The browser's environment: ours with TMPDIR=socket_dir (None: inherit ours)."""
-    return None if socket_dir is None else dict(os.environ, TMPDIR=socket_dir)
+    """The browser's environment: ours with TMPDIR=socket_dir (None: inherit ours). On macOS Chromium reads
+    MAC_CHROMIUM_TMPDIR instead of TMPDIR, so both are set."""
+    if socket_dir is None:
+        return None
+    env = dict(os.environ, TMPDIR=socket_dir)
+    if sys.platform == "darwin":
+        env["MAC_CHROMIUM_TMPDIR"] = socket_dir
+    return env
 
 
 def stderr_log(profile):
@@ -400,7 +424,8 @@ def stderr_log(profile):
 
 
 def stderr_hint(path):
-    """The most telling line of a browser's stderr: one that mentions the sandbox, else the last one."""
+    """The most telling line of a browser's stderr: a refused socket (socket() failed, the process singleton), else
+    one that mentions the sandbox, else the last one."""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             lines = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
@@ -408,7 +433,8 @@ def stderr_hint(path):
         return ""
     if not lines:
         return ""
-    pick = next((ln for ln in lines if "sandbox" in ln.lower()), lines[-1])
+    pick = next((ln for ln in lines if "socket() failed" in ln or "process_singleton" in ln),
+                next((ln for ln in lines if "sandbox" in ln.lower()), lines[-1]))
     return pick if len(pick) <= 240 else pick[:237] + "..."
 
 
@@ -983,16 +1009,26 @@ def ua_metadata(ua, mobile):
     return md
 
 
+def _is_shell(executable):
+    """The Playwright headless shell (it takes --headless, not --headless=new)."""
+    name = os.path.basename(executable).lower()
+    return "headless-shell" in name or "headless_shell" in name
+
+
 class Browser:
-    """A launched Chromium-based browser. On Linux and macOS it is driven over --remote-debugging-pipe with
-    Playwright's command line (one client); on Windows over the websocket port, where any number of clients
-    (one websocket each) can attach. Threads need a client each (Connection is single-threaded).
+    """A launched Chromium-based browser. On Linux and macOS it is driven over --remote-debugging-pipe (one client);
+    on Windows over the websocket port, where any number of clients (one websocket each) can attach. Threads need a
+    client each (Connection is single-threaded). `profile` picks the command line: "site" (Playwright's SWITCHES) or
+    "render" (RENDER_SWITCHES).
     The sandbox is on unless the browser only starts without it (`no_sandbox`, see start_browser). On POSIX its
     TMPDIR is `socket_dir`, a short folder of its own (new_socket_dir), removed by close() with the profile."""
 
-    def __init__(self, executable, timeout=60, pipe=None):
+    def __init__(self, executable, timeout=60, pipe=None, profile="site"):
+        if profile not in PROFILES:
+            raise ValueError(f"unknown browser profile {profile!r} (one of {', '.join(PROFILES)})")
         self.executable = executable
-        self._tmp = tempfile.mkdtemp(prefix="bi-site-")
+        self.profile = profile
+        self._tmp = tempfile.mkdtemp(prefix=f"bi-{profile}-")
         self.socket_dir = None
         if pipe is None:  # BRAND_IDENTITY_CDP=websocket runs the Windows transport anywhere (tests, diagnosis)
             pipe = os.name == "posix" and os.environ.get("BRAND_IDENTITY_CDP", "").strip().lower() != "websocket"
@@ -1010,6 +1046,11 @@ class Browser:
             self.close()
             raise
 
+    def _switches(self):
+        if self.profile == "render":
+            return ["--headless" if _is_shell(self.executable) else "--headless=new", *RENDER_SWITCHES]
+        return SWITCHES
+
     def _start(self, no_sandbox, timeout):
         """One start: process, first client, Browser.getVersion. BrowserExited when the process dies on the way."""
         self._attempt += 1
@@ -1021,7 +1062,7 @@ class Browser:
                 self.ws_url = None
             else:
                 # the browser socket path is line 2 of DevToolsActivePort: no HTTP request (and no proxy) involved
-                self.proc = spawn([self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}",
+                self.proc = spawn([self.executable, *self._switches(), *extra, f"--user-data-dir={profile}",
                                    "--remote-debugging-port=0", "about:blank"], profile, env=browser_env(self.socket_dir))
                 port, path = self._port(profile, timeout)
                 self.ws_url = f"ws://127.0.0.1:{port}{path}"
@@ -1055,7 +1096,7 @@ class Browser:
             os.set_inheritable(3, True)
             os.set_inheritable(4, True)
 
-        cmd = [self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}", "--remote-debugging-pipe",
+        cmd = [self.executable, *self._switches(), *extra, f"--user-data-dir={profile}", "--remote-debugging-pipe",
                "--no-startup-window"]
         try:
             self.proc = spawn(cmd, profile, preexec_fn=fds, close_fds=False, env=browser_env(self.socket_dir))
@@ -1183,7 +1224,12 @@ class Client:
 
     def new_page(self, viewport=(1280, 720), device_scale_factor=1, mobile=False, has_touch=False, user_agent=None,
                  color_scheme="light", reduced_motion="reduce", locale="en-US", bypass_csp=True,
-                 ignore_https_errors=False, context=True):
+                 ignore_https_errors=False, context=True, plain=False):
+        """A page in its own browser context (unless context=False), set up before its first document. A plain page
+        (the render path) also gets its own window and emulates only the viewport, the device scale, mobile and a
+        given color_scheme (None: none): no locale, font families, CSP bypass, reduced motion or user agent, and no
+        network or frame tracking (goto, wait_for_load_state and screenshot are for site pages; a plain page has
+        navigate, eval, call and pdf)."""
         ctx = None
         if context:
             ctx = self.conn.call("Target.createBrowserContext", {"disposeOnDetach": True})["browserContextId"]
@@ -1192,10 +1238,12 @@ class Client:
         page = Page(self, ctx, dict(viewport=viewport, device_scale_factor=device_scale_factor, mobile=mobile,
                                     has_touch=has_touch, user_agent=user_agent, color_scheme=color_scheme,
                                     reduced_motion=reduced_motion, locale=locale, bypass_csp=bypass_csp,
-                                    ignore_https_errors=ignore_https_errors))
+                                    ignore_https_errors=ignore_https_errors, plain=bool(plain)))
         params = {"url": "about:blank"}
         if ctx:
             params["browserContextId"] = ctx
+        if plain:
+            params["newWindow"] = True
         with self.browser.lock:
             tid = self.conn.call("Target.createTarget", params)["targetId"]
             self.mine.add(tid)
@@ -1208,11 +1256,48 @@ class Client:
         return page
 
 
-def launch(executable=None, timeout=60):
-    """Launch the first browser that starts: `executable` alone, else candidates() in order (first_that_starts).
-    Returns (Browser or None, [error line per browser that did not start])."""
-    browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, timeout), executable)
+def launch(executable=None, profile="site", timeout=60):
+    """Launch the first browser that starts with `profile` (PROFILES): `executable` alone, else candidates() in order
+    (first_that_starts). Returns (Browser or None, [error line per browser that did not start])."""
+    browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, timeout, profile=profile), executable)
     return browser, errors
+
+
+def check(executable=None, timeout=20):
+    """Really start the browser (render profile), open a plain about:blank page and close it: the `check` command.
+    `executable` alone, else each candidate in order until one works. Returns {"browser", "ok", "no_sandbox",
+    "seconds", "error", "tried": [{"browser", "ok", "error"}]}: "browser" is the first that works, else the first
+    tried; "seconds" its start; "tried" every candidate in order."""
+    cands = [executable] if executable else candidates()
+    out = {"browser": cands[0] if cands else None, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": None,
+           "tried": []}
+    if not cands:
+        out["error"] = no_browser()
+        return out
+    took = [0.0]
+
+    def one(exe):
+        t0 = time.monotonic()
+        b = Browser(exe, timeout, profile="render")
+        try:
+            href = b.new_page(viewport=(800, 600), color_scheme=None, plain=True).eval("location.href", timeout)
+            if href != "about:blank":
+                raise RuntimeError(f"the start page is {href!r}, not about:blank")
+        finally:
+            b.close()
+        took[0] = time.monotonic() - t0
+        return b.no_sandbox
+
+    no_sandbox, exe, errors = first_that_starts(one, cands=cands)
+    for c, line in zip(cands, errors):  # errors come in candidate order, all before the one that started
+        reason = line[len(c) + 2:] if line.startswith(c + ": ") else line
+        out["tried"].append({"browser": c, "ok": False, "error": reason})
+    if exe:
+        out.update(browser=exe, ok=True, no_sandbox=no_sandbox, seconds=round(took[0], 1))
+        out["tried"].append({"browser": exe, "ok": True, "error": None})
+    else:
+        out["error"] = out["tried"][0]["error"] if out["tried"] else no_browser()
+    return out
 
 
 # ----------------------------------------------------------------------------- frames and network idle
@@ -1304,12 +1389,18 @@ class Page:
         self.media = {"color_scheme": opts["color_scheme"], "reduced_motion": opts["reduced_motion"]}
         self.lifecycle_log = []      # last main-frame lifecycle events as (loader id prefix, name), for diagnosis
         self.closed = False
+        self.plain = bool(opts.get("plain"))  # Client.new_page(plain=True): the render path's page
 
     # -- set-up (Playwright FrameSession._initialize)
     def _attach(self, session):
         self.session = session
         self.sessions[session] = "page"
-        self._listen(session)
+        if self.plain:
+            self._loads = set()  # loader ids whose load event fired
+            self.conn.on("Page.lifecycleEvent",
+                         lambda p, _s: p.get("name") == "load" and self._loads.add(p.get("loaderId")), session)
+        else:
+            self._listen(session)
 
     def _listen(self, s):
         on = self.conn.on
@@ -1392,8 +1483,51 @@ class Page:
             {"name": "forced-colors", "value": "none"}, {"name": "prefers-contrast", "value": "no-preference"}]}
 
     def _initialize(self):
+        if self.plain:
+            self._setup_plain()
+            return
         win = self.conn.try_call("Browser.getWindowForTarget", session=self.session) or {}
         self._setup_frame_session(self.session, True, win.get("windowId"))
+
+    def _setup_plain(self):
+        """A plain page: the device metrics and a given prefers-color-scheme, then let it run."""
+        o = self.opts
+        w, h = o["viewport"]
+        calls = [("Page.enable", {}), ("Page.setLifecycleEventsEnabled", {"enabled": True}),
+                 ("Emulation.setDeviceMetricsOverride", {"width": w, "height": h,
+                                                         "deviceScaleFactor": o["device_scale_factor"],
+                                                         "mobile": bool(o["mobile"])})]
+        if o["color_scheme"]:
+            calls.append(("Emulation.setEmulatedMedia",
+                          {"features": [{"name": "prefers-color-scheme", "value": o["color_scheme"]}]}))
+        calls.append(("Runtime.runIfWaitingForDebugger", {}))
+        for method, params in calls:
+            self.call(method, params, 30)
+
+    # -- plain pages (the render path): raw protocol calls on the page's session
+    def call(self, method, params=None, timeout=60):
+        """A protocol call on this page's session."""
+        return self.conn.call(method, params, self.session, timeout)
+
+    def navigate(self, url, timeout=60):
+        """Page.navigate, then wait for that document's load event (plain pages). False when it did not fire within
+        `timeout` (the caller goes on, as render_png always did)."""
+        loader = self.call("Page.navigate", {"url": url}, timeout).get("loaderId")
+        return bool(loader) and self.conn.wait(lambda: loader in self._loads, timeout)
+
+    def eval(self, expression, timeout=30):
+        """Runtime.evaluate of an expression in the main frame, promises awaited; its value (None when it threw)."""
+        r = self.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True},
+                      timeout)
+        return r.get("result", {}).get("value")
+
+    def pdf(self, path, timeout=120):
+        """Page.printToPDF (backgrounds, the CSS @page size, no margins) written to `path`; returns its bytes."""
+        r = self.call("Page.printToPDF", {"printBackground": True, "preferCSSPageSize": True, "marginTop": 0,
+                                          "marginBottom": 0, "marginLeft": 0, "marginRight": 0}, timeout)
+        data = base64.b64decode(r["data"])
+        _write(path, data)
+        return data
 
     def _frame_tree(self, tree, session):
         fr = tree.get("frame") or {}

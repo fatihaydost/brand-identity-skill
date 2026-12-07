@@ -102,7 +102,7 @@ def slugify(name):
 # ---------------------------------------------------------------- check
 
 def cmd_check(args):
-    """Python packages and a real browser start; --json: {ok, python: {module: bool}, browser: launch_check's dict}."""
+    """Python packages and a real browser start; --json: {ok, python: {module: bool}, browser: browserlib.check's dict}."""
     out = _human_out(args)
     python, lines = {}, []
     for mod, _req, feature in pydeps.MODULES:
@@ -126,18 +126,17 @@ def cmd_check(args):
 def _browser_line():
     """(lines, result) after starting the browser for real (about:blank over DevTools, then close): finding it is
     not enough, a container can have Chromium that cannot start. Every candidate tried before the one that starts
-    gets a [--] line with its reason (at most four). result is render_png.launch_check's dict."""
+    gets a [--] line with its reason (at most four). result is browserlib.check's dict."""
     try:
         import browserlib
-        import render_png
-        r = render_png.launch_check(timeout=20)
+        r = browserlib.check(timeout=20)
         no_base = browserlib.no_socket_base()
     except Exception as exc:  # noqa: BLE001 - report, do not crash the health check
         return (f"[--] browser: the start-up check failed ({exc})",
                 {"browser": None, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": str(exc), "tried": []})
     if not r["browser"]:
         line = "[--] browser  (Chrome, Chromium, Edge or Brave; needed for every render)"
-        return line + ("" if r["error"] == render_png.NO_BROWSER else f"\n     {r['error']}"), r
+        return line + ("" if r["error"] == browserlib.NO_BROWSER else f"\n     {r['error']}"), r
     lines = [f"[--] browser: {t['browser']} does not start: {t['error']}" for t in r["tried"] if not t["ok"]][:4]
     if r["ok"]:
         how = ("; started only with --no-sandbox: this system has no usable Chrome sandbox (typical in a container), "
@@ -150,8 +149,8 @@ def _browser_line():
             lines.append("     This environment forbids the Unix socket Chrome needs. A Chromium headless shell starts "
                          "without it: set BRAND_IDENTITY_BROWSER to one (Playwright installs it as "
                          "chromium_headless_shell).")
-    if no_base:
-        lines.append(f"     {no_base}")
+    if no_base:  # an error when nothing started, else a warning (the browser found a way)
+        lines.append(f"[warn] {no_base}" if r["ok"] else f"     {no_base}")
     return "\n".join(lines), r
 
 
