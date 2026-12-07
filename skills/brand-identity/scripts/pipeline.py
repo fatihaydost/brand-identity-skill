@@ -694,14 +694,15 @@ def _summary(states, board, site_line, work, full=False):
         failed = failed or bool(g)
         s = st["ident"].get("set") or {}
         star = "*" if s.get("recommended") else " "
-        lines.append(f"{sid}{star} {s.get('name', '')} · {'✘ ' + str(len(g)) + ' gate' if g else '✔'} · "
-                     f"{len(w)} warn · defaults: {', '.join(st['hits']) or 'none'}")
-        for f in (fs if full else g[:3]):
-            lines.append(f"  {f['severity'].upper()} {f['id']}: {f['message']}"[:170])
+        lines.append((None, f"{sid}{star} {s.get('name', '')} · {'✘ ' + str(len(g)) + ' gate' if g else '✔'} · "
+                            f"{len(w)} warn · defaults: {', '.join(st['hits']) or 'none'}"))
+        for rank, f in enumerate(fs if full else g[:3]):
+            lines.append((rank, f"  {f['severity'].upper()} {f['id']}: {f['message']}"[:170]))
     i18n = next((f for sid in sorted(states) for f in (states[sid].get("final") or states[sid]["findings"])
                  if f.get("id") == "i18n.missing"), None)
     if i18n:  # once for the run: the labels of every output are affected, not one set
-        lines.append(f"warn i18n.missing: {i18n['message']}"[:170] + f" → {i18n.get('suggested_fix') or ''}"[:200])
+        lines.append((0, f"warn i18n.missing: {i18n['message']}"[:170]
+                      + f" → {i18n.get('suggested_fix') or ''}"[:200]))
     tail = []  # board, review and site lines survive the cap
     if board.get("error"):
         failed = True
@@ -712,12 +713,25 @@ def _summary(states, board, site_line, work, full=False):
                  if f["id"] == "board.set-unreadable"]
     if site_line:
         tail.append(site_line)
-    text = "\n".join(lines + tail)
+    text = "\n".join([t for _, t in lines] + tail)
     if not full and len(text.encode()) > STDOUT_CAP:
         room = max(STDOUT_CAP - len("\n".join(tail).encode()) - 60, 300)
-        text = "\n".join(lines).encode()[:room].decode("utf-8", "ignore").rsplit("\n", 1)[0]
-        text += "\n... details: sets/X/identity.json audit (--full)\n" + "\n".join(tail)
+        text = "\n".join(_fit(lines, room) + ["... details: sets/X/identity.json audit (--full)"] + tail)
     return text, failed
+
+
+def _fit(lines, room):
+    """The summary lines that fit in room bytes, in their order: every set's result line (rank None) whatever its
+    size, then detail lines by rank (each set's first gate before any set's second) while they fit. Long work
+    paths make the board lines kept after the cap long; they must not push a set's result off stdout."""
+    keep = {i for i, (rank, _) in enumerate(lines) if rank is None}
+    used = sum(len(lines[i][1].encode()) + 1 for i in keep)
+    for i in sorted((i for i in range(len(lines)) if i not in keep), key=lambda i: (lines[i][0], i)):
+        size = len(lines[i][1].encode()) + 1
+        if used + size <= room:
+            keep.add(i)
+            used += size
+    return [text for i, (_, text) in enumerate(lines) if i in keep]
 
 
 def cli_build(args):
