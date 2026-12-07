@@ -146,7 +146,7 @@ The before row was measured in the same session as the after row. The first base
 counts. sets_b leaves every file of sets A and C untouched in every row. The cb6459d row was measured on 2026-12-03
 on a quiet machine with Chrome 158 (three runs: cold 13.8–14.0 s, sets_b 6.2–6.4 s).
 The two 2026-12-07 rows were measured one after the other with Chrome 158.0.8127.88 while a model training job held
-one core and the GPU (load average 2.5 before the first run, 5.7–7.0 during them): P5 cold 17.4–17.7 s, sets_b
+one core and the GPU (load average 2.5 before the first run, 4.7–7.0 during them): P5 cold 17.4–17.7 s, sets_b
 7.8–8.1 s; cb6459d cold 18.0–20.0 s, sets_b 8.1–9.1 s. Under the same load the P5 code is not slower than the code it
 replaced; the cold figure is higher than the 13.9 s of 2026-12-03 because of the machine, not the code.
 
@@ -162,8 +162,8 @@ Single commands (system `python3`, packages present, one warm-up then three runs
 | `build DEMO` (nothing to do) | 0.43 / 0.44 / 0.45 |
 
 `validate` meets the design's "under one second". Task 1 of P5 measured `fonts search --class sans` at 0.24 s before
-and 0.13–0.14 s after the light-command change (warm uv cache, quiet machine); the design's 3.34 s was taken with a
-cold uv cache.
+and 0.13–0.14 s after the light-command change (warm uv cache, quiet machine); the design's 3.34 s was probably taken
+with a cold uv cache.
 
 Regression: the example work folders (kept outside the public repo) that built without a gate on `af7ba40` are
 built again with the new code, and each must still build without a gate. On cb6459d: 21 pass, 0 fail of 21. On

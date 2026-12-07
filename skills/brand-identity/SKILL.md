@@ -21,13 +21,13 @@ With a site, ask only what `site extract` could not tell (§2).
 
 ## 2. Flow and turn plan (~12–16 turns to the checkpoint)
 
-Scripts: `python3 <skill>/scripts/brand.py <command>` (`--help` on each). Every command ends with a `next:` line
-naming the next command and the cards to read: follow it. When unsure: `next WORK`. Put independent commands in
-one turn. If `check` fails, give the user its install line.
+Scripts: `python3 <skill>/scripts/brand.py <command>` (`--help` on each). Each command but `critique` ends with a
+`next:` line naming the next command and cards to read: follow it. Unsure: `next WORK`. Put independent
+commands in one turn. If `check` fails, give the user its install line.
 
 1. With a site, `site extract WORK URL` first (WORK = `brand-identity/<slug>`, `init NAME`'s folder).
-   Its `init:` line gives the sources and `--state type=refresh`; set the palette and logo states from the
-   user's answer. Then `check` + `init NAME --sets 3 --langs en,tr [--numbers] [--site URL] [--state …]
+   Its `init:` line gives the sources (`--state type=refresh` if it saved the font); set the palette and logo
+   states from the user's answer. Then `check` + `init NAME --sets 3 --langs en,tr [--numbers] [--site URL] [--state …]
    --sector … --audience … --attributes a,b,c --competitors x,y --tagline … --sentence en='…' --nav A,B,C --cta …
    [--source …]` in one turn. Sentence (per language), nav, CTA: real brand copy.
 2. Read the cards `next:` names in one turn. Batch: `fonts search --class a,b --exclude-defaults`,
@@ -44,7 +44,7 @@ one turn. If `check` fails, give the user its install line.
    long kit; `--only`/`--skip a,b`: rebuild parts). Say where the files are.
 
 `mix WORK A:logo A:type B:palette --as D` for parts of different sets. `critique` for an
-existing identity (`critique.md`).
+existing identity.
 
 ## 3. Making the sets
 
@@ -52,12 +52,12 @@ existing identity (`critique.md`).
   together. Write it as one sentence before choosing anything. One **expression move**: the only loud thing.
 - Pick 2–4 decision axes for this brief and place each set on them (−2..+2). Sets should stand apart on at least
   two axes; inside a set the three parts sit at the same position.
-- **Differentiate against the user's real competitors**, not a generic list. Say in `differs_by` where
+- **Differentiate against the user's real competitors**, not a generic list. Say in `differs_by` how
   the set stands apart.
 - **Reflex test**: for each font, colour and mark idea ask "would I propose this for another brand in this
   sector?" If yes, justify it from the brief in `defaults_used[]` (id = flag id or logo tag) or change it. At least one set uses nothing
   from `ai-defaults.md`. "Feels warm" or "feels premium" is not a reason.
-- `keep` parts are constraints: build the new parts to fit them. If a kept part clashes, say so as a suggestion;
+- `keep` parts are constraints: build the new parts to fit them. If a kept part clashes, suggest a fix;
   never change it.
 - Mark `recommended: true` on the set you would defend, and know why.
 - Write all free text (names, mechanism, concept, rationale, labels) in the document language (`init --doc-lang`).

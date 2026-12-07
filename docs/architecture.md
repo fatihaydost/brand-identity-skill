@@ -293,7 +293,7 @@ it in brief.json (an edit in identity.json is overwritten by the next build).
 Handlers: `font_audit.cli_fonts`, `logo_audit.cli_logos`, `site_preview.cli_site`, `kit_build.cli_kit`,
 `pipeline.cli_build|cli_mix|cli_critique`, `precheck.cli_validate|cli_schema`, `workflow.cli_next`; each takes the
 argparse namespace, returns an exit code. `init`, `next`, `schema`, `validate` and `fonts search` need no Python
-package and never hop to uv (`pydeps.LIGHT_COMMANDS`); the others hop once, then a marker keyed on the requirements
+package and never hop to uv (`pydeps.needs_packages`); the others hop once, then a marker keyed on the requirements
 file skips the probe.
 
 | Command | Does | Prints | `--json` (stdout) | `next:` names |
@@ -302,7 +302,7 @@ file skips the probe.
 | `init NAME [--site URL] [--sets 3] [--langs en,tr] [--doc-lang tr] [--numbers] [--state logo=keep …] [--source type=PATH …] [--force]` | work folder, brief.json, sets.json skeleton, set folders; `--force` merges the brief (unnamed components keep their previous state and source) and rewrites every existing set's component mode/source to match | paths (+ one `set X: ...` line per change on `--force`) | `ok` + paths | the folder's step (below) |
 | `schema [sets\|identity\|brief]` | a short field guide and a minimal example (`templates/schema-guide.json`) | field lines | the guide | `validate WORK` |
 | `validate WORK` | every draft, brief, palette and font-name problem at once, without a browser (`precheck.py`); mirrors build's gates; warns on set text that addresses the reader or names another set | one line per problem, counts | `ok`, `counts`, `problems` | the folder's step |
-| `site extract WORK URL` / `site competitors WORK URL…` / `site apply WORK [URL\|mock]` | colours, fonts, logo, signals; `extract` saves the site's web font files under `WORK/source/fonts/` and prints the `init` flags that take them as a refresh source; page text goes under `untrusted_text` and only onto prefixed `site text` lines; `apply` re-applies to the site and re-renders the board (`URL WORK` still works for `extract` and `apply`) | ≤ 15 lines | `ok` + result (+ `proposal` for `extract`) | the folder's step |
+| `site extract WORK URL` / `site competitors WORK URL…` / `site apply WORK [URL\|mock]` | colours, fonts, logo, signals; `extract` saves one of the site's web font files (the body face's, else the heading's) as `WORK/source/fonts/site-body.<ext>` or `site-heading.<ext>` and prints the `init` flags that take it as a refresh source; page text goes under `untrusted_text` and only onto prefixed `site text` lines; `apply` re-applies to the site and re-renders the board (`URL WORK` still works for `extract` and `apply`) | ≤ 15 lines | `ok` + result (+ `proposal` for `extract`) | the folder's step |
 | `fonts search [WORDS] [--class a,b] [--mood …] [--exclude-defaults]` | catalogue query; several classes give one block per class | ≤ 12 rows (6 per class) | `count`, `notes`, `families` (or `classes`) | `write the chosen families in sets.json` |
 | `fonts audit FAMILY… [--langs …] [--numbers]` | §4.3 checks on one or more families or font files in one run; with several, a missing family is a FAIL line and the others are still audited (exit 1 only if none passes) | finding lines; one summary line per family when several | an audit (`passed`, `counts`, `facts`, `findings`); several: `families`, `passed` | `write the chosen families in sets.json` |
 | `logos WORK [--sets A,B]` | sync sets.json → fonts → wordmarks → symbols → lockups → one-colour checks → **one contact sheet** | sheet path + gate lines | `ok` + result | the folder's step |
@@ -317,13 +317,16 @@ exactly one JSON object; a failing command that printed nothing there prints `{"
 `ok` is in the shapes that have it (check, init, logos, mix, site, critique, validate) and matches the exit code.
 
 **`next:` line.** Every command but `critique` and `next` ends with one line `next: brand.py CMD · read: a.md ·
-why`, `next: STOP · why` or `next: <what to do>` (at most 240 bytes; the WORK path is shell-quoted, so the command
-can be copied as printed). It goes to stdout, or to stderr with `--json`, and is printed after an error exit too.
+why`, `next: STOP · why` or `next: <what to do>` (at most 240 bytes, but the command is never cut: only the reason
+is; the WORK path is shell-quoted, so the command can be copied as printed). It goes to stdout, or to stderr with `--json`, and is printed after an error exit too.
 Commands without a work folder print a fixed row (table above). In a work folder `workflow.next_step` takes the
 first row that holds: no brief → `init`; no draft → `schema sets` with the reference cards to read; gates in the draft
-→ `validate WORK`; logo sheet older than the draft (logo new or refresh) → `logos WORK`; board older than the draft
-or the brief, or a set never built → `build WORK`; gates in a set's audit → `build WORK --sets A,C`; no pick → STOP
-(show the board and wait); kit older than its set → `kit WORK X` with `kit.md`; else STOP (the kit's folder).
+→ `validate WORK`; a set `mix` made (`identity.set.mixed_from`) with an empty `differs_by` → `build WORK --sets D`
+(write D's `differs_by` first); logo sheet older than the draft (logo new or refresh) and a set whose mark (a hash of
+its logo and type keys) is not in `.cache/logo-sheet.json`, which `logos` writes → `logos WORK`; board older than
+the draft or the brief, or a set never built → `build WORK`; gates in a set's audit → `build WORK --sets A,C`; no pick
+→ STOP (show the board and wait); kit older than its set → `kit WORK X` with `kit.md`; a kit whose manifest says
+`passed: false` → `kit WORK X` (fix the kit gates: their ids); else STOP (the kit's folder).
 Freshness is file mtimes: `build` touches the board record and `kit` its manifest even when they skipped the work,
 so a draft saved without a change does not keep `next` on the same step. `next WORK` prints the same line on its
 own.
@@ -335,7 +338,8 @@ own.
    sha256. **The brief has full authority over the mode and source of every component it names**
    (`draft_sync.component_states`, the one place of the rule): without `sources.<c>` the identity's old source is
    dropped, except for a logo in `keep|refresh|none` with no source when `WORK/site/logo.svg` exists, which becomes
-   its source; a brief that does not name the component (a v1.0 folder) leaves the old entry.
+   its source; a brief that does not name the component (a v1.0 folder) leaves the old entry, and there too a logo
+   in `keep|refresh|none` without a source takes `WORK/site/logo.svg` when it exists.
 2. the components' build hooks in their `build` rank order from the registry (§4.8): palette, type, logo.
    - palette: build if not built (§3.3) → palette audit (`--context identity`); both run in process
      (`palette_build.build_from_options`, `palette_audit.audit_file`), no child Python.
