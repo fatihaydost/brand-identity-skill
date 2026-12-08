@@ -1326,8 +1326,12 @@ class RenderSession:
 
     @contextlib.contextmanager
     def page(self, width, height, scale=1.0, mobile=False, color_scheme=None):
-        """A plain width x height page (x scale); its target and browser context are closed on exit."""
+        """A plain width x height page (x scale); its target and browser context are closed on exit. CDPError when
+        this session's browser is gone (closed or replaced while the caller waited on `lock`): the caller's next
+        attempt calls session() again and gets the replacement."""
         b = self.browser
+        if b.main is None or not self.alive():
+            raise CDPError(f"the render session's browser is gone ({self.executable})")
         p = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
                        color_scheme=color_scheme, plain=True)
         try:

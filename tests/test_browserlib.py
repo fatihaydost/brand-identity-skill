@@ -284,6 +284,30 @@ class Session(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.render("c.png")))
         self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
 
+    def test_a_stale_session_handle_gives_cdp_error(self):
+        # a caller that waited on the lock of a session another caller has since closed and replaced
+        s = browserlib.session()
+        s.close()
+        with self.assertRaises(browserlib.CDPError):
+            with s.page(64, 48):
+                pass
+
+    def test_render_retries_when_its_session_is_closed_before_it_draws(self):
+        # session() returned, then another thread closed that session before this caller got the lock
+        real = browserlib.session
+        calls = []
+
+        def closed_first(executable=None):
+            s = real(executable)
+            if not calls:
+                s.close()
+            calls.append(s)
+            return s
+        with mock.patch.object(browserlib, "session", closed_first):
+            self.assertTrue(os.path.isfile(self.render("a.png")))
+        self.assertEqual(len(calls), 2)
+        self.assertIsNot(calls[1], calls[0])
+
     def test_dead_browser_is_restarted_once(self):
         self.render("a.png")
         browserlib.session().browser.proc.kill()
