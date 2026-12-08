@@ -902,6 +902,7 @@ class Connection:
         self.in_task = False
         self._seq = 0
         self.crashed = set()     # session ids of page targets that crashed (Page records them)
+        self.abandoned = set()   # ids of calls given up (their page crashed): their replies are dropped on arrival
 
     # -- protocol
     def send(self, method, params=None, session=None):
@@ -916,20 +917,28 @@ class Connection:
 
     def call(self, method, params=None, session=None, timeout=60):
         """A protocol call and its result. CDPError on an error reply or a time-out; TargetCrashed at once when the
-        session's page crashed, before or while the call waits."""
+        session's page crashed, before or while the call waits (also when its reply came in the same poll as the crash)."""
         self.check_crashed(session, method)
         mid = self.send(method, params, session)
         deadline = time.monotonic() + timeout
         while mid not in self.replies:
-            self.check_crashed(session, method)
+            if session is not None and session in self.crashed:
+                self.abandon(mid)
+                self.check_crashed(session, method)
             left = deadline - time.monotonic()
             if left <= 0:
                 raise CDPError(f"{method} timed out after {timeout} s")
             self.pump(left)
         msg = self.replies.pop(mid)
+        self.check_crashed(session, method)  # the crash wins over a reply pumped with it
         if "error" in msg:
             raise CDPError(f"{method}: {msg['error'].get('message')}")
         return msg.get("result", {})
+
+    def abandon(self, mid):
+        """Give up call `mid`: its reply is dropped, now or when it arrives."""
+        if self.replies.pop(mid, None) is None:
+            self.abandoned.add(mid)
 
     def check_crashed(self, session, what):
         """TargetCrashed when `session`'s page crashed."""
@@ -993,7 +1002,10 @@ class Connection:
             if _TRACE:
                 _TRACE.write(f"{time.monotonic():.3f} RECV {raw[:300]}\n")
             if "id" in msg:
-                self.replies[msg["id"]] = msg
+                if msg["id"] in self.abandoned:
+                    self.abandoned.discard(msg["id"])
+                else:
+                    self.replies[msg["id"]] = msg
                 continue
             method, session = msg.get("method"), msg.get("sessionId")
             for cb in list(self.listeners.get((session, method), ())):
@@ -1311,7 +1323,14 @@ class Client:
         if not self.conn.wait(lambda: tid in self.attached, 30):
             raise CDPError("the new page did not attach")
         page._attach(self.attached.pop(tid))
-        page._initialize()
+        try:
+            page._initialize()
+        except TargetCrashed:  # no caller gets this page to close: close its target and context here
+            page.close()
+            self.mine.discard(tid)
+            with self.browser.lock:
+                self.browser.created.pop(tid, None)
+            raise
         return page
 
 
@@ -1485,7 +1504,7 @@ def reopen_session(executable):
         browser, _exe, errors = first_that_starts(_start_render, cands=[live.executable])
         if browser is None:
             raise RuntimeError("no browser started: " + "; ".join(errors))
-        _SESSION = RenderSession(browser)
+        _SESSION = RenderSession(browser, restarted=live.restarted)
 
 
 def prestart(executable=None):
@@ -1696,7 +1715,10 @@ class Page:
         ids = [(m, c.send(m, p, s)) for m, p in calls]
         for m, i in ids:
             c.wait(lambda: i in c.replies or s in c.crashed, 30)
-            c.check_crashed(s, m)  # a page that crashes while it is set up (issue #8): no reply comes, stop at once
+            if s in c.crashed:  # a page that crashes while it is set up (issue #8): no reply comes, stop at once
+                for _m, j in ids:
+                    c.abandon(j)
+                c.check_crashed(s, m)
             msg = c.replies.pop(i, {})
             if m == "Page.getFrameTree" and "result" in msg:
                 self._frame_tree(msg["result"]["frameTree"], s)
@@ -1986,6 +2008,7 @@ class Page:
             if "timed out" in str(exc):
                 raise self._timeout(timed_out, "no reply to Page.navigate", None) from None
             raise NavigationError(f"page.goto: {exc}") from None
+        self.conn.check_crashed(self.session, "page.goto")  # a crash is not a navigation error
         if r.get("errorText"):
             raise NavigationError(f"page.goto: {r['errorText']} at {url}")
         loader = r.get("loaderId")

@@ -234,7 +234,7 @@ def _drive_together(items):
                 if items[i][0].session in conn.crashed:
                     what = "load"
                     if step[0] == "call":
-                        conn.replies.pop(key, None)
+                        conn.abandon(key)
                         what = step[1]
                     advance(i, exc=browserlib.TargetCrashed(f"{what}: the page crashed"))
                     continue

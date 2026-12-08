@@ -990,6 +990,84 @@ class Crash(unittest.TestCase):
         self.assertLessEqual(time.monotonic() - t0, 2)
         self.assertEqual(b.new_page().evaluate("() => 1"), 1)  # the browser goes on
 
+    def test_a_page_that_crashes_while_it_is_set_up_is_closed(self):
+        b = self.site_browser()
+        conn = b.main.conn
+
+        def pages():
+            return {t["targetId"] for t in conn.call("Target.getTargets")["targetInfos"] if t["type"] == "page"}
+        before, mine, created = pages(), set(b.main.mine), set(b.created)
+        real = browserlib.Connection.send
+
+        def send(c, method, params=None, session=None):
+            mid = real(c, method, params, session)
+            if method == "Page.enable" and session:
+                real(c, "Page.crash", None, session)
+            return mid
+        with mock.patch.object(browserlib.Connection, "send", send):
+            with self.assertRaises(browserlib.TargetCrashed):
+                b.new_page()
+        self.assertEqual(pages(), before)  # its target and browser context are gone
+        self.assertEqual(b.main.mine, mine)
+        self.assertEqual(set(b.created), created)
+        self.assertEqual(conn.crashed, set())
+
+    @contextlib.contextmanager
+    def crash_event(self, page, method, with_reply=True):
+        """The page's transport wrapped: Inspector.targetCrashed for the page arrives in the same poll as the reply to
+        the next `method` call (after the reply), or, with_reply=False, in the first poll after that call is sent
+        (before its reply). Yields the list that gets the call's id."""
+        conn, ids, real_send, real_poll = page.conn, [], page.conn.send, page.conn.ws.poll
+        event = json.dumps({"method": "Inspector.targetCrashed", "params": {}, "sessionId": page.session})
+
+        def send(m, params=None, session=None):
+            mid = real_send(m, params, session)
+            if m == method and session == page.session and not ids:
+                ids.append(mid)
+            return mid
+
+        def poll(timeout):
+            out = list(real_poll(timeout))
+            if ids and not getattr(poll, "done", False):
+                if not with_reply or any(json.loads(raw).get("id") == ids[0] for raw in out):
+                    poll.done = True
+                    out.append(event)
+            return out
+        with mock.patch.object(conn, "send", send), mock.patch.object(conn.ws, "poll", poll):
+            yield ids
+
+    def test_a_reply_that_comes_with_the_crash_event_loses_to_it(self):
+        page = self.site_browser().new_page()
+        with self.crash_event(page, "Runtime.evaluate") as ids:
+            with self.assertRaises(browserlib.TargetCrashed):
+                page.evaluate("() => 1")
+        self.assertEqual(len(ids), 1)
+        self.assertNotIn(ids[0], page.conn.replies)
+
+    def test_goto_whose_reply_comes_with_the_crash_event_raises_target_crashed(self):
+        page = self.site_browser().new_page()
+        with self.crash_event(page, "Page.navigate") as ids:
+            with self.assertRaises(browserlib.TargetCrashed):
+                page.goto("http://127.0.0.1:9/")  # a refused port: Page.navigate's reply has an errorText
+        self.assertEqual(len(ids), 1)
+
+    def test_the_reply_of_a_call_that_ended_in_a_crash_is_dropped(self):
+        page = self.site_browser().new_page()
+        with self.crash_event(page, "Runtime.evaluate", with_reply=False) as ids:
+            with self.assertRaises(browserlib.TargetCrashed):
+                page.evaluate("() => new Promise(r => setTimeout(() => r(1), 300))")
+            page.conn.sleep(1.0)  # the reply arrives meanwhile
+        self.assertEqual(len(ids), 1)
+        self.assertNotIn(ids[0], page.conn.replies)
+
+    def test_a_reopened_session_keeps_its_restart_budget(self):
+        s = browserlib.session(BROWSER)
+        s.restarted = True  # this browser already replaced one that died
+        browserlib.reopen_session(s.executable)
+        s2 = browserlib.session(BROWSER)
+        self.assertIsNot(s2, s)
+        self.assertTrue(s2.restarted)
+
     def test_other_pages_of_the_browser_keep_working(self):
         b = self.site_browser()
         crashed, other = b.new_page(), b.new_page()
