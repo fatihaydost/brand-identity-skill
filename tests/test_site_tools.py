@@ -2,6 +2,7 @@
 
 Browser-dependent tests are skipped when no Chromium-based browser is found.
 """
+import argparse
 import contextlib
 import functools
 import http.server
@@ -391,6 +392,38 @@ class TestIdentityInputs(unittest.TestCase):
                            text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 2)
         self.assertIn("no sets found", r.stderr)
+
+
+@unittest.skipUnless(BROWSER, "no Chromium-based browser")
+class TestMockApply(unittest.TestCase):
+    """`site apply WORK mock` in process: every mock screen of every set is drawn, in one browser (the render session;
+    render_png.screenshot_many)."""
+
+    def test_mock_apply_writes_every_screen_with_one_browser(self):
+        import browserlib
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        for sid in "AB":
+            make_set(work, sid)
+        browserlib.close_sessions()
+        self.addCleanup(browserlib.close_sessions)
+        n = len(browserlib.LAUNCHES)
+        args = argparse.Namespace(action="apply", targets=[work, "mock"], sets=None, full=False, board=False)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = sp.cli_site(args)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+        slugs = {sid: sp._set_slug(read(os.path.join(work, "sets", sid, "identity.json"), True), sid) for sid in "AB"}
+        want = sorted([f"site/{slugs[sid]}/{t}{ext}" for sid in "AB" for t in sp.MOCK_DEFAULT
+                       for ext in (".html", "-desktop.png", "-mobile.png")] + ["site/apply.json"])
+        got = sorted(os.path.relpath(os.path.join(d, f), work).replace(os.sep, "/")
+                     for d, _dirs, files in os.walk(os.path.join(work, "site")) for f in files)
+        self.assertEqual(got, want)
+        for rel in want:
+            if rel.endswith("-desktop.png"):
+                self.assertEqual(rp.png_size(os.path.join(work, rel)), (1440, 900), rel)
+            elif rel.endswith("-mobile.png"):
+                self.assertEqual(rp.png_size(os.path.join(work, rel)), (780, 1688), rel)
 
 
 class TestSiteToolChecks(unittest.TestCase):

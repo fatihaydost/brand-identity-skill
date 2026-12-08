@@ -553,40 +553,103 @@ def note_render(path):
     RENDERS.append(path)
 
 
+class _Card:
+    """One card being drawn: its set, faces, paths and inputs hash; write() writes card.html (with findings)."""
+
+    def __init__(self, set_dir, probe, out, scale, date_str):
+        self.info = info = pl.load_set(set_dir)
+        self.faces = pl.resolve_faces(info["identity"], info["dir"])
+        self.html = os.path.join(info["dir"], "card.html")
+        self.png = out or os.path.join(info["dir"], "card.png")
+        self.tr = pl.strings(info)
+        self.probe, self.scale, self.date_str = probe, scale, date_str
+        try:
+            self.h = inputs_sha(info["dir"], scale=scale, probe=probe) if out is None else None
+        except Exception:  # noqa: BLE001 - unknown inputs: the card is drawn but never counted as fresh
+            self.h = None
+        try:  # the card on disk is about to change: until this render finishes, nothing counts as fresh
+            os.remove(_cache_path(info["dir"]))
+        except FileNotFoundError:
+            pass
+        self.write(None)
+
+    def write(self, findings):
+        with open(self.html, "w", encoding="utf-8") as fh:
+            fh.write(build_html(self.info, self.faces, os.path.dirname(self.html), findings, date_str=self.date_str,
+                                tr=self.tr))
+
+    def job(self):
+        """render_png.render's arguments for this card."""
+        return dict(html=self.html, out=self.png, width=W, height=H, probe=self.probe, scale=self.scale)
+
+    def findings(self, result):
+        """The card's findings from its first drawing; a gate among them: card.html is written again with them."""
+        note_render(self.png)
+        found = card_findings(result, self.faces, self.info["identity"], self.tr) if self.probe else \
+            self.tr.findings("card")
+        if _gated(found):  # the second pass shows the card's own failure
+            self.write(found)
+        return found
+
+    def done(self, findings, result):
+        """render's dict, once the card is drawn for the last time (and the card cache is written)."""
+        gates = [f for f in findings if f["severity"] == "gate"]
+        if self.probe:  # remembered for the board and the build when the card is not re-rendered
+            freshness.write_if_changed(_cache_path(self.info["dir"]), {"inputs_sha256": self.h, "findings": findings})
+        return {"html": self.html, "png": self.png, "findings": findings,
+                "passed": not gates and not first_gate(self.info["identity"], findings),
+                "probe": {k: result.get(k) for k in ("fonts", "roles", "overflow", "logo_px")} if self.probe else None,
+                "fonts": [{k: f[k] for k in ("role", "family", "weight", "path", "how")} for f in self.faces]}
+
+
+def _gated(findings):
+    return any(f["severity"] == "gate" for f in findings)
+
+
 def render(set_dir, probe=True, out=None, scale=2.0, date_str=None):
     """Write <set>/card.html and card.png. Returns {html, png, findings, passed, probe, fonts}."""
-    info = pl.load_set(set_dir)
-    faces = pl.resolve_faces(info["identity"], info["dir"])
-    html_path = os.path.join(info["dir"], "card.html")
-    png = out or os.path.join(info["dir"], "card.png")
-    tr = pl.strings(info)
+    card = _Card(set_dir, probe, out, scale, date_str)
+    result = render_png.render(**card.job())
+    findings = card.findings(result)
+    if _gated(findings):
+        result = render_png.render(**card.job())
+        note_render(card.png)
+    return card.done(findings, result)
 
-    def write(findings):
-        with open(html_path, "w", encoding="utf-8") as fh:
-            fh.write(build_html(info, faces, os.path.dirname(html_path), findings, date_str=date_str, tr=tr))
 
-    try:
-        h = inputs_sha(info["dir"], scale=scale, probe=probe) if out is None else None
-    except Exception:  # noqa: BLE001 - unknown inputs: the card is drawn but never counted as fresh
-        h = None
-    try:  # the card on disk is about to change: until this render finishes, nothing counts as fresh
-        os.remove(_cache_path(info["dir"]))
-    except FileNotFoundError:
-        pass
-    write(None)
-    result = render_png.render(html_path, png, W, H, probe=probe, scale=scale)
-    note_render(png)
-    findings = card_findings(result, faces, info["identity"], tr) if probe else tr.findings("card")
-    if any(f["severity"] == "gate" for f in findings):  # second pass so the card shows its own failure
-        write(findings)
-        result = render_png.render(html_path, png, W, H, probe=probe, scale=scale)
-        note_render(png)
-    gates = [f for f in findings if f["severity"] == "gate"]
-    if probe:  # remembered for the board and the build when the card is not re-rendered
-        freshness.write_if_changed(_cache_path(info["dir"]), {"inputs_sha256": h, "findings": findings})
-    return {"html": html_path, "png": png, "findings": findings, "passed": not gates and not first_gate(info["identity"], findings),
-            "probe": {k: result.get(k) for k in ("fonts", "roles", "overflow", "logo_px")} if probe else None,
-            "fonts": [{k: f[k] for k in ("role", "family", "weight", "path", "how")} for f in faces]}
+def render_many(set_dirs, probe=True, scale=2.0, date_str=None):
+    """render for several sets, their cards drawn together (render_png.render_many); the cards whose findings have a
+    gate are drawn a second time together, after the first round. Returns {set_dir: render's dict, or the exception
+    that kept that card from being drawn}, in the order of set_dirs."""
+    out, cards = {}, {}
+    for d in set_dirs:
+        try:
+            cards[d] = _Card(d, probe, None, scale, date_str)
+        except Exception as exc:  # noqa: BLE001 - one set's error is its own result
+            out[d] = exc
+    found, again = {}, []
+    for d, r in zip(list(cards), render_png.render_many([c.job() for c in cards.values()])):
+        if isinstance(r, Exception):
+            out[d] = r
+            continue
+        try:
+            found[d] = (cards[d].findings(r), r)
+            if _gated(found[d][0]):
+                again.append(d)
+            else:
+                out[d] = cards[d].done(*found[d])
+        except Exception as exc:  # noqa: BLE001
+            out[d] = exc
+    for d, r in zip(again, render_png.render_many([cards[d].job() for d in again]) if again else []):
+        if isinstance(r, Exception):
+            out[d] = r
+            continue
+        note_render(cards[d].png)
+        try:
+            out[d] = cards[d].done(found[d][0], r)
+        except Exception as exc:  # noqa: BLE001
+            out[d] = exc
+    return {d: out[d] for d in set_dirs}
 
 
 def main(argv=None):

@@ -416,29 +416,36 @@ def _card_sha(set_dir, ident):
         return None
 
 
-def _card(state, cross, skipped, force=False):
-    """Audit the set in memory and draw its card unless card.png is fresh (drawn from inputs with the same hash, as
-    the card cache records; `force` draws it anyway). Writes identity.json (only when changed) and returns (final
-    findings, card findings, inputs hash of the card on disk, None when unknown or the render failed)."""
+def _cards(states, cross, skipped, force=False):
+    """Audit every set in memory and draw the cards that are not fresh (card.png drawn from inputs with the same hash,
+    as the card cache records; `force` draws them all) together: identity_card.render_many. Writes each identity.json
+    (only when changed) and sets each state's "final" (findings) and "card" (card findings); returns {set dir: inputs
+    hash of the card on disk, None when unknown or the render failed}."""
     import identity_card
-    ident, sid = state["ident"], state["id"]
-    base = state["findings"] + cross
-    _audit(ident, base, state.get("hits"))
-    card = None if force else identity_card.fresh_findings(state["dir"], _card_sha(state["dir"], ident))
-    if card is not None:
-        skipped.append(f"sets/{sid}/card.png")
-    else:
-        _save(state, base)  # the card reads identity.json from disk
-        try:
-            card = identity_card.render(state["dir"])["findings"]
-        except Exception as exc:  # noqa: BLE001
-            card = [error_finding("card.render-error", "card", exc)]
-    h = identity_card.card_sha(state["dir"])  # the card actually on disk; None after a failed render
-    req = [c for c in components.names("set")
-           if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
-    ident["derived"] = [{"file": "card.png", "requires": req, "inputs_sha256": h}]
-    final = _save(state, base + [f for f in card if f["severity"] != "info"])
-    return final, card, h
+    stale = []
+    for st in states:  # first every set's audit and identity.json: a card reads identity.json from disk
+        _audit(st["ident"], st["findings"] + cross, st.get("hits"))
+        st["card"] = None if force else identity_card.fresh_findings(st["dir"], _card_sha(st["dir"], st["ident"]))
+        if st["card"] is not None:
+            skipped.append(f"sets/{st['id']}/card.png")
+        else:
+            _save(st, st["findings"] + cross)
+            stale.append(st)
+    drawn = identity_card.render_many([st["dir"] for st in stale]) if stale else {}
+    hashes = {}
+    for st in states:
+        r = drawn.get(st["dir"])
+        if isinstance(r, Exception):
+            st["card"] = [error_finding("card.render-error", "card", r)]
+        elif r is not None:
+            st["card"] = r["findings"]
+        h = hashes[st["dir"]] = identity_card.card_sha(st["dir"])  # the card actually on disk; None after a failure
+        ident = st["ident"]
+        req = [c for c in components.names("set")
+               if ((ident.get("components") or {}).get(c) or {}).get("mode") != "none"]
+        ident["derived"] = [{"file": "card.png", "requires": req, "inputs_sha256": h}]
+        st["final"] = _save(st, st["findings"] + cross + [f for f in st["card"] if f["severity"] != "info"])
+    return hashes
 
 
 def _failed_state(rec, exc):
@@ -604,9 +611,9 @@ def run_build(work, sets=None, site=True, force=False):
                                "hits": defaults_matches(ident, _json(os.path.join(d, "palette.json")))}
     cross = cohesion_findings(all_states)
     skipped, cards = [], {}
+    hashes = _cards(list(states.values()), cross, skipped, force)
     for st in states.values():
-        st["final"], st["card"], h = _card(st, cross, skipped, force)
-        cards[os.path.abspath(st["dir"])] = {"findings": st["card"], "inputs_sha256": h}
+        cards[os.path.abspath(st["dir"])] = {"findings": st["card"], "inputs_sha256": hashes[st["dir"]]}
         if "build_findings" in st:
             _record_build(work, st, entries.get(st["id"]), brief)
     site_line = None

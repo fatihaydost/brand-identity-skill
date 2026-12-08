@@ -375,6 +375,165 @@ class Session(unittest.TestCase):
         self.assertIsNone(s.browser.proc)
 
 
+PROBE_DOC = """<!doctype html><html><head><style>
+@font-face{font-family:Fixture Arvo;src:url('%(arvo)s');font-weight:400}
+body{margin:0;background:#faf7f2;color:#1f1a17;font:16px/1.4 'Fixture Arvo'}
+h1{margin:0;font:400 40px/1 'Fixture Arvo';color:#1f1a17}
+.tiny{color:#d8d2ca}.box{width:120px;overflow:hidden;white-space:nowrap}
+</style></head><body>
+<h1 data-role="display">Ferrow</h1><p data-role="text">Body copy in the fixture face.</p>
+<p class="tiny">low contrast line</p><div class="box">a line that is much too long for its box</div>
+<svg data-logo="hero" width="80" height="32" viewBox="0 0 80 32"><rect width="80" height="32" fill="#c2410c"/></svg>
+</body></html>"""
+
+PAGES_DOC = """<!doctype html><html><head><style>
+@page{size:400px 300px;margin:0}body{margin:0}
+.page{width:400px;height:300px;font:24px/1 sans-serif;break-after:page}
+</style></head><body>
+<div class="page" data-name="cover" style="background:#0f766e;color:#fff">Cover</div>
+<div class="page" data-name="colour" style="background:#c2410c;color:#fff">Colour</div>
+</body></html>"""
+
+
+def _probe(result):
+    """A render() result without its output paths: what two renders of one document must share."""
+    return {k: v for k, v in result.items() if k not in ("png", "pages", "pdf")}
+
+
+@needs_browser
+class Many(unittest.TestCase):
+    """render_png.render_many / screenshot_many draw up to render_png.BATCH pages together in the render session, each
+    page in its own window and browser context: the same results as one at a time, in job order, and one job's error
+    is that job's result only."""
+
+    def setUp(self):
+        import render_png
+        self.rp = render_png
+        self.tmp = tempfile.mkdtemp(prefix="bi-many-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        browserlib.close_sessions()
+        self.addCleanup(browserlib.close_sessions)
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_SESSION", "BRAND_IDENTITY_BROWSER")}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def doc(self, name, text):
+        path = os.path.join(self.tmp, name)
+        Path(path).write_text(text, encoding="utf-8")
+        return path
+
+    def colour_doc(self, name, rgb):
+        return self.doc(name, "<!doctype html><body style='margin:0;background:rgb(%d,%d,%d)'></body>" % rgb)
+
+    def fixture_jobs(self, folder):
+        arvo = Path(os.path.join(FONTS, "Arvo-Regular.ttf")).as_uri()
+        probe = self.doc("probe.html", PROBE_DOC % {"arvo": arvo})
+        pages = self.doc("pages.html", PAGES_DOC)
+        out = os.path.join(self.tmp, folder)
+        return [dict(html=probe, out=os.path.join(out, "probe.png"), width=640, height=400),
+                dict(html=pages, out=os.path.join(out, "pages"), width=400, height=300, pages=True, pdf=True, scale=1),
+                dict(html=SITE_FIXTURE, out=os.path.join(out, "site.png"), width=1200, height=800)]
+
+    def test_results_match_single_renders(self):
+        one = [self.rp.render(**job) for job in self.fixture_jobs("one")]
+        many = self.rp.render_many(self.fixture_jobs("many"))
+        self.assertEqual(len(many), 3)
+        for single, together in zip(one, many):
+            self.assertIsInstance(together, dict, together)
+            self.assertEqual(_probe(together), _probe(single))
+            pngs = lambda r: list(r.get("pages") or [r["png"]])  # noqa: E731
+            self.assertEqual([self.rp.png_size(p) for p in pngs(together)], [self.rp.png_size(p) for p in pngs(single)])
+            self.assertTrue(all(os.path.isfile(p) for p in pngs(together)))
+        self.assertEqual(len(one[1]["pages"]), 2)
+        self.assertTrue(one[0]["overflow"] and not all(t["ok"] for t in one[0]["text_contrast"]))
+
+    def test_screenshots_match_single_screenshots(self):
+        html = self.colour_doc("c.html", (15, 118, 110))
+        jobs = [dict(html_path=html, png_path=os.path.join(self.tmp, "d.png"), width=300, height=200),
+                dict(html_path=html, png_path=os.path.join(self.tmp, "m.png"), width=120, height=240, scale=2,
+                     mobile=True),
+                dict(html_path=SITE_FIXTURE, png_path=os.path.join(self.tmp, "f.png"), width=800, height=300,
+                     full_page=True)]
+        one = []
+        for job in jobs:
+            one.append(self.rp.screenshot_html(**dict(job, png_path=job["png_path"] + ".one.png")))
+        many = self.rp.screenshot_many(jobs)
+        self.assertEqual(many, one)
+        for job in jobs:
+            self.assertEqual(self.rp.png_size(job["png_path"]), self.rp.png_size(job["png_path"] + ".one.png"))
+
+    def test_one_bad_job_does_not_fail_the_others(self):
+        a, c = self.colour_doc("a.html", (200, 0, 0)), self.colour_doc("c.html", (0, 0, 200))
+        jobs = [dict(html=a, out=os.path.join(self.tmp, "a.png"), width=64, height=48, probe=False, scale=1),
+                dict(html=os.path.join(self.tmp, "missing.html"), out=os.path.join(self.tmp, "b.png"), width=64,
+                     height=48, probe=False, scale=1),
+                dict(html=c, out=os.path.join(self.tmp, "c.png"), width=64, height=48, probe=False, scale=1)]
+        res = self.rp.render_many(jobs)
+        self.assertEqual([type(r) for r in res], [dict, FileNotFoundError, dict])
+        self.assertEqual(png_rows(res[0]["png"])[5][5], (200, 0, 0))
+        self.assertEqual(png_rows(res[2]["png"])[5][5], (0, 0, 200))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "b.png")))
+        shots = self.rp.screenshot_many([dict(html_path=a, png_path=os.path.join(self.tmp, "sa.png"), width=64, height=48),
+                                         dict(html_path=os.path.join(self.tmp, "missing.html"),
+                                              png_path=os.path.join(self.tmp, "sb.png"), width=64, height=48)])
+        self.assertIsInstance(shots[0], tuple)
+        self.assertIsInstance(shots[1], FileNotFoundError)
+
+    def test_page_taller_than_the_limit_is_its_own_error(self):
+        tall = self.doc("tall.html", "<!doctype html><body style='margin:0'><div class='page' data-name='tall' "
+                                     f"style='width:200px;height:{self.rp.MAX_HEIGHT + 400}px;background:#0f766e'>"
+                                     "</div></body>")
+        a, c = self.colour_doc("a.html", (200, 0, 0)), self.colour_doc("c.html", (0, 0, 200))
+        jobs = [dict(html=a, out=os.path.join(self.tmp, "a.png"), width=64, height=48, probe=False, scale=1),
+                dict(html=tall, out=os.path.join(self.tmp, "tall"), width=200, height=300, pages=True, probe=False,
+                     scale=1),
+                dict(html=c, out=os.path.join(self.tmp, "c.png"), width=64, height=48, probe=False, scale=1)]
+        res = self.rp.render_many(jobs)
+        self.assertIsInstance(res[0], dict)
+        self.assertIsInstance(res[1], Exception)
+        self.assertIn(str(self.rp.MAX_HEIGHT), str(res[1]))
+        self.assertIsInstance(res[2], dict)
+        self.assertEqual(png_rows(res[2]["png"])[5][5], (0, 0, 200))
+        with self.assertRaises(RuntimeError) as cm:  # one at a time: the same error
+            self.rp.render(**jobs[1])
+        self.assertIn(str(self.rp.MAX_HEIGHT), str(cm.exception))
+
+    def test_more_jobs_than_one_batch_come_back_in_order(self):
+        self.assertEqual(self.rp.BATCH, 4)
+        colours = [(20 * i + 10, 100, 200 - 20 * i) for i in range(9)]
+        jobs = [dict(html=self.colour_doc(f"p{i}.html", rgb), out=os.path.join(self.tmp, f"p{i}.png"), width=64,
+                     height=48, probe=False, scale=1) for i, rgb in enumerate(colours)]
+        real, batches = self.rp._draw_batch, []
+
+        def spy(items):
+            batches.append(len(items))
+            return real(items)
+        n = len(browserlib.LAUNCHES)
+        with mock.patch.object(self.rp, "_draw_batch", spy):
+            res = self.rp.render_many(jobs)
+        self.assertEqual(len(res), 9)
+        self.assertEqual(batches, [4, 4, 1])
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+        for i, (r, rgb) in enumerate(zip(res, colours)):
+            self.assertEqual(r["png"], os.path.abspath(jobs[i]["out"]))
+            self.assertEqual(png_rows(r["png"])[5][5], rgb, i)
+
+    def test_an_interrupt_stops_the_batches_not_started(self):
+        html = self.colour_doc("a.html", (200, 0, 0))
+        jobs = [dict(html_path=html, png_path=os.path.join(self.tmp, f"s{i}.png"), width=64, height=48)
+                for i in range(9)]
+        calls = []
+
+        def interrupted(items):
+            calls.append(len(items))
+            raise KeyboardInterrupt  # a Ctrl+C (or SIGTERM's SystemExit) while the first batch draws
+        with mock.patch.object(self.rp, "_draw_batch", interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                self.rp.screenshot_many(jobs)
+        self.assertEqual(calls, [4])
+
+
 @needs_browser
 class Prestart(unittest.TestCase):
     """prestart() starts and warms the render session in the background; the next render waits for it and uses it.

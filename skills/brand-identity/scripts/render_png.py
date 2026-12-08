@@ -22,6 +22,8 @@ render(html, out, width, height, pdf=False, pages=False, probe=True) is the meas
 card, board and kit: one page that also reports FontFace states, each [data-role]'s computed font,
 overflowing text, text contrast and [data-logo] heights, screenshots every `.page` element, prints a PDF and lists
 its embedded fonts (Type3 = a synthesised style or a variable font leaked through). screenshot_html(...) keeps its original behaviour.
+render_many(jobs) and screenshot_many(jobs) draw several pages together (BATCH at a time, each in its own window and
+browser context of the render session) with the same steps, and give each job its result or its own exception.
 
 Exit codes: 0 ok, 1 render failed, 2 bad arguments, 3 no browser found.
 """
@@ -32,6 +34,7 @@ import json
 import os
 import re
 import sys
+import time
 from urllib.parse import quote
 
 sys.dont_write_bytecode = True
@@ -43,6 +46,11 @@ import browserlib  # noqa: E402
 from browserlib import NO_BROWSER  # noqa: E402,F401  (render_png.NO_BROWSER stays a name for callers)
 
 MAX_HEIGHT = 16000
+BATCH = 4  # render_many / screenshot_many: at most this many pages are drawn together; the rest wait for the next batch
+
+
+class PageTooTall(RuntimeError):
+    """render(pages=True): a `.page` element taller than MAX_HEIGHT CSS px (not drawn; not tried a second time)."""
 
 
 def setup_console():
@@ -80,25 +88,45 @@ def _launch_render(browser, timeout):
 
 
 @contextlib.contextmanager
-def _plain_page(browser, timeout, width, height, scale, mobile=False, color_scheme=None):
-    """A plain page of the render session (browserlib.session(browser), its lock held), or of a browser of its own
-    with BRAND_IDENTITY_SESSION=off. Yields (page, the browser's executable); the page (and its own browser) is closed
-    on exit."""
-    if browserlib.session_off():
-        b = _launch_render(browser, timeout)
-        try:
-            page = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
-                              color_scheme=color_scheme, plain=True)
+def _plain_pages(browser, timeout, views):
+    """Plain pages of the render session (browserlib.session(browser), its lock held), or of a browser of its own with
+    BRAND_IDENTITY_SESSION=off, one per view (width, height, scale, mobile, color_scheme), each in its own window and
+    browser context. Yields ([page, or the exception that kept it from opening], the browser's executable); the pages
+    (and the own browser) are closed on exit."""
+    with contextlib.ExitStack() as stack:
+        if browserlib.session_off():
+            b = _launch_render(browser, timeout)
+            stack.callback(b.close)
+            used = b.executable
+
+            def opened(width, height, scale, mobile, color_scheme):
+                page = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
+                                  color_scheme=color_scheme, plain=True)
+                stack.callback(page.close)
+                return page
+        else:
+            s = browserlib.session(browser)
+            stack.enter_context(s.lock)
+            used = s.executable
+
+            def opened(*view):
+                return stack.enter_context(s.page(*view))
+        pages = []
+        for view in views:
             try:
-                yield page, b.executable
-            finally:
-                page.close()
-        finally:
-            b.close()
-        return
-    s = browserlib.session(browser)
-    with s.lock, s.page(width, height, scale, mobile, color_scheme) as page:
-        yield page, s.executable
+                pages.append(opened(*view))
+            except (RuntimeError, OSError, ValueError, KeyError) as exc:
+                pages.append(exc)
+        yield pages, used
+
+
+@contextlib.contextmanager
+def _plain_page(browser, timeout, width, height, scale, mobile=False, color_scheme=None):
+    """One page of _plain_pages: yields (page, the browser's executable); the error when it did not open."""
+    with _plain_pages(browser, timeout, [(width, height, scale, mobile, color_scheme)]) as (pages, used):
+        if isinstance(pages[0], Exception):
+            raise pages[0]
+        yield pages[0], used
 
 
 def launch_check(browser=None, timeout=20):
@@ -116,40 +144,241 @@ SETTLE_JS = """(async () => {
 })()"""
 
 
-def screenshot_html(html_path, png_path, width=1440, height=900, scale=1.0, full_page=False, browser=None,
-                    timeout=60, mobile=False, color_scheme=None):
-    """Screenshot `html_path` at a width x height CSS-px viewport (x scale). `full_page` grows the viewport
-    to the document height (max MAX_HEIGHT). `browser` alone, else the first candidate that starts. Returns
-    (width, height_css, the browser that drew)."""
+RAF_JS = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+
+
+# ----------------------------------------------------------------------------- page steps
+# A drawing is a generator of protocol steps, so one page (render, screenshot_html) and several pages together
+# (render_many, screenshot_many) run the same code: it yields ("call", method, params, timeout) and gets the reply's
+# result (a CDPError is thrown into it), or ("load", loader id, timeout) and gets whether that load event came.
+
+def _navigate(url, timeout):
+    loader = (yield ("call", "Page.navigate", {"url": url}, timeout)).get("loaderId")
+    if loader:
+        yield ("load", loader, timeout)  # not loaded in time: go on, as render_png always did
+
+
+def _eval(expression, timeout):
+    r = yield ("call", "Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True},
+               timeout)
+    return r.get("result", {}).get("value")
+
+
+def _write_png(path, shot):
+    with open(path + ".part", "wb") as fh:
+        fh.write(base64.b64decode(shot["data"]))
+    os.replace(path + ".part", path)
+
+
+def _step(page, step):
+    """One step on one page (the one-page driver)."""
+    if step[0] == "call":
+        return page.call(step[1], step[2], step[3])
+    loader = step[1]
+    return page.conn.wait(lambda: loader in page._loads, step[2])
+
+
+def _drive(page, steps):
+    """Run a drawing's steps on one page; its return value."""
+    value = None
+    while True:
+        try:
+            step = steps.send(value)
+        except StopIteration as stop:
+            return stop.value
+        value = _step(page, step)
+
+
+def _drive_together(items):
+    """Run several drawings, one per page of one connection [(page, steps)], step by step together: each round sends
+    every drawing's next call at once, then waits for all of them. Returns [return value or exception] in order; one
+    drawing's error ends only that drawing. A connection that fails ends the drawings not finished yet."""
+    out, steps, conn = [None] * len(items), {}, items[0][0].conn
+
+    def advance(i, value=None, exc=None):
+        gen = items[i][1]
+        try:
+            steps[i] = gen.throw(exc) if exc is not None else gen.send(value)
+        except StopIteration as stop:
+            out[i] = stop.value
+            steps.pop(i, None)
+        except Exception as e:  # noqa: BLE001 - this drawing's own error is its result
+            out[i] = e
+            steps.pop(i, None)
+
+    for i in range(len(items)):
+        advance(i)
+    try:
+        while steps:
+            now, waiting = time.monotonic(), {}
+            for i, step in steps.items():
+                page = items[i][0]
+                if step[0] == "call":
+                    waiting[i] = (conn.send(step[1], step[2], page.session), now + step[3], step)
+                else:
+                    waiting[i] = (step[1], now + step[2], step)
+
+            def done(i):
+                key, deadline, step = waiting[i]
+                if step[0] == "call":
+                    return key in conn.replies or time.monotonic() >= deadline
+                return key in items[i][0]._loads or time.monotonic() >= deadline
+            conn.wait(lambda: all(done(i) for i in waiting), max(d for _k, d, _s in waiting.values()) - now)
+            for i, (key, _deadline, step) in waiting.items():
+                if step[0] == "load":
+                    advance(i, key in items[i][0]._loads)
+                    continue
+                msg = conn.replies.pop(key, None)
+                if msg is None:
+                    advance(i, exc=browserlib.CDPError(f"{step[1]} timed out after {step[3]} s"))
+                elif "error" in msg:
+                    advance(i, exc=browserlib.CDPError(f"{step[1]}: {msg['error'].get('message')}"))
+                else:
+                    advance(i, msg.get("result", {}))
+    except Exception as exc:  # noqa: BLE001 - the connection failed: every drawing still running
+        for i in list(steps):
+            items[i][1].close()
+            out[i] = exc
+    return out
+
+
+# ----------------------------------------------------------------------------- jobs
+# A job: the browser and page a drawing needs, how to make its steps and how to name it in an error.
+
+class _Job:
+    def __init__(self, verb, label, browser, timeout, view, steps):
+        self.verb, self.label, self.browser, self.timeout, self.view, self.steps = (verb, label, browser, timeout,
+                                                                                 view, steps)
+
+
+def _fatal(exc):
+    """An error that a second attempt would not change (raised by render and screenshot_html at once)."""
+    return isinstance(exc, PageTooTall) or str(exc) == browserlib.no_browser()
+
+
+def _one(job):
+    """Draw one job in a page of its own; up to two attempts (a page can fail once on a busy machine, and a dead
+    session browser starts again)."""
+    last_err = used = None
+    for _attempt in range(2):
+        try:
+            with _plain_page(job.browser, job.timeout, *job.view) as (page, used):
+                return _drive(page, job.steps(used))
+        except (RuntimeError, OSError, ValueError, KeyError) as exc:
+            if _fatal(exc):
+                raise
+            last_err = exc
+    raise RuntimeError(f"could not {job.verb} {job.label}" + (f" with {used}" if used else "") + f": {last_err}")
+
+
+def _draw_batch(items):
+    """Draw [(index, job)] (one browser, at most BATCH) together. Returns ({index: result or exception}, the browser
+    used or None)."""
+    got, used = {}, None
+    browser, timeout = items[0][1].browser, max(job.timeout for _i, job in items)
+    try:
+        with _plain_pages(browser, timeout, [job.view for _i, job in items]) as (pages, used):
+            ready = []
+            for (i, job), page in zip(items, pages):
+                if isinstance(page, Exception):
+                    got[i] = page
+                else:
+                    ready.append((i, page, job.steps(used)))
+            if ready:
+                drawn = _drive_together([(page, steps) for _i, page, steps in ready])
+                got.update((i, r) for (i, _p, _s), r in zip(ready, drawn))
+                if not ready[0][1].browser.alive():  # leave the pages with the error: the session is not counted
+                    raise browserlib.CDPError(f"the render browser died while it drew ({used})")  # as having drawn
+    except (RuntimeError, OSError, ValueError, KeyError) as exc:  # no session or browser for this batch
+        for i, _job in items:
+            got.setdefault(i, exc)
+    return got, used
+
+
+def _batches(todo, jobs):
+    """Indexes in order, cut into runs of at most BATCH jobs that ask for the same browser."""
+    out = []
+    for i in todo:
+        if out and len(out[-1]) < BATCH and jobs[out[-1][0]].browser == jobs[i].browser:
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
+
+
+def _many(jobs):
+    """Draw [job or the exception its arguments gave] BATCH at a time; [result or exception] in job order. A job that
+    fails is tried once more (in a later batch), as _one does; its exception is only its own."""
+    results = list(jobs)
+    todo = [i for i, j in enumerate(jobs) if not isinstance(j, Exception)]
+    last = {}
+    for _attempt in range(2):
+        retry = []
+        for batch in _batches(todo, jobs):
+            got, used = _draw_batch([(i, jobs[i]) for i in batch])
+            for i in batch:
+                r = got[i]
+                if not isinstance(r, Exception):
+                    results[i] = r
+                elif not isinstance(r, (RuntimeError, OSError, ValueError, KeyError)) or _fatal(r):
+                    results[i] = r
+                else:
+                    last[i] = (r, used)
+                    retry.append(i)
+        todo = retry
+    for i in todo:
+        exc, used = last[i]
+        results[i] = RuntimeError(f"could not {jobs[i].verb} {jobs[i].label}" + (f" with {used}" if used else "")
+                                  + f": {exc}")
+    return results
+
+
+def _job_or_error(make, kwargs):
+    try:
+        return make(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - a bad job (no file, no browser) is that job's result
+        return exc
+
+
+# ----------------------------------------------------------------------------- screenshot
+
+def _shot_job(html_path, png_path, width=1440, height=900, scale=1.0, full_page=False, browser=None, timeout=60,
+              mobile=False, color_scheme=None):
     if not os.path.isfile(html_path):
         raise FileNotFoundError(f"HTML file not found: {html_path}")
     if not (browser or browserlib.candidates()):
         raise RuntimeError(browserlib.no_browser())  # names BRAND_IDENTITY_BROWSER when it lists no existing file
     png_path = os.path.abspath(png_path)
     os.makedirs(os.path.dirname(png_path), exist_ok=True)
-    last_err = used = None
-    for _attempt in range(2):  # a page can fail once on a busy machine (a dead session browser starts again)
-        try:
-            with _plain_page(browser, timeout, width, height, scale, mobile, color_scheme) as (page, used):
-                page.navigate(_file_url(html_path), timeout)
-                doc_h = page.eval(SETTLE_JS, timeout) or height
-                if full_page:
-                    height = max(16, min(MAX_HEIGHT, int(doc_h)))
-                    page.call("Emulation.setDeviceMetricsOverride",
-                              {"width": width, "height": height, "deviceScaleFactor": scale, "mobile": bool(mobile)})
-                    page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
-                shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
-                data = base64.b64decode(shot["data"])
-                tmp_png = png_path + ".part"
-                with open(tmp_png, "wb") as fh:
-                    fh.write(data)
-                os.replace(tmp_png, png_path)
-                return width, height, used
-        except (RuntimeError, OSError, ValueError, KeyError) as exc:
-            if str(exc) == browserlib.no_browser():
-                raise
-            last_err = exc
-    raise RuntimeError(f"could not screenshot {html_path}" + (f" with {used}" if used else "") + f": {last_err}")
+
+    def steps(used):
+        yield from _navigate(_file_url(html_path), timeout)
+        doc_h = (yield from _eval(SETTLE_JS, timeout)) or height
+        h = height
+        if full_page:
+            h = max(16, min(MAX_HEIGHT, int(doc_h)))
+            yield ("call", "Emulation.setDeviceMetricsOverride",
+                   {"width": width, "height": h, "deviceScaleFactor": scale, "mobile": bool(mobile)}, timeout)
+            yield from _eval(RAF_JS, timeout)
+        _write_png(png_path, (yield ("call", "Page.captureScreenshot", {"format": "png", "fromSurface": True},
+                                     timeout)))
+        return width, h, used
+    return _Job("screenshot", html_path, browser, timeout, (width, height, scale, mobile, color_scheme), steps)
+
+
+def screenshot_html(html_path, png_path, width=1440, height=900, scale=1.0, full_page=False, browser=None,
+                    timeout=60, mobile=False, color_scheme=None):
+    """Screenshot `html_path` at a width x height CSS-px viewport (x scale). `full_page` grows the viewport
+    to the document height (max MAX_HEIGHT). `browser` alone, else the first candidate that starts. Returns
+    (width, height_css, the browser that drew)."""
+    return _one(_shot_job(html_path, png_path, width, height, scale, full_page, browser, timeout, mobile,
+                          color_scheme))
+
+
+def screenshot_many(jobs):
+    """screenshot_html for each job (a dict of its keyword arguments), BATCH pages at a time drawn together in the
+    render session. Returns [(width, height_css, browser) or the job's exception] in job order."""
+    return _many([_job_or_error(_shot_job, j) for j in jobs])
 
 
 # ----------------------------------------------------------------------------- render + probe (docs/architecture.md section 4.7)
@@ -397,17 +626,11 @@ def pdf_font_findings(report, families):
     return out
 
 
-def render(html, out, width, height, pdf=False, pages=False, probe=True, scale=2.0, browser=None, timeout=90):
-    """Render a local HTML file in one CDP session and measure it.
+PDF_PARAMS = {"printBackground": True, "preferCSSPageSize": True, "marginTop": 0, "marginBottom": 0, "marginLeft": 0,
+              "marginRight": 0}
 
-    out:   PNG path (viewport screenshot), or a directory when `pages` is set (one PNG per `.page` element,
-           named NN-<data-name>.png).
-    pdf:   False, True (PDF next to `out`, same stem) or a PDF path. Uses CSS @page size.
-    pages: clip-screenshot each `.page` element (the viewport grows to the document height).
-    probe: return FontFace states, each [data-role]'s computed family, overflowing text, text contrast and
-           [data-logo] heights.
-    Returns {png|pages, pdf, pdf_fonts, fonts, roles, overflow, text_contrast, logo_px, logo_px_detail, browser}.
-    """
+
+def _render_job(html, out, width, height, pdf=False, pages=False, probe=True, scale=2.0, browser=None, timeout=90):
     if not os.path.isfile(html):
         raise FileNotFoundError(f"HTML file not found: {html}")
     if not (browser or browserlib.candidates()):
@@ -416,49 +639,70 @@ def render(html, out, width, height, pdf=False, pages=False, probe=True, scale=2
     if pdf is True:
         pdf = (out.rstrip("/\\") if pages else os.path.splitext(out)[0]) + ".pdf"
     os.makedirs(out if pages else os.path.dirname(out), exist_ok=True)
-    result = {}
-    last_err = used = None
-    for _attempt in range(2):  # the second attempt in a new page (a dead session browser starts again)
-        try:
-            with _plain_page(browser, timeout, width, height, scale) as (page, used):
-                result["browser"] = used
-                page.navigate(_file_url(html), timeout)
-                doc_h = page.eval(SETTLE_JS, timeout) or height
-                if probe:
-                    result.update(page.eval(PROBE_JS, timeout) or {})
-                if pages:
-                    page.call("Emulation.setDeviceMetricsOverride",
-                              {"width": width, "height": max(height, min(MAX_HEIGHT, int(doc_h))),
-                               "deviceScaleFactor": scale, "mobile": False})
-                    page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
-                    rects = page.eval(PAGES_JS, timeout) or []
-                    written = []
-                    for i, r in enumerate(rects, 1):
-                        clip = {"x": r["x"], "y": r["y"], "width": r["w"], "height": r["h"], "scale": 1}
-                        shot = page.call("Page.captureScreenshot", {"format": "png", "clip": clip,
-                                                                     "captureBeyondViewport": True}, timeout)
-                        name = re.sub(r"[^a-z0-9-]+", "-", str(r["name"]).lower()).strip("-") or "page"
-                        path = os.path.join(out, f"{i:02d}-{name}.png")
-                        with open(path, "wb") as fh:
-                            fh.write(base64.b64decode(shot["data"]))
-                        written.append(path)
-                    result["pages"] = written
-                else:
-                    shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
-                    with open(out + ".part", "wb") as fh:
-                        fh.write(base64.b64decode(shot["data"]))
-                    os.replace(out + ".part", out)
-                    result["png"] = out
-                if pdf:
-                    pdf = os.path.abspath(pdf)
-                    result["pdf"] = pdf
-                    result["pdf_fonts"] = pdf_font_report(page.pdf(pdf, max(timeout, 120)))
-                return result
-        except (RuntimeError, OSError, ValueError, KeyError) as exc:
-            if str(exc) == browserlib.no_browser():
-                raise
-            last_err = exc
-    raise RuntimeError(f"could not render {html}" + (f" with {used}" if used else "") + f": {last_err}")
+
+    def steps(used):
+        result = {"browser": used}
+        yield from _navigate(_file_url(html), timeout)
+        doc_h = (yield from _eval(SETTLE_JS, timeout)) or height
+        if probe:
+            result.update((yield from _eval(PROBE_JS, timeout)) or {})
+        if pages:
+            yield ("call", "Emulation.setDeviceMetricsOverride",
+                   {"width": width, "height": max(height, min(MAX_HEIGHT, int(doc_h))), "deviceScaleFactor": scale,
+                    "mobile": False}, timeout)
+            yield from _eval(RAF_JS, timeout)
+            rects = (yield from _eval(PAGES_JS, timeout)) or []
+            for i, r in enumerate(rects, 1):
+                if r["h"] > MAX_HEIGHT:
+                    raise PageTooTall(f"{html}: page {i} ({r['name']}) is {round(r['h'])} px tall, over the "
+                                      f"{MAX_HEIGHT} px limit")
+            written = []
+            for i, r in enumerate(rects, 1):
+                clip = {"x": r["x"], "y": r["y"], "width": r["w"], "height": r["h"], "scale": 1}
+                shot = yield ("call", "Page.captureScreenshot", {"format": "png", "clip": clip,
+                                                                 "captureBeyondViewport": True}, timeout)
+                name = re.sub(r"[^a-z0-9-]+", "-", str(r["name"]).lower()).strip("-") or "page"
+                path = os.path.join(out, f"{i:02d}-{name}.png")
+                with open(path, "wb") as fh:
+                    fh.write(base64.b64decode(shot["data"]))
+                written.append(path)
+            result["pages"] = written
+        else:
+            _write_png(out, (yield ("call", "Page.captureScreenshot", {"format": "png", "fromSurface": True},
+                                    timeout)))
+            result["png"] = out
+        if pdf:
+            path = os.path.abspath(pdf)
+            result["pdf"] = path
+            data = base64.b64decode((yield ("call", "Page.printToPDF", PDF_PARAMS, max(timeout, 120)))["data"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            result["pdf_fonts"] = pdf_font_report(data)
+        return result
+    return _Job("render", html, browser, timeout, (width, height, scale, False, None), steps)
+
+
+def render(html, out, width, height, pdf=False, pages=False, probe=True, scale=2.0, browser=None, timeout=90):
+    """Render a local HTML file in one CDP session and measure it.
+
+    out:   PNG path (viewport screenshot), or a directory when `pages` is set (one PNG per `.page` element,
+           named NN-<data-name>.png).
+    pdf:   False, True (PDF next to `out`, same stem) or a PDF path. Uses CSS @page size.
+    pages: clip-screenshot each `.page` element (the viewport grows to the document height); a `.page` taller than
+           MAX_HEIGHT px raises PageTooTall.
+    probe: return FontFace states, each [data-role]'s computed family, overflowing text, text contrast and
+           [data-logo] heights.
+    Returns {png|pages, pdf, pdf_fonts, fonts, roles, overflow, text_contrast, logo_px, logo_px_detail, browser}.
+    """
+    return _one(_render_job(html, out, width, height, pdf, pages, probe, scale, browser, timeout))
+
+
+def render_many(jobs):
+    """render for each job (a dict of its keyword arguments), BATCH pages at a time drawn together in the render
+    session, each in its own window and browser context. Returns [render's dict or the job's exception] in job order:
+    one job's error (no HTML file, a page too tall, a failed draw) is only its own result."""
+    return _many([_job_or_error(_render_job, j) for j in jobs])
 
 
 def probe_findings(result, expected_fonts=(), roles=None, min_logo_px=None, component="card"):

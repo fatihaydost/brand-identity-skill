@@ -92,11 +92,14 @@ SWITCHES = [
 # The render profile: render_png's command line (headless, the DevTools transport, the profile folder and --no-sandbox
 # are added per start). Software GL through ANGLE, not --disable-gpu: Brave 157 headless repeats the top-left tile at
 # 2x with that flag. --allow-file-access-from-files: cards load their fonts from file:// paths outside their folder.
+# The three --disable-*background* switches (as in SWITCHES): render_png.render_many draws several windows at once, and
+# SETTLE_JS waits for requestAnimationFrame, which a window in the background must not have throttled.
 RENDER_SWITCHES = [
     "--use-angle=swiftshader", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
     "--disable-extensions", "--mute-audio", "--use-mock-keychain", "--password-store=basic",
     "--disable-background-networking", "--disable-component-update", "--disable-sync", "--force-color-profile=srgb",
-    "--allow-file-access-from-files",
+    "--allow-file-access-from-files", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
 ]
 PROFILES = ("site", "render")
 
@@ -1159,6 +1162,12 @@ class Browser:
         self.clients.append(c)
         return c
 
+    def alive(self):
+        """The process runs and its DevTools connection still works. Both: on Windows poll() can report a killed
+        browser as running for a moment after its socket was reset."""
+        return (self.proc is not None and self.proc.poll() is None and self.main is not None
+                and not getattr(self.main.conn.ws, "closed", False))
+
     def new_page(self, **opts):
         return self.main.new_page(**opts)
 
@@ -1249,7 +1258,7 @@ class Client:
         (the render path) also gets its own window and emulates only the viewport, the device scale, mobile and a
         given color_scheme (None: none): no locale, font families, CSP bypass, reduced motion or user agent, and no
         network or frame tracking (goto, wait_for_load_state and screenshot are for site pages; a plain page has
-        navigate, eval, call and pdf)."""
+        eval and call, and records each loader id whose load event fired in `_loads`: render_png's page steps)."""
         ctx = None
         if context:
             ctx = self.conn.call("Target.createBrowserContext", {"disposeOnDetach": True})["browserContextId"]
@@ -1337,11 +1346,8 @@ class RenderSession:
         return self.browser.executable
 
     def alive(self):
-        """The process runs and its DevTools connection still works. Both: on Windows poll() can report a killed
-        browser as running for a moment after its socket was reset."""
-        proc, main = self.browser.proc, self.browser.main
-        return (proc is not None and proc.poll() is None and main is not None
-                and not getattr(main.conn.ws, "closed", False))
+        """Browser.alive() of this session's browser."""
+        return self.browser.alive()
 
     @contextlib.contextmanager
     def page(self, width, height, scale=1.0, mobile=False, color_scheme=None):
@@ -1676,25 +1682,11 @@ class Page:
         """A protocol call on this page's session."""
         return self.conn.call(method, params, self.session, timeout)
 
-    def navigate(self, url, timeout=60):
-        """Page.navigate, then wait for that document's load event (plain pages). False when it did not fire within
-        `timeout` (the caller goes on, as render_png always did)."""
-        loader = self.call("Page.navigate", {"url": url}, timeout).get("loaderId")
-        return bool(loader) and self.conn.wait(lambda: loader in self._loads, timeout)
-
     def eval(self, expression, timeout=30):
         """Runtime.evaluate of an expression in the main frame, promises awaited; its value (None when it threw)."""
         r = self.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True},
                       timeout)
         return r.get("result", {}).get("value")
-
-    def pdf(self, path, timeout=120):
-        """Page.printToPDF (backgrounds, the CSS @page size, no margins) written to `path`; returns its bytes."""
-        r = self.call("Page.printToPDF", {"printBackground": True, "preferCSSPageSize": True, "marginTop": 0,
-                                          "marginBottom": 0, "marginLeft": 0, "marginRight": 0}, timeout)
-        data = base64.b64decode(r["data"])
-        _write(path, data)
-        return data
 
     def _frame_tree(self, tree, session):
         fr = tree.get("frame") or {}
