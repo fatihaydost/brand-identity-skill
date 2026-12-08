@@ -1695,7 +1695,8 @@ class Page:
         calls.append(("Runtime.runIfWaitingForDebugger", {}))
         ids = [(m, c.send(m, p, s)) for m, p in calls]
         for m, i in ids:
-            c.wait(lambda: i in c.replies, 30)
+            c.wait(lambda: i in c.replies or s in c.crashed, 30)
+            c.check_crashed(s, m)  # a page that crashes while it is set up (issue #8): no reply comes, stop at once
             msg = c.replies.pop(i, {})
             if m == "Page.getFrameTree" and "result" in msg:
                 self._frame_tree(msg["result"]["frameTree"], s)

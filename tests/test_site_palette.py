@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -1368,19 +1369,32 @@ class SiteRetry(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.out = os.path.join(self.tmp, "out")
 
-    def run_main(self, versions, extract):
+    def run_main(self, versions, extract, crash_first_browser=False):
         """site_palette.main(["extract", cafe.html, ...]) with candidates() = one name per entry of `versions`
         (name -> Browser.version, in order) and cmd_extract = extract(call number, the real cmd_extract, *args).
-        Returns (exit code, stderr, [the candidate of each launch])."""
+        crash_first_browser: every site page of the first browser really crashes (Page.crash) during its set-up
+        batch, as in issue #8 (its engine page, the first one, does not). Returns (exit code, stderr, [the candidate
+        of each launch])."""
         cands = [os.path.join(self.tmp, name) for name in versions]
         real_launch, real_extract, launched, calls = browserlib.launch, M.cmd_extract, [], []
+        real_send, crashing, enabled = browserlib.Connection.send, [], []
 
         def launch(executable=None, profile="site", timeout=60):
             exe = executable or cands[0]
             b, errors = real_launch(BROWSER, profile, timeout)
             b.executable, b.version = exe, versions[os.path.basename(exe)]
+            if crash_first_browser and not launched:
+                crashing.append(b.main.conn)
             launched.append(os.path.basename(exe))
             return b, errors
+
+        def send(conn, method, params=None, session=None):
+            mid = real_send(conn, method, params, session)
+            if method == "Page.enable" and session and conn in crashing:
+                enabled.append(session)
+                if len(enabled) > 1:
+                    real_send(conn, "Page.crash", None, session)
+            return mid
 
         def cmd_extract(*args, **kw):
             calls.append(1)
@@ -1388,7 +1402,7 @@ class SiteRetry(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.object(browserlib, "candidates", lambda: list(cands)), \
                 mock.patch.object(browserlib, "launch", launch), mock.patch.object(M, "cmd_extract", cmd_extract), \
-                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                mock.patch.object(browserlib.Connection, "send", send), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             code = M.main(["extract", fixture_url("cafe.html"), "--out", self.out, "--json"])
         return code, err.getvalue(), launched
 
@@ -1411,6 +1425,17 @@ class SiteRetry(unittest.TestCase):
                       "Windows with Chrome 157/158, issue #8); trying again with " + os.path.join(self.tmp, "edge"),
                       err)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "extract.json")))
+
+    def test_a_page_that_really_crashes_while_it_is_set_up_retries_with_the_next_candidate(self):
+        t0 = time.monotonic()
+        code, err, launched = self.run_main({"chrome": "Chrome/158.0", "edge": "Edg/142.0"},
+                                            lambda n, real, *args, **kw: real(*args, **kw), crash_first_browser=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launched, ["chrome", "edge"])
+        self.assertIn("crashed while loading the page", err)
+        self.assertIn("trying again with " + os.path.join(self.tmp, "edge"), err)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "extract.json")))
+        self.assertLess(time.monotonic() - t0, 120)  # not the set-up batch's 15 x 30 s
 
     def test_candidate_with_the_same_version_is_skipped(self):
         code, err, launched = self.run_main({"chrome": "Chrome/158.0", "chrome-copy": "Chrome/158.0",

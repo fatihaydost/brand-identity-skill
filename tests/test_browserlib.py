@@ -973,6 +973,23 @@ class Crash(unittest.TestCase):
             page.evaluate("() => 2")
         self.assertLess(time.monotonic() - t0, 0.5)
 
+    def test_a_page_that_crashes_while_it_is_set_up_raises_within_two_seconds(self):
+        # issue #8: the page target crashes during its set-up batch, before any navigation
+        b = self.site_browser()
+        real = browserlib.Connection.send
+
+        def send(conn, method, params=None, session=None):
+            mid = real(conn, method, params, session)
+            if method == "Page.enable" and session:
+                real(conn, "Page.crash", None, session)
+            return mid
+        t0 = time.monotonic()
+        with mock.patch.object(browserlib.Connection, "send", send):
+            with self.assertRaises(browserlib.TargetCrashed):
+                b.new_page()
+        self.assertLessEqual(time.monotonic() - t0, 2)
+        self.assertEqual(b.new_page().evaluate("() => 1"), 1)  # the browser goes on
+
     def test_other_pages_of_the_browser_keep_working(self):
         b = self.site_browser()
         crashed, other = b.new_page(), b.new_page()
