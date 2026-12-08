@@ -1,16 +1,21 @@
 """browserlib: one browser candidate list for the render path and the site tool, BRAND_IDENTITY_BROWSER as the whole
-list when it is set, CHROMIUM_PATH as a hint ahead of discovery, and the import direction (browserlib never loads
-render_png; the old cdplib module is gone).
+list when it is set, CHROMIUM_PATH as a hint ahead of discovery, the import direction (browserlib never loads
+render_png; the old cdplib module is gone), one render session per process (session(); BRAND_IDENTITY_SESSION=off
+draws with a browser per call) and no browser, child or temp folder left behind when a build is interrupted.
 """
 import importlib.util
 import json
 import os
 import shutil
+import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -20,8 +25,13 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
 import browserlib  # noqa: E402
 
+FONTS = os.path.join(ROOT, "tests", "fixtures", "fonts")
+SITE_FIXTURE = os.path.join(ROOT, "tests", "site", "fixtures", "identity-site.html")
+BROWSER = (browserlib.candidates() or [None])[0]
+needs_browser = unittest.skipUnless(BROWSER, "no Chromium-based browser found")
 linux_only = unittest.skipUnless(sys.platform.startswith("linux"), "PATH and the Playwright cache layout of Linux")
 posix_only = unittest.skipIf(os.name == "nt", "symbolic links need privileges on Windows")
+posix_signals = unittest.skipIf(os.name == "nt", "SIGTERM is a POSIX signal")
 
 
 class _Tmp(unittest.TestCase):
@@ -137,6 +147,281 @@ class NextCandidate(_Tmp):
             self.assertEqual(browserlib.next_candidate(a), c)
             self.assertIsNone(browserlib.next_candidate(c))
             self.assertIsNone(browserlib.next_candidate(self.fake("elsewhere", "chrome")))
+
+
+def write_png(path, rgb, size=(8, 8)):
+    """A solid-colour 8-bit RGB PNG (stdlib only)."""
+    w, h = size
+    raw = b"".join(b"\0" + bytes(rgb) * w for _ in range(h))
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def png_rows(path):
+    """The rows of an 8-bit RGB/RGBA PNG as lists of RGB tuples (stdlib only)."""
+    d = Path(path).read_bytes()
+    i, idat = 8, b""
+    while i < len(d):
+        n, t = struct.unpack(">I4s", d[i:i + 8])
+        c = d[i + 8:i + 8 + n]
+        if t == b"IHDR":
+            w, h, _, ct = struct.unpack(">IIBB", c[:10])
+        elif t == b"IDAT":
+            idat += c
+        i += 12 + n
+    raw, bpp = zlib.decompress(idat), (4 if ct == 6 else 3)
+    stride, prev, rows = w * bpp, bytearray(w * bpp), []
+    for row in range(h):
+        f, line = raw[row * (stride + 1)], bytearray(raw[row * (stride + 1) + 1:(row + 1) * (stride + 1)])
+        for k in range(stride):
+            a = line[k - bpp] if k >= bpp else 0
+            b, c = prev[k], (prev[k - bpp] if k >= bpp else 0)
+            pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+            line[k] = (line[k] + (0, a, b, (a + b) >> 1, a if pa <= pb and pa <= pc else b if pb <= pc else c)[f]) & 255
+        prev = line
+        rows.append([tuple(line[x * bpp:x * bpp + 3]) for x in range(w)])
+    return rows
+
+
+def last_painted_column(path, x0):
+    """The rightmost column at or after x0 with a dark pixel (the end of the drawn text), else -1."""
+    last = -1
+    for row in png_rows(path):
+        for x in range(x0, len(row)):
+            if sum(row[x]) < 384:
+                last = max(last, x)
+    return last
+
+
+@needs_browser
+class Session(unittest.TestCase):
+    """One render session per process: render_png.render and screenshot_html draw in it, each in its own page that is
+    closed afterwards; a file changed on the same path is drawn fresh; the candidate list is read again on every
+    call; a dead browser is started again once. BRAND_IDENTITY_SESSION=off draws with a browser per call."""
+
+    def setUp(self):
+        import render_png
+        self.rp = render_png
+        self.tmp = tempfile.mkdtemp(prefix="bi-session-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        browserlib.close_sessions()
+        self.addCleanup(browserlib.close_sessions)
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_SESSION", "BRAND_IDENTITY_BROWSER")}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.html = os.path.join(self.tmp, "page.html")
+        Path(self.html).write_text("<!doctype html><body style='margin:0;background:#c2410c'></body>", encoding="utf-8")
+
+    def render(self, name="a.png", html=None, width=64, height=48):
+        out = os.path.join(self.tmp, name)
+        self.rp.render(html or self.html, out, width, height, probe=False, scale=1)
+        return out
+
+    def test_two_renders_one_launch(self):
+        n = len(browserlib.LAUNCHES)
+        self.render("a.png")
+        self.rp.screenshot_html(self.html, os.path.join(self.tmp, "b.png"), 64, 48)
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+        with mock.patch.dict(os.environ, {"BRAND_IDENTITY_SESSION": "off"}):
+            n = len(browserlib.LAUNCHES)
+            self.render("c.png")
+            self.rp.screenshot_html(self.html, os.path.join(self.tmp, "d.png"), 64, 48)
+            self.assertEqual(len(browserlib.LAUNCHES) - n, 2)
+
+    def page_targets(self, s):
+        with s.lock:
+            infos = s.browser.main.conn.call("Target.getTargets", timeout=30)["targetInfos"]
+        return {t["targetId"] for t in infos if t["type"] == "page"}
+
+    def test_no_page_target_is_left_after_a_render(self):
+        s = browserlib.session()
+        before = self.page_targets(s)  # the websocket transport (Windows) starts with an about:blank tab
+        self.render("a.png")
+        self.rp.screenshot_html(self.html, os.path.join(self.tmp, "b.png"), 64, 48)
+        self.assertIs(browserlib.session(), s)
+        self.assertEqual(self.page_targets(s), before)
+        if s.browser.pipe:
+            self.assertEqual(before, set())
+
+    def test_a_file_changed_between_two_renders_is_drawn_fresh(self):
+        img, font = os.path.join(self.tmp, "dot.png"), os.path.join(self.tmp, "face.ttf")
+        html = os.path.join(self.tmp, "fresh.html")
+        Path(html).write_text(
+            "<!doctype html><style>@font-face{font-family:F;src:url(face.ttf)}"
+            "body{margin:0;background:#fff}img{position:absolute;left:0;top:0;width:20px;height:20px}"
+            "p{position:absolute;left:30px;top:0;margin:0;font:40px/1 F;color:#000;white-space:nowrap}</style>"
+            "<img src='dot.png'><p>WWWWmm</p>", encoding="utf-8")
+        write_png(img, (220, 0, 0))
+        shutil.copyfile(os.path.join(FONTS, "Outfit[wght].ttf"), font)
+        first = self.render("first.png", html, 400, 48)
+        write_png(img, (0, 0, 220))
+        shutil.copyfile(os.path.join(FONTS, "Arvo-Regular.ttf"), font)
+        second = self.render("second.png", html, 400, 48)
+        with mock.patch.dict(os.environ, {"BRAND_IDENTITY_SESSION": "off"}):
+            fresh = self.render("fresh.png", html, 400, 48)
+        self.assertEqual(png_rows(first)[10][10], (220, 0, 0))
+        self.assertEqual(png_rows(second)[10][10], (0, 0, 220))
+        self.assertNotEqual(last_painted_column(second, 30), last_painted_column(first, 30))
+        self.assertEqual(last_painted_column(second, 30), last_painted_column(fresh, 30))
+
+    def test_environment_change_is_seen(self):
+        self.render("a.png")
+        old = browserlib.session()
+        with mock.patch.dict(os.environ, {"BRAND_IDENTITY_BROWSER": "none"}):
+            with self.assertRaises(RuntimeError) as cm:
+                self.render("b.png")
+            self.assertEqual(str(cm.exception), browserlib.NO_BROWSER)
+            with self.assertRaises(RuntimeError) as cm:
+                browserlib.session()
+            self.assertEqual(str(cm.exception), browserlib.NO_BROWSER)
+        self.assertIsNone(old.browser.proc, "the session of a browser no longer listed was not closed")
+        n = len(browserlib.LAUNCHES)
+        self.assertTrue(os.path.isfile(self.render("c.png")))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+
+    def test_dead_browser_is_restarted_once(self):
+        self.render("a.png")
+        browserlib.session().browser.proc.kill()
+        n = len(browserlib.LAUNCHES)
+        out = os.path.join(self.tmp, "b.png")
+        self.render("b.png")
+        self.assertTrue(os.path.isfile(out))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+        s = browserlib.session()
+        s.browser.proc.kill()
+        s.browser.proc.wait(10)
+        with self.assertRaises(browserlib.CDPError):
+            browserlib.session()
+
+
+def processes():
+    """{pid: command line} of every process (ps; Linux and macOS)."""
+    r = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=30)
+    out = {}
+    for ln in r.stdout.splitlines():
+        parts = ln.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit():
+            out[int(parts[0])] = (int(parts[1]), parts[2])
+    return out
+
+
+def wait_for(predicate, timeout, step=0.1):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = predicate()
+        if found:
+            return found
+        time.sleep(step)
+    return None
+
+
+@needs_browser
+@posix_signals
+class Interrupt(unittest.TestCase):
+    """Ctrl+C or SIGTERM during `brand.py build` (and while its site_palette.py child runs) leaves no browser, no
+    child and no temp folder: SIGTERM exits 143."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import bench_build
+        self.tmp = tempfile.mkdtemp(prefix="bi-intr-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # a short TMPDIR of our own: every temp folder of the build and of its browsers goes there
+        self.tmpdir = tempfile.mkdtemp(prefix="bi-t-", dir="/tmp" if os.path.isdir("/tmp") else None)
+        self.addCleanup(shutil.rmtree, self.tmpdir, True)
+        cache = os.path.join(self.tmp, "xdg-cache")
+        os.makedirs(cache)
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_SESSION", "MAC_CHROMIUM_TMPDIR")}
+        self.env = dict(env, XDG_CACHE_HOME=cache, TMPDIR=self.tmpdir, BRAND_IDENTITY_BROWSER=BROWSER)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), "init", "Ferrow", "--sets", "1",
+                            "--langs", "en", "--numbers"], cwd=self.tmp, env=self.env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.work = os.path.join(self.tmp, "brand-identity", "ferrow")
+        with open(os.path.join(self.work, "sets.json"), "w", encoding="utf-8") as fh:
+            json.dump(bench_build.offline_draft(1), fh)
+
+    def with_site(self):
+        path = os.path.join(self.work, "brief.json")
+        with open(path, encoding="utf-8") as fh:
+            brief = json.load(fh)
+        brief["site"] = Path(SITE_FIXTURE).as_uri()
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(brief, fh, indent=2)
+
+    def ours(self):
+        """Processes whose command line names our TMPDIR (the browsers: --user-data-dir=<TMPDIR>/bi-...)."""
+        return {pid: cmd for pid, (_pp, cmd) in processes().items() if self.tmpdir in cmd}
+
+    def interrupt(self, sig, wait_for_site=False):
+        proc = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "brand.py"), "build", self.work],
+                                env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        seen = []
+        if wait_for_site:
+            def site_child():
+                return [pid for pid, (pp, cmd) in processes().items() if pp == proc.pid and "site_palette.py" in cmd]
+            seen = wait_for(site_child, 180)
+            self.assertTrue(seen, "site_palette.py never started")
+            self.addCleanup(lambda: [os.kill(p, signal.SIGKILL) for p in seen if p in processes()])
+            self.assertTrue(wait_for(lambda: any(pp == seen[0] for pp, _c in processes().values()), 60),
+                            "the site tool's browser never started")
+        else:
+            self.assertTrue(wait_for(self.ours, 180), "the build's browser never started")
+        proc.send_signal(sig)
+        try:
+            _out, err = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            self.fail(f"brand.py build did not exit after {sig!r}")
+        def clean():
+            return not self.ours() and not os.listdir(self.tmpdir) and not set(seen) & set(processes())
+        self.assertTrue(wait_for(clean, 5), f"left behind: {self.ours()} {os.listdir(self.tmpdir)} "
+                        f"{set(seen) & set(processes())}")
+        return proc.returncode, err.decode("utf-8", "replace")
+
+    def test_relay_ends_its_child_when_interrupted(self):
+        # a child that writes nothing more (so no broken pipe would end it): only _relay can stop it
+        import site_preview
+        pid_file = os.path.join(self.tmp, "child.pid")
+        tool = os.path.join(self.tmp, "tool.py")
+        Path(tool).write_text("import os, sys, time\n"
+                              f"open({pid_file!r}, 'w').write(str(os.getpid()))\n"
+                              "print('started', file=sys.stderr, flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+
+        def interrupted(_line):
+            raise KeyboardInterrupt
+        with mock.patch.object(site_preview, "SITE_TOOL", tool), mock.patch.object(site_preview, "tool_line",
+                                                                                   interrupted):
+            t0 = time.monotonic()
+            with self.assertRaises(KeyboardInterrupt):
+                site_preview._relay([], 120)
+        # without the stop, _relay waits for the child (closing its stdout waits for the reader thread)
+        self.assertLess(time.monotonic() - t0, 20)
+        pid = int(Path(pid_file).read_text())
+        self.assertTrue(wait_for(lambda: pid not in processes(), 5), "site_palette.py's stand-in is still running")
+
+    def test_sigint_leaves_nothing(self):
+        self.interrupt(signal.SIGINT)
+
+    def test_sigterm_exits_143_and_leaves_nothing(self):
+        code, err = self.interrupt(signal.SIGTERM)
+        self.assertEqual(code, 143, err)
+
+    def test_sigint_during_the_site_tool_leaves_nothing(self):
+        self.with_site()
+        self.interrupt(signal.SIGINT, wait_for_site=True)
+
+    def test_sigterm_during_the_site_tool_exits_143_and_leaves_nothing(self):
+        self.with_site()
+        code, err = self.interrupt(signal.SIGTERM, wait_for_site=True)
+        self.assertEqual(code, 143, err)
 
 
 class Imports(unittest.TestCase):

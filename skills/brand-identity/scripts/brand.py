@@ -585,8 +585,25 @@ def _main(argv):
     except subprocess.CalledProcessError as e:
         _fail(f"{' '.join(map(str, e.cmd))} exited with {e.returncode}")
     finally:  # also after an error exit (_fail, SystemExit)
-        _print_next(args)
+        try:
+            if "browserlib" in sys.modules:  # a light command never loads it
+                sys.modules["browserlib"].close_sessions()
+        finally:
+            _print_next(args)
+
+
+def _sigterm_exits():
+    """POSIX: SIGTERM raises SystemExit(143), so finally blocks (the render session's close) and atexit run. The CLI
+    entry only (browserlib.sigterm_exits() does the same for the other tools; brand.py does not load browserlib)."""
+    if os.name != "posix":
+        return
+    import signal
+
+    def _exit(_signum, _frame):
+        raise SystemExit(143)
+    signal.signal(signal.SIGTERM, _exit)
 
 
 if __name__ == "__main__":
+    _sigterm_exits()
     sys.exit(main())

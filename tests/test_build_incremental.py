@@ -1,8 +1,11 @@
 """`brand.py build --json` render lists over a cold, a no-op and a one-set (`--sets B`) build; per-set failure
-isolation (one broken set, a broken browser).
+isolation (one broken set, a broken browser); one browser per build process (browserlib.LAUNCHES), and two builds at
+once in separate processes.
 
 Needs a Chromium-based browser for the card render; skipped when none is installed.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -18,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 sys.path.insert(0, SCRIPTS)
 sys.path.append(os.path.join(ROOT, "tools"))
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import bench_build  # noqa: E402
 import identity_board  # noqa: E402
@@ -618,6 +622,57 @@ class Revert(unittest.TestCase):
         full = run_brand("build", work, "--json", env=env)
         self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
         self.assertEqual(card_renders(full)["sets/A/card.png"], 1, full.stdout)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class OneBrowserPerBuild(unittest.TestCase):
+    """An in-process build draws every card, the board and the review in one browser session."""
+
+    def setUp(self):
+        import fake_components
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work, _env, _draft = make_work(self.tmp, 3)
+        fake_components.offline()
+        self.addCleanup(fake_components.restore)
+        import browserlib
+        browserlib.close_sessions()  # a session left by an earlier in-process render: the build starts cold
+
+    def build(self):
+        """(exit code, `_build` of the JSON, browser launches) of one in-process `brand.py build WORK --json`."""
+        import brand
+        import browserlib
+        before = len(browserlib.LAUNCHES)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = brand.main(["build", self.work, "--json"])
+        return code, json.loads(buf.getvalue())["_build"], len(browserlib.LAUNCHES) - before
+
+    def test_cold_build_starts_one_browser_and_a_noop_build_none(self):
+        code, info, launches = self.build()
+        self.assertEqual(code, 0, info)
+        self.assertEqual(sorted(info["rendered"]), ["board.png", "review.png", "sets/A/card.png", "sets/B/card.png",
+                                                    "sets/C/card.png"])
+        self.assertEqual(launches, 1)
+        code, info, launches = self.build()
+        self.assertEqual(code, 0, info)
+        self.assertEqual(info["rendered"], [])
+        self.assertEqual(launches, 0)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class TwoBuildsAtOnce(unittest.TestCase):
+    def test_two_processes_build_at_the_same_time(self):
+        procs = []
+        for _ in range(2):
+            tmp = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, tmp, True)
+            work, env, _draft = make_work(tmp, 1)
+            procs.append(subprocess.Popen([sys.executable, BRAND, "build", work], env=env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True))
+        for p in procs:
+            out, err = p.communicate(timeout=300)
+            self.assertEqual(p.returncode, 0, out + err)
 
 
 if __name__ == "__main__":

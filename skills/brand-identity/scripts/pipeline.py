@@ -614,6 +614,8 @@ def run_build(work, sets=None, site=True, force=False):
                                                                 sets=",".join(sets) if sets else None, full=False,
                                                                 board=False))
         except SystemExit as e:  # a missing driver or an unreachable site must not swallow the build summary
+            if e.code == 143:  # SIGTERM (the CLI's handler): the command stops
+                raise
             code = e.code if isinstance(e.code, int) else 1
         except Exception as e:  # noqa: BLE001
             code, buf = 1, io.StringIO(str(e))
@@ -870,8 +872,9 @@ def cli_critique(args):
                 with contextlib.redirect_stdout(buf):
                     sp.cli_site(argparse.Namespace(action="extract", targets=[crit, args.site], sets=None,
                                                    full=False, download_fonts=False))  # nothing uses it here
-            except SystemExit:
-                pass
+            except SystemExit as e:
+                if e.code == 143:  # SIGTERM (the CLI's handler): the command stops
+                    raise
             if not args.logo and os.path.isfile(os.path.join(crit, "site", "logo.svg")):
                 args.logo = os.path.join(crit, "site", "logo.svg")  # audit the site's own mark
             findings.append(finding("site.extract", "site", "info", buf.getvalue().strip()[:400]))

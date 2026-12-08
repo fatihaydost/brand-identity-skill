@@ -45,6 +45,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import browserlib  # noqa: E402
 import render_png  # noqa: E402
 
 try:
@@ -188,6 +189,18 @@ def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
         fail(f"site_palette.py {args[0]} printed something that is not JSON: {out[:200]}")
 
 
+def _end(proc):
+    """Stop a child: terminate (its SIGTERM handler closes its browser), after 5 s kill."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _relay(args, timeout):
     """Run site_palette.py; its stderr is relayed line by line as it comes, each line through tool_line (the one
     boundary every diagnostic of the site tool crosses). Returns a CompletedProcess with stdout as bytes."""
@@ -206,6 +219,9 @@ def _relay(args, timeout):
             print(tool_line(raw.decode("utf-8", errors="replace").rstrip("\r\n")), file=err, flush=True)
         proc.wait()
         reader.join()
+    except BaseException:  # Ctrl+C, SIGTERM (SystemExit), a broken stream: the child and its browser go too
+        _end(proc)
+        raise
     finally:
         timer.cancel()
         proc.stdout.close()
@@ -1410,4 +1426,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    browserlib.sigterm_exits()
     sys.exit(main())

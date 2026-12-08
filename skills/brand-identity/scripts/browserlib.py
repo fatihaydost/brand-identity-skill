@@ -11,6 +11,8 @@ render_png.py imports it; it never imports render_png.
   socket_base()       where the browser's own short TMPDIR folder goes (POSIX): its SingletonSocket path must fit the
                       104-byte Unix socket path of macOS
   check()             the `check` command: start the browser for real (render profile) and report every candidate
+  session()           the render session: one render-profile browser per process, drawn in one page (own window and
+                      browser context) at a time under its lock; closed by close_sessions() (end of a command, atexit)
 
 Two start-up profiles (PROFILES): "site" is Playwright's command line below, for third-party pages; "render" is the
 render path's own (RENDER_SWITCHES: software GL through ANGLE, file access from file:// pages for fonts outside the
@@ -40,6 +42,7 @@ render and measure the same way:
 Out-of-process iframes and workers are attached and set up like the page (Target.setAutoAttach), as Playwright does.
 docs/architecture.md section 4.6 has the Playwright-to-CDP table.
 """
+import atexit
 import base64
 import contextlib
 import glob
@@ -1056,6 +1059,7 @@ class Browser:
         self._attempt += 1
         profile = os.path.join(self._tmp, f"profile-{self._attempt}")
         extra = ["--no-sandbox"] if no_sandbox else []
+        timeout = min(timeout, 30)  # a start never waits longer, on either transport
         try:
             if self.pipe:
                 self._start_pipe(profile, extra)
@@ -1298,6 +1302,108 @@ def check(executable=None, timeout=20):
     else:
         out["error"] = out["tried"][0]["error"] if out["tried"] else no_browser()
     return out
+
+
+# ----------------------------------------------------------------------------- the render session
+
+class RenderSession:
+    """The process's render-profile browser (session()). Callers take `lock` and draw in page(): a plain page in its
+    own browser context and window, closed with its context afterwards, so nothing one page loaded is seen by the
+    next. `restarted`: this browser replaced one that died (it is not replaced a second time)."""
+
+    def __init__(self, browser, restarted=False):
+        self.browser = browser
+        self.restarted = restarted
+        self.lock = threading.RLock()
+
+    @property
+    def executable(self):
+        return self.browser.executable
+
+    def alive(self):
+        proc = self.browser.proc
+        return proc is not None and proc.poll() is None
+
+    @contextlib.contextmanager
+    def page(self, width, height, scale=1.0, mobile=False, color_scheme=None):
+        """A plain width x height page (x scale); its target and browser context are closed on exit."""
+        b = self.browser
+        p = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
+                       color_scheme=color_scheme, plain=True)
+        try:
+            yield p
+        finally:
+            p.close()
+            p.client.mine.discard(p.target_id)
+            with b.lock:
+                b.created.pop(p.target_id, None)
+
+    def close(self, wait=30):
+        """Close the browser, after the caller in `lock` (if any) is done or `wait` seconds have passed."""
+        got = self.lock.acquire(timeout=wait)
+        try:
+            self.browser.close()
+        finally:
+            if got:
+                self.lock.release()
+
+
+_SESSION = None  # the live RenderSession of this process
+_SESSION_LOCK = threading.Lock()
+
+
+def session(executable=None):
+    """The render session of this process, started on first use (render profile; `executable` alone, else the first
+    candidate that starts). The candidates are read again on every call: none raises RuntimeError(no_browser()); a
+    live session whose browser is no longer listed is closed and replaced. A browser that died is started again once
+    (the same executable); when the replacement dies too, CDPError until close_sessions()."""
+    global _SESSION
+    cands = [executable] if executable else candidates()
+    with _SESSION_LOCK:
+        live = _SESSION
+        if live is not None and os.path.realpath(live.executable) not in {os.path.realpath(c) for c in cands}:
+            _SESSION = None
+            live.close()
+            live = None
+        if not cands:
+            raise RuntimeError(no_browser())
+        if live is not None:
+            if live.alive():
+                return live
+            if live.restarted:
+                raise CDPError(f"the render browser died again ({live.executable}); it is not started a third time")
+            _SESSION = None
+            live.close()
+            cands = [live.executable]
+        browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, profile="render"), cands=cands)
+        if browser is None:
+            raise RuntimeError("no browser started: " + "; ".join(errors))
+        _SESSION = RenderSession(browser, restarted=live is not None)
+        return _SESSION
+
+
+def close_sessions():
+    """Close the render session, if any (end of a command, atexit; again is a no-op)."""
+    global _SESSION
+    with _SESSION_LOCK:
+        live, _SESSION = _SESSION, None
+    if live is not None:
+        live.close()
+
+
+atexit.register(close_sessions)
+
+
+def sigterm_exits():
+    """POSIX: SIGTERM raises SystemExit(143), so `finally` blocks and atexit run (Python's default is to die at once).
+    For the command-line entry block of a script only, never for an in-process main()."""
+    if os.name != "posix":
+        return
+    import signal
+
+    def _exit(_signum, _frame):
+        raise SystemExit(143)
+    signal.signal(signal.SIGTERM, _exit)
 
 
 # ----------------------------------------------------------------------------- frames and network idle

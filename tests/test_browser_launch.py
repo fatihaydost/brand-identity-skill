@@ -235,13 +235,16 @@ class CheckStartsTheBrowser(unittest.TestCase):
 
 
 class _Start(_Tmp):
-    """A clean start-up state per test: no browser variables, no candidate counted dead by an earlier test."""
+    """A clean start-up state per test: no browser variables, no candidate counted dead by an earlier test, no render
+    session left by an earlier test (closed again after this one)."""
 
     def setUp(self):
         super().setUp()
+        browserlib.close_sessions()
         patcher = mock.patch.object(browserlib, "_DEAD", {})
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(browserlib.close_sessions)
 
     def env(self, **values):
         env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_BROWSER", "CHROMIUM_PATH")}
@@ -259,11 +262,13 @@ class _Start(_Tmp):
         return self.fake(name, f'echo "{line}" >&2\nexit 3\n')
 
     def long_dir(self, size=91):
-        """A folder whose absolute path is `size` bytes long, with spaces and Turkish letters in it."""
+        """A folder whose absolute path is at least `size` bytes long (exactly, when the temp folder is short enough),
+        with spaces and Turkish letters in it: too long for the browser's socket whatever the temp base (CI runs from
+        tools/hard_path.py's long path)."""
         stem = os.path.join(self.tmp, "uzun klasör çğış ")
-        pad = size - len(os.fsencode(stem))
+        pad = max(1, size - len(os.fsencode(stem)))
         path = stem + "x" * pad
-        self.assertEqual(len(os.fsencode(path)), size)
+        self.assertGreaterEqual(len(os.fsencode(path)), size)
         os.makedirs(path)
         return path
 
@@ -335,6 +340,7 @@ class Fallback(_Start):
         for name in ("one.png", "two.png"):
             r = rp.render(self.html, os.path.join(self.tmp, name), 64, 48, probe=False, scale=1, timeout=30)
             self.assertEqual(r["browser"], BROWSER)
+            browserlib.close_sessions()  # the next render reads the candidate list again
         calls = self.calls(dead)
         self.assertEqual(len(calls), 2, calls)
         self.assertIn("--no-sandbox", calls[1].split())
@@ -377,6 +383,7 @@ class SocketPath(_Start):
         out = os.path.join(long, "page.png")
         rp.render(self.html, out, 64, 48, probe=False, scale=1, timeout=30)
         self.assertEqual(rp.png_size(out), (64, 48))
+        browserlib.close_sessions()  # the end of a command: the session's profile goes with it
         b, errors = browserlib.launch()
         self.assertIsNotNone(b, errors)
         sock, profile = b.socket_dir, b._tmp
@@ -525,6 +532,11 @@ class RenderProfile(_Start):
         self.assertEqual(plain.eval("navigator.language"), "tr-TR")
         self.assertEqual(site.evaluate("() => navigator.language"), "en-US")
 
+
+class RenderPathNames(_Start):
+    """No browser needed, every platform: render_png keeps no DevTools client of its own, and a pinned list naming no
+    file is said by render, screenshot_html and the CLI."""
+
     def test_no_private_client_left(self):
         for name in ("_WebSocket", "_Page", "_launch", "_launch_once", "_page_ws", "_tempdir", "_stop"):
             self.assertFalse(hasattr(rp, name), name)
@@ -553,6 +565,20 @@ class StartupDetails(_Tmp):
         self.assertEqual(browserlib.stderr_hint(log), SOCKET_BAN)
         Path(log).write_text(f"{SANDBOX_MSG}\nlast line\n", encoding="utf-8")
         self.assertEqual(browserlib.stderr_hint(log), SANDBOX_MSG)
+
+    @posix_only
+    def test_pipe_start_waits_at_most_30_seconds(self):
+        # a browser that never answers on the pipe: the start gives up after min(timeout, 30), as on the websocket
+        hung = self.fake("hung-chrome", "sleep 20\n")
+        waited = []
+
+        def client(_browser, timeout=60):
+            waited.append(timeout)
+            raise browserlib.CDPError("no reply")
+        with mock.patch.object(browserlib, "Client", client), mock.patch.object(browserlib, "_DEAD", {}):
+            with self.assertRaises(browserlib.CDPError):
+                browserlib.Browser(hung, timeout=90, pipe=True, profile="render")
+        self.assertEqual(waited, [30])
 
     def test_macos_gets_its_own_tmpdir_variable(self):
         with mock.patch.object(sys, "platform", "darwin"):

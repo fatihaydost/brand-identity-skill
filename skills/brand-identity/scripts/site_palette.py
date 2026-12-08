@@ -1648,4 +1648,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    browserlib.sigterm_exits()
     sys.exit(main())

@@ -27,6 +27,7 @@ Exit codes: 0 ok, 1 render failed, 2 bad arguments, 3 no browser found.
 """
 import argparse
 import base64
+import contextlib
 import json
 import os
 import re
@@ -78,6 +79,33 @@ def _launch_render(browser, timeout):
     return b
 
 
+def _session_off():
+    """BRAND_IDENTITY_SESSION=off: a browser per call instead of the process's render session (diagnosis)."""
+    return os.environ.get("BRAND_IDENTITY_SESSION", "").strip().lower() == "off"
+
+
+@contextlib.contextmanager
+def _plain_page(browser, timeout, width, height, scale, mobile=False, color_scheme=None):
+    """A plain page of the render session (browserlib.session(browser), its lock held), or of a browser of its own
+    with BRAND_IDENTITY_SESSION=off. Yields (page, the browser's executable); the page (and its own browser) is closed
+    on exit."""
+    if _session_off():
+        b = _launch_render(browser, timeout)
+        try:
+            page = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
+                              color_scheme=color_scheme, plain=True)
+            try:
+                yield page, b.executable
+            finally:
+                page.close()
+        finally:
+            b.close()
+        return
+    s = browserlib.session(browser)
+    with s.lock, s.page(width, height, scale, mobile, color_scheme) as page:
+        yield page, s.executable
+
+
 def launch_check(browser=None, timeout=20):
     """The `check` command's browser start: browserlib.check()."""
     return browserlib.check(browser, timeout)
@@ -105,33 +133,27 @@ def screenshot_html(html_path, png_path, width=1440, height=900, scale=1.0, full
     png_path = os.path.abspath(png_path)
     os.makedirs(os.path.dirname(png_path), exist_ok=True)
     last_err = used = None
-    for _attempt in range(2):  # a browser can fail once on a busy machine
-        b = None
+    for _attempt in range(2):  # a page can fail once on a busy machine (a dead session browser starts again)
         try:
-            b = _launch_render(browser, timeout)
-            used = b.executable
-            page = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
-                              color_scheme=color_scheme, plain=True)
-            page.navigate(_file_url(html_path), timeout)
-            doc_h = page.eval(SETTLE_JS, timeout) or height
-            if full_page:
-                height = max(16, min(MAX_HEIGHT, int(doc_h)))
-                page.call("Emulation.setDeviceMetricsOverride",
-                          {"width": width, "height": height, "deviceScaleFactor": scale, "mobile": bool(mobile)})
-                page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
-            shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
-            data = base64.b64decode(shot["data"])
-            tmp_png = png_path + ".part"
-            with open(tmp_png, "wb") as fh:
-                fh.write(data)
-            os.replace(tmp_png, png_path)
-            page.close()
-            return width, height, used
+            with _plain_page(browser, timeout, width, height, scale, mobile, color_scheme) as (page, used):
+                page.navigate(_file_url(html_path), timeout)
+                doc_h = page.eval(SETTLE_JS, timeout) or height
+                if full_page:
+                    height = max(16, min(MAX_HEIGHT, int(doc_h)))
+                    page.call("Emulation.setDeviceMetricsOverride",
+                              {"width": width, "height": height, "deviceScaleFactor": scale, "mobile": bool(mobile)})
+                    page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
+                shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
+                data = base64.b64decode(shot["data"])
+                tmp_png = png_path + ".part"
+                with open(tmp_png, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp_png, png_path)
+                return width, height, used
         except (RuntimeError, OSError, ValueError, KeyError) as exc:
+            if str(exc) == browserlib.no_browser():
+                raise
             last_err = exc
-        finally:
-            if b:
-                b.close()
     raise RuntimeError(f"could not screenshot {html_path}" + (f" with {used}" if used else "") + f": {last_err}")
 
 
@@ -401,51 +423,46 @@ def render(html, out, width, height, pdf=False, pages=False, probe=True, scale=2
     os.makedirs(out if pages else os.path.dirname(out), exist_ok=True)
     result = {}
     last_err = used = None
-    for _attempt in range(2):  # the second attempt starts the browser again
-        b = None
+    for _attempt in range(2):  # the second attempt in a new page (a dead session browser starts again)
         try:
-            b = _launch_render(browser, timeout)
-            used = result["browser"] = b.executable
-            page = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=False, color_scheme=None,
-                              plain=True)
-            page.navigate(_file_url(html), timeout)
-            doc_h = page.eval(SETTLE_JS, timeout) or height
-            if probe:
-                result.update(page.eval(PROBE_JS, timeout) or {})
-            if pages:
-                page.call("Emulation.setDeviceMetricsOverride",
-                          {"width": width, "height": max(height, min(MAX_HEIGHT, int(doc_h))),
-                           "deviceScaleFactor": scale, "mobile": False})
-                page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
-                rects = page.eval(PAGES_JS, timeout) or []
-                written = []
-                for i, r in enumerate(rects, 1):
-                    clip = {"x": r["x"], "y": r["y"], "width": r["w"], "height": r["h"], "scale": 1}
-                    shot = page.call("Page.captureScreenshot", {"format": "png", "clip": clip,
-                                                                 "captureBeyondViewport": True}, timeout)
-                    name = re.sub(r"[^a-z0-9-]+", "-", str(r["name"]).lower()).strip("-") or "page"
-                    path = os.path.join(out, f"{i:02d}-{name}.png")
-                    with open(path, "wb") as fh:
+            with _plain_page(browser, timeout, width, height, scale) as (page, used):
+                result["browser"] = used
+                page.navigate(_file_url(html), timeout)
+                doc_h = page.eval(SETTLE_JS, timeout) or height
+                if probe:
+                    result.update(page.eval(PROBE_JS, timeout) or {})
+                if pages:
+                    page.call("Emulation.setDeviceMetricsOverride",
+                              {"width": width, "height": max(height, min(MAX_HEIGHT, int(doc_h))),
+                               "deviceScaleFactor": scale, "mobile": False})
+                    page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
+                    rects = page.eval(PAGES_JS, timeout) or []
+                    written = []
+                    for i, r in enumerate(rects, 1):
+                        clip = {"x": r["x"], "y": r["y"], "width": r["w"], "height": r["h"], "scale": 1}
+                        shot = page.call("Page.captureScreenshot", {"format": "png", "clip": clip,
+                                                                     "captureBeyondViewport": True}, timeout)
+                        name = re.sub(r"[^a-z0-9-]+", "-", str(r["name"]).lower()).strip("-") or "page"
+                        path = os.path.join(out, f"{i:02d}-{name}.png")
+                        with open(path, "wb") as fh:
+                            fh.write(base64.b64decode(shot["data"]))
+                        written.append(path)
+                    result["pages"] = written
+                else:
+                    shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
+                    with open(out + ".part", "wb") as fh:
                         fh.write(base64.b64decode(shot["data"]))
-                    written.append(path)
-                result["pages"] = written
-            else:
-                shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
-                with open(out + ".part", "wb") as fh:
-                    fh.write(base64.b64decode(shot["data"]))
-                os.replace(out + ".part", out)
-                result["png"] = out
-            if pdf:
-                pdf = os.path.abspath(pdf)
-                result["pdf"] = pdf
-                result["pdf_fonts"] = pdf_font_report(page.pdf(pdf, max(timeout, 120)))
-            page.close()
-            return result
+                    os.replace(out + ".part", out)
+                    result["png"] = out
+                if pdf:
+                    pdf = os.path.abspath(pdf)
+                    result["pdf"] = pdf
+                    result["pdf_fonts"] = pdf_font_report(page.pdf(pdf, max(timeout, 120)))
+                return result
         except (RuntimeError, OSError, ValueError, KeyError) as exc:
+            if str(exc) == browserlib.no_browser():
+                raise
             last_err = exc
-        finally:
-            if b:
-                b.close()
     raise RuntimeError(f"could not render {html}" + (f" with {used}" if used else "") + f": {last_err}")
 
 
@@ -609,4 +626,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    browserlib.sigterm_exits()
     sys.exit(main())
