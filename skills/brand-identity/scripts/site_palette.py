@@ -1527,6 +1527,68 @@ def _valid_url_shape(u):
     return x.scheme.lower() in ("http", "https", "file") and (x.scheme.lower() == "file" or bool(x.netloc))
 
 
+CRASHED = ("the browser crashed on this page. Set BRAND_IDENTITY_BROWSER to another Chromium-based browser (on "
+           "Windows, Microsoft Edge), or preview on mock pages: brand.py site apply WORK mock")
+
+
+def _next_browser(crashed):
+    """issue #8: the first candidate after the crashed browser that starts and reports another Browser.version (a
+    second install of the same product would crash the same way), else None."""
+    exe = crashed.executable
+    while True:
+        exe = browserlib.next_candidate(exe)
+        if exe is None:
+            return None
+        b, _errors = browserlib.launch(exe)
+        if b is None:
+            continue
+        if b.version != crashed.version:
+            return b
+        b.close()
+
+
+def _command(cmd, a, rest, browser, ignore, mode):
+    """Run `cmd` with `browser` from the start; returns (the JSON summary, the text summary)."""
+    S = Session(browser, ignore_cert_errors=ignore)
+    if a.get("verbose"):
+        log(f"browser: {browser.executable} ({browser.version}), DevTools protocol driver")
+    urls = []
+    for u in rest:
+        href = S.eng.call("checkUrl", u)
+        if href is None:
+            raise Die(f"not a valid http(s) or file URL: {u}")
+        urls.append(href)
+    out = a["out"]
+    if cmd == "extract":
+        r = cmd_extract(S, urls[0], out, mode, dark="only" if a.get("dark-only") else "never" if a.get("no-dark") else "auto")
+        summary = {"command": "extract", "out": os.path.abspath(out), "roles": r["roles"], "confirm": r.get("confirm", UNDEFINED),
+                   "notes": r.get("notes", UNDEFINED), "strategy": r.get("strategy", UNDEFINED)}
+        text = extract_summary(S, r, out)
+    elif cmd == "apply" and a["identity"]:
+        items = cmd_apply_identity(S, urls[0], out, a["identity"], a.get("roles") if a.get("roles") is not True else None, mode)
+        summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "sets": items}
+        text = identity_summary(items, mode)
+    elif cmd == "apply":
+        items = cmd_apply(S, urls[0], out, a["palette"], a.get("roles") if a.get("roles") is not True else None, mode,
+                          not truthy(a.get("recolor-logo")))
+        summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "palettes": items}
+        text = apply_summary(items, mode)
+    else:
+        mx = 8 if "max" not in a else js_number_of(a["max"])
+        if not (mx >= 1):
+            raise Die("--max must be a positive number")
+        take = urls[:int(mx) if mx != float("inf") else len(urls)]
+        conc = js_number_of(a.get("concurrency"))
+        d = cmd_competitors(S, take, out, int(conc) if truthy(conc) and conc != float("inf") else 3)
+        summary = {"command": "competitors", "out": os.path.abspath(out), "ok": len(d["sites"]),
+                   "failed": [s["url"] for s in d["errors"]],
+                   "blocked": [s["url"] for s in d["errors"] if s["status"] == "blocked"],
+                   "parked": [s["url"] for s in d["errors"] if s["status"] == "parked"],
+                   "skipped": urls[len(take):]}
+        text = competitors_summary(S, d, out, len(urls) - len(take))
+    return summary, text
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -1582,43 +1644,20 @@ def main(argv=None):
                    else "set BRAND_IDENTITY_BROWSER=/path/to/chrome")
             raise Die("no usable Chromium-based browser.\nTried:\n  " + "\n  ".join(errors) +
                       f"\nInstall Chrome or Chromium, or {fix}.\n" + NO_SITE_FALLBACK, 4)
-        S = Session(browser, ignore_cert_errors=ignore)
-        if a.get("verbose"):
-            log(f"browser: {browser.executable} ({browser.version}), DevTools protocol driver")
-        urls = []
-        for u in rest:
-            href = S.eng.call("checkUrl", u)
-            if href is None:
-                raise Die(f"not a valid http(s) or file URL: {u}")
-            urls.append(href)
-        out = a["out"]
-        if cmd == "extract":
-            r = cmd_extract(S, urls[0], out, mode, dark="only" if a.get("dark-only") else "never" if a.get("no-dark") else "auto")
-            summary = {"command": "extract", "out": os.path.abspath(out), "roles": r["roles"], "confirm": r.get("confirm", UNDEFINED),
-                       "notes": r.get("notes", UNDEFINED), "strategy": r.get("strategy", UNDEFINED)}
-            text = extract_summary(S, r, out)
-        elif cmd == "apply" and a["identity"]:
-            items = cmd_apply_identity(S, urls[0], out, a["identity"], a.get("roles") if a.get("roles") is not True else None, mode)
-            summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "sets": items}
-            text = identity_summary(items, mode)
-        elif cmd == "apply":
-            items = cmd_apply(S, urls[0], out, a["palette"], a.get("roles") if a.get("roles") is not True else None, mode,
-                              not truthy(a.get("recolor-logo")))
-            summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "palettes": items}
-            text = apply_summary(items, mode)
-        else:
-            mx = 8 if "max" not in a else js_number_of(a["max"])
-            if not (mx >= 1):
-                raise Die("--max must be a positive number")
-            take = urls[:int(mx) if mx != float("inf") else len(urls)]
-            conc = js_number_of(a.get("concurrency"))
-            d = cmd_competitors(S, take, out, int(conc) if truthy(conc) and conc != float("inf") else 3)
-            summary = {"command": "competitors", "out": os.path.abspath(out), "ok": len(d["sites"]),
-                       "failed": [s["url"] for s in d["errors"]],
-                       "blocked": [s["url"] for s in d["errors"] if s["status"] == "blocked"],
-                       "parked": [s["url"] for s in d["errors"] if s["status"] == "parked"],
-                       "skipped": urls[len(take):]}
-            text = competitors_summary(S, d, out, len(urls) - len(take))
+        try:
+            summary, text = _command(cmd, a, rest, browser, ignore, mode)
+        except browserlib.TargetCrashed:
+            browser.close()
+            crashed, browser = browser, None
+            browser = _next_browser(crashed)
+            if browser is None:
+                raise Die(CRASHED, 1) from None
+            log(f"warning: {crashed.executable} crashed while loading the page (known on Windows with Chrome 157/158, "
+                f"issue #8); trying again with {browser.executable}")
+            try:
+                summary, text = _command(cmd, a, rest, browser, ignore, mode)
+            except browserlib.TargetCrashed:
+                raise Die(CRASHED, 1) from None
     except Blocked as e:
         try:
             os.makedirs(a["out"], exist_ok=True)

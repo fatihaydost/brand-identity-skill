@@ -620,7 +620,8 @@ def render(set_dir, probe=True, out=None, scale=2.0, date_str=None):
 def render_many(set_dirs, probe=True, scale=2.0, date_str=None):
     """render for several sets, their cards drawn together (render_png.render_many); the cards whose findings have a
     gate are drawn a second time together, after the first round. Returns {set_dir: render's dict, or the exception
-    that kept that card from being drawn}, in the order of set_dirs."""
+    that kept that card from being drawn}, in the order of set_dirs. An exception from a round's drawing call as a
+    whole is the result of every card of that round."""
     out, cards = {}, {}
     for d in set_dirs:
         try:
@@ -628,7 +629,7 @@ def render_many(set_dirs, probe=True, scale=2.0, date_str=None):
         except Exception as exc:  # noqa: BLE001 - one set's error is its own result
             out[d] = exc
     found, again = {}, []
-    for d, r in zip(list(cards), render_png.render_many([c.job() for c in cards.values()])):
+    for d, r in zip(list(cards), _draw_round([cards[d] for d in cards])):
         if isinstance(r, Exception):
             out[d] = r
             continue
@@ -640,7 +641,7 @@ def render_many(set_dirs, probe=True, scale=2.0, date_str=None):
                 out[d] = cards[d].done(*found[d])
         except Exception as exc:  # noqa: BLE001
             out[d] = exc
-    for d, r in zip(again, render_png.render_many([cards[d].job() for d in again]) if again else []):
+    for d, r in zip(again, _draw_round([cards[d] for d in again]) if again else []):
         if isinstance(r, Exception):
             out[d] = r
             continue
@@ -650,6 +651,15 @@ def render_many(set_dirs, probe=True, scale=2.0, date_str=None):
         except Exception as exc:  # noqa: BLE001
             out[d] = exc
     return {d: out[d] for d in set_dirs}
+
+
+def _draw_round(cards):
+    """render_png.render_many of the cards' jobs: [render's dict or exception] per card. An exception of the call
+    itself (a bug, not one job's error) is every card's result, as one card's error is its own."""
+    try:
+        return render_png.render_many([c.job() for c in cards])
+    except Exception as exc:  # noqa: BLE001 - one set's card error stays a per-set gate
+        return [exc] * len(cards)
 
 
 def main(argv=None):

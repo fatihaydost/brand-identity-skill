@@ -1352,5 +1352,101 @@ class Integration(unittest.TestCase):
             tls.close()
 
 
+@needs_browser
+class SiteRetry(unittest.TestCase):
+    """issue #8: a site command whose page target crashed (browserlib.TargetCrashed) closes its browser and runs once
+    more from the start with the first later candidate that starts and reports another Browser.version, and says so;
+    with no such candidate, or when that one crashes too, exit 1 with the fix. Other errors are not retried.
+    In process: candidates() lists names in a temp folder, each started as the real browser reporting the version
+    the test gives it; cmd_extract is wrapped."""
+
+    FIX = ("error: the browser crashed on this page. Set BRAND_IDENTITY_BROWSER to another Chromium-based browser (on "
+           "Windows, Microsoft Edge), or preview on mock pages: brand.py site apply WORK mock")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bi-site-retry-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.out = os.path.join(self.tmp, "out")
+
+    def run_main(self, versions, extract):
+        """site_palette.main(["extract", cafe.html, ...]) with candidates() = one name per entry of `versions`
+        (name -> Browser.version, in order) and cmd_extract = extract(call number, the real cmd_extract, *args).
+        Returns (exit code, stderr, [the candidate of each launch])."""
+        cands = [os.path.join(self.tmp, name) for name in versions]
+        real_launch, real_extract, launched, calls = browserlib.launch, M.cmd_extract, [], []
+
+        def launch(executable=None, profile="site", timeout=60):
+            exe = executable or cands[0]
+            b, errors = real_launch(BROWSER, profile, timeout)
+            b.executable, b.version = exe, versions[os.path.basename(exe)]
+            launched.append(os.path.basename(exe))
+            return b, errors
+
+        def cmd_extract(*args, **kw):
+            calls.append(1)
+            return extract(len(calls), real_extract, *args, **kw)
+        err = io.StringIO()
+        with mock.patch.object(browserlib, "candidates", lambda: list(cands)), \
+                mock.patch.object(browserlib, "launch", launch), mock.patch.object(M, "cmd_extract", cmd_extract), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = M.main(["extract", fixture_url("cafe.html"), "--out", self.out, "--json"])
+        return code, err.getvalue(), launched
+
+    @staticmethod
+    def crash_first(n, real, *args, **kw):
+        if n == 1:
+            raise browserlib.TargetCrashed("Page.navigate: the page crashed")
+        return real(*args, **kw)
+
+    @staticmethod
+    def always_crash(n, real, *args, **kw):
+        raise browserlib.TargetCrashed("Page.navigate: the page crashed")
+
+    def test_crash_retries_once_with_the_next_candidate(self):
+        code, err, launched = self.run_main({"chrome": "Chrome/158.0", "edge": "Edg/142.0"}, self.crash_first)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launched, ["chrome", "edge"])
+        self.assertIn("trying again with", err)
+        self.assertIn("warning: " + os.path.join(self.tmp, "chrome") + " crashed while loading the page (known on "
+                      "Windows with Chrome 157/158, issue #8); trying again with " + os.path.join(self.tmp, "edge"),
+                      err)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "extract.json")))
+
+    def test_candidate_with_the_same_version_is_skipped(self):
+        code, err, launched = self.run_main({"chrome": "Chrome/158.0", "chrome-copy": "Chrome/158.0",
+                                             "edge": "Edg/142.0"}, self.crash_first)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launched, ["chrome", "chrome-copy", "edge"])
+        self.assertIn("trying again with " + os.path.join(self.tmp, "edge"), err)
+        self.assertNotIn("trying again with " + os.path.join(self.tmp, "chrome-copy"), err)
+
+    def test_second_crash_is_exit_1_with_the_fix(self):
+        code, err, launched = self.run_main({"chrome": "Chrome/158.0", "edge": "Edg/142.0"}, self.always_crash)
+        self.assertEqual(code, 1)
+        self.assertEqual(launched, ["chrome", "edge"])
+        self.assertIn(self.FIX, err)
+
+    def test_no_next_candidate_is_exit_1_with_the_fix(self):
+        code, err, launched = self.run_main({"chrome": "Chrome/158.0"}, self.crash_first)
+        self.assertEqual(code, 1)
+        self.assertEqual(launched, ["chrome"])
+        self.assertIn(self.FIX, err)
+        self.assertNotIn("trying again", err)
+        code, err, launched = self.run_main({"chrome": "Chrome/158.0", "chrome-copy": "Chrome/158.0"},
+                                            self.crash_first)
+        self.assertEqual(code, 1)  # the only later candidate is the same product
+        self.assertEqual(launched, ["chrome", "chrome-copy"])
+        self.assertIn(self.FIX, err)
+
+    def test_other_errors_are_not_retried(self):
+        def nav_error(n, real, *args, **kw):
+            raise browserlib.NavigationError("page.goto: net::ERR_FAILED at file:///x")
+        code, err, launched = self.run_main({"chrome": "Chrome/158.0", "edge": "Edg/142.0"}, nav_error)
+        self.assertEqual(code, 1)
+        self.assertEqual(launched, ["chrome"])
+        self.assertNotIn("trying again", err)
+        self.assertNotIn("crashed", err)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -432,7 +432,10 @@ def _cards(states, cross, skipped, force=False):
         else:
             _save(st, st["findings"] + cross)
             stale.append(st)
-    drawn = identity_card.render_many([st["dir"] for st in stale]) if stale else {}
+    try:
+        drawn = identity_card.render_many([st["dir"] for st in stale]) if stale else {}
+    except Exception as exc:  # noqa: BLE001 - every stale card's card.render-error, the build goes on
+        drawn = {st["dir"]: exc for st in stale}
     hashes = {}
     for st in states:
         r = drawn.get(st["dir"])

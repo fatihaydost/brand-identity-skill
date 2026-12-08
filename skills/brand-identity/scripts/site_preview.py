@@ -176,8 +176,9 @@ def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
     if proc.returncode == 6:
         fail(CERT_HINT, 6)
     if proc.returncode != 0:
-        fail(f"site_palette.py {args[0]} failed (exit {proc.returncode}). If the site cannot be read headless, "
-             f"fall back to mocks: {MOCK_FALLBACK}", 3 if proc.returncode in (3, 4) else 1)
+        fail(f"site_palette.py {args[0]} failed (exit {proc.returncode}); its error line above says why and what to "
+             f"do. If the site cannot be read headless, fall back to mocks: {MOCK_FALLBACK}",
+             3 if proc.returncode in (3, 4) else 1)
     missing = [f for f in expect if not os.path.isfile(f)]
     if not out or missing:
         fail(f"site_palette.py {args[0]} exited 0 but produced " + (f"no {', '.join(missing)}" if missing else
@@ -216,6 +217,7 @@ def _relay(args, timeout):
     try:
         for raw in proc.stderr:
             print(tool_line(raw.decode("utf-8", errors="replace").rstrip("\r\n")), file=err, flush=True)
+            sigterm.check()  # a SIGTERM whose SystemExit was swallowed ends the child here, not when it is done
         proc.wait()
         reader.join()
     except BaseException:  # Ctrl+C, SIGTERM (SystemExit), a broken stream: the child and its browser go too

@@ -3,6 +3,7 @@ list when it is set, CHROMIUM_PATH as a hint ahead of discovery, the import dire
 render_png; the old cdplib module is gone), one render session per process (session(); BRAND_IDENTITY_SESSION=off
 draws with a browser per call) and no browser, child or temp folder left behind when a build is interrupted.
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -533,6 +535,54 @@ class Many(unittest.TestCase):
                 self.rp.screenshot_many(jobs)
         self.assertEqual(calls, [4])
 
+    def slow_doc(self):
+        """A page whose load event comes after 4 s of busy script (a batch is mid-drawing while it waits)."""
+        return self.doc("slow.html", "<!doctype html><body style='margin:0;background:#0f766e'><script>"
+                                     "const t = Date.now(); while (Date.now() - t < 4000) {}</script></body>")
+
+    def kill_while_drawing(self, deaths):
+        """RenderSession.page wrapped: while the slow page (width 72) of the first `deaths` batches draws, its
+        browser is killed (1.5 s after the page opened)."""
+        real, opened = browserlib.RenderSession.page, []
+
+        def page(s, width, *rest, **kw):
+            if width == 72 and len(opened) < deaths:
+                opened.append(s.browser.proc)
+                timer = threading.Timer(1.5, s.browser.proc.kill)
+                timer.start()
+                self.addCleanup(timer.cancel)
+            return real(s, width, *rest, **kw)
+        return mock.patch.object(browserlib.RenderSession, "page", page)
+
+    def batch_jobs(self):
+        a, c = self.colour_doc("a.html", (200, 0, 0)), self.colour_doc("c.html", (0, 0, 200))
+        return [dict(html=a, out=os.path.join(self.tmp, "a.png"), width=64, height=48, probe=False, scale=1),
+                dict(html=self.slow_doc(), out=os.path.join(self.tmp, "s.png"), width=72, height=48, probe=False,
+                     scale=1),
+                dict(html=c, out=os.path.join(self.tmp, "c.png"), width=64, height=48, probe=False, scale=1)]
+
+    def test_a_browser_that_dies_mid_batch_is_restarted_once_for_the_second_attempt(self):
+        self.rp.render(**dict(self.batch_jobs()[0], out=os.path.join(self.tmp, "warm.png")))  # a live session
+        n = len(browserlib.LAUNCHES)
+        with self.kill_while_drawing(1):
+            res = self.rp.render_many(self.batch_jobs())
+        self.assertEqual([type(r) for r in res], [dict, dict, dict], res)
+        self.assertTrue(all(os.path.isfile(r["png"]) for r in res))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+
+    def test_a_replacement_that_dies_mid_batch_too_is_not_started_a_third_time(self):
+        self.rp.render(**dict(self.batch_jobs()[0], out=os.path.join(self.tmp, "warm.png")))
+        n = len(browserlib.LAUNCHES)
+        with self.kill_while_drawing(2):
+            res = self.rp.render_many(self.batch_jobs())
+        self.assertIsInstance(res[1], RuntimeError)
+        self.assertIn("could not render", str(res[1]))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)  # the restart budget is kept: no third browser
+        with self.assertRaises(browserlib.CDPError) as cm:
+            browserlib.session()
+        self.assertIn("died again", str(cm.exception))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+
 
 @needs_browser
 class Prestart(unittest.TestCase):
@@ -571,6 +621,31 @@ class Prestart(unittest.TestCase):
                 self.rp.render(self.html, os.path.join(self.tmp, "a.png"), 64, 48, probe=False, scale=1)
         self.assertIn(dead, str(cm.exception))
         self.assertIsNone(browserlib._SESSION)
+
+    @posix_only
+    def test_a_close_does_not_wait_for_the_rest_of_the_candidates(self):
+        # a SIGTERM while prestart() walks candidates that hang: close_sessions() waits for the one being started,
+        # not for the whole list (each fake exits after 1.5 s, twice: with the sandbox, then with --no-sandbox)
+        slow = []
+        for i in range(4):
+            slow.append(os.path.join(self.tmp, f"slow-{i}"))
+            Path(slow[-1]).write_text("#!/bin/sh\nsleep 1.5\nexit 1\n", encoding="utf-8")
+            os.chmod(slow[-1], os.stat(slow[-1]).st_mode | stat.S_IXUSR)
+        n = len(browserlib.LAUNCHES)
+        with mock.patch.dict(os.environ, {"BRAND_IDENTITY_BROWSER": os.pathsep.join(slow)}):
+            browserlib.prestart()
+            time.sleep(0.5)
+            t0 = time.monotonic()
+            browserlib.close_sessions()
+            took = time.monotonic() - t0
+        self.assertLess(took, 6)  # the whole walk: 4 x 2 x 1.5 = 12 s
+        self.assertLessEqual(len(browserlib.LAUNCHES) - n, 2)
+        n = len(browserlib.LAUNCHES)
+        browserlib.prestart()  # the next prestart is not cancelled
+        out = os.path.join(self.tmp, "a.png")
+        self.rp.render(self.html, out, 64, 48, probe=False, scale=1)
+        self.assertTrue(os.path.isfile(out))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
 
 
 class InterruptedPool(unittest.TestCase):
@@ -684,6 +759,25 @@ class SwallowedSigterm(unittest.TestCase):
                                                  height=48) for i in range(9)])
         self.assertEqual(cm.exception.code, 143)
         self.assertEqual(calls, [4])
+
+    def test_the_site_relay_stops_at_the_next_line(self):
+        # a swallowed SIGTERM while site_preview relays the site tool's stderr: the child is ended at the next line,
+        # not waited out
+        import io
+        import site_preview
+        import sigterm
+        tmp = tempfile.mkdtemp(prefix="bi-sigterm-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        child = os.path.join(tmp, "child.py")
+        Path(child).write_text("import sys, time\nfor i in range(30):\n    print('line', i, file=sys.stderr, "
+                               "flush=True)\n    time.sleep(1)\n", encoding="utf-8")
+        t0 = time.monotonic()
+        with mock.patch.object(site_preview, "SITE_TOOL", child), \
+                mock.patch.object(sigterm, "SEEN", [signal.SIGTERM]), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                site_preview._relay([], 60)
+        self.assertEqual(cm.exception.code, 143)
+        self.assertLess(time.monotonic() - t0, 10)
 
 
 def processes():
@@ -820,6 +914,165 @@ class Interrupt(unittest.TestCase):
         self.with_site()
         code, err = self.interrupt(signal.SIGTERM, wait_for_site=True)
         self.assertEqual(code, 143, err)
+
+
+@needs_browser
+class Crash(unittest.TestCase):
+    """A page target that crashed (Inspector.targetCrashed) makes every pending or later call of that page raise
+    TargetCrashed at once, not after the call's own time-out; the browser's other pages go on. The render path draws a
+    crashed page a second time with the same browser, its session opened again once; in a batch the crash is the
+    crashed page's job's error only."""
+
+    def setUp(self):
+        import render_png
+        self.rp = render_png
+        self.tmp = tempfile.mkdtemp(prefix="bi-crash-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        browserlib.close_sessions()
+        self.addCleanup(browserlib.close_sessions)
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_SESSION", "BRAND_IDENTITY_BROWSER")}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def site_browser(self):
+        b, errors = browserlib.launch(BROWSER)
+        self.assertIsNotNone(b, errors)
+        self.addCleanup(b.close)
+        return b
+
+    def colour_doc(self, name, rgb):
+        path = os.path.join(self.tmp, name)
+        Path(path).write_text("<!doctype html><body style='margin:0;background:rgb(%d,%d,%d)'></body>" % rgb,
+                              encoding="utf-8")
+        return path
+
+    def crash_first_pages(self, pages=1):
+        """RenderSession.page wrapped: its first `pages` pages crash (Page.crash) before anything is drawn in them.
+        Returns (the patch, [target id of each crashed page])."""
+        real, crashed = browserlib.RenderSession.page, []
+
+        @contextlib.contextmanager
+        def page(s, *args, **kw):
+            with real(s, *args, **kw) as p:
+                if len(crashed) < pages:
+                    crashed.append(p.target_id)
+                    p.conn.send("Page.crash", session=p.session)
+                yield p
+        return mock.patch.object(browserlib.RenderSession, "page", page), crashed
+
+    def test_crashed_target_raises_within_two_seconds(self):
+        page = self.site_browser().new_page()
+        page.conn.send("Page.crash", session=page.session)
+        t0 = time.monotonic()
+        with self.assertRaises(browserlib.TargetCrashed):
+            page.evaluate("() => 1")
+        self.assertLessEqual(time.monotonic() - t0, 2)
+        t0 = time.monotonic()
+        with self.assertRaises(browserlib.TargetCrashed):  # every later call too, without waiting
+            page.evaluate("() => 2")
+        self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_other_pages_of_the_browser_keep_working(self):
+        b = self.site_browser()
+        crashed, other = b.new_page(), b.new_page()
+        crashed.conn.send("Page.crash", session=crashed.session)
+        with self.assertRaises(browserlib.TargetCrashed):
+            crashed.evaluate("() => 1")
+        self.assertEqual(other.evaluate("() => 1 + 1"), 2)
+        crashed.close()
+        self.assertEqual(b.new_page().evaluate("() => 3"), 3)
+
+    def test_render_retries_a_crashed_page_with_the_same_browser(self):
+        html = self.colour_doc("a.html", (200, 0, 0))
+        out = os.path.join(self.tmp, "a.png")
+        patch, crashed = self.crash_first_pages()
+        n = len(browserlib.LAUNCHES)
+        with patch:
+            self.rp.render(html, out, 64, 48, probe=False, scale=1)
+        self.assertEqual(len(crashed), 1)
+        self.assertTrue(os.path.isfile(out))
+        self.assertEqual(png_rows(out)[5][5], (200, 0, 0))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 2)  # the session, then the same browser opened again once
+        self.assertEqual(browserlib.LAUNCHES[-1], browserlib.LAUNCHES[-2])
+
+    def test_screenshot_retries_a_crashed_page_with_the_same_browser(self):
+        html = self.colour_doc("a.html", (0, 0, 200))
+        out = os.path.join(self.tmp, "a.png")
+        patch, crashed = self.crash_first_pages()
+        n = len(browserlib.LAUNCHES)
+        with patch:
+            self.rp.screenshot_html(html, out, 64, 48)
+        self.assertEqual(len(crashed), 1)
+        self.assertEqual(png_rows(out)[5][5], (0, 0, 200))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 2)
+        self.assertEqual(browserlib.LAUNCHES[-1], browserlib.LAUNCHES[-2])
+
+    def test_a_crashed_page_in_a_batch_fails_only_its_own_job(self):
+        colours = [(200, 0, 0), (0, 150, 0), (0, 0, 200)]
+        jobs = [dict(html=self.colour_doc(f"p{i}.html", rgb), out=os.path.join(self.tmp, f"p{i}.png"), width=64,
+                     height=48, probe=False, scale=1) for i, rgb in enumerate(colours)]
+        real, first = self.rp._draw_batch, []
+
+        def spy(items):
+            got, used = real(items)
+            first.append(got)
+            return got, used
+        patch, crashed = self.crash_first_pages()
+        n = len(browserlib.LAUNCHES)
+        with patch, mock.patch.object(self.rp, "_draw_batch", spy):
+            res = self.rp.render_many(jobs)
+        self.assertEqual(len(crashed), 1)
+        self.assertIsInstance(first[0][0], browserlib.TargetCrashed)  # the first page opened is job 0's
+        self.assertEqual([type(first[0][i]) for i in (1, 2)], [dict, dict])
+        self.assertEqual(len(first), 2)  # job 0 alone, a second time
+        for r, rgb in zip(res, colours):
+            self.assertIsInstance(r, dict, r)
+            self.assertEqual(png_rows(r["png"])[5][5], rgb)
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 2)
+        self.assertEqual(browserlib.LAUNCHES[-1], browserlib.LAUNCHES[-2])
+
+
+@posix_only
+class Teardown(unittest.TestCase):
+    """A broken DevTools pipe is a CDPError on read as on write; a close cut short while it stops the browser keeps
+    the process handle, so the next close (atexit) still stops it."""
+
+    def test_a_pipe_read_error_is_a_cdp_error_and_closes_the_transport(self):
+        r, w = os.pipe()
+        r2, w2 = os.pipe()
+        t = browserlib.PipeTransport(r, w2)
+        self.addCleanup(t.close)
+        self.addCleanup(os.close, w)
+        self.addCleanup(os.close, r2)
+        os.write(w, b"{}")
+        with mock.patch.object(browserlib.os, "read", side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(browserlib.CDPError):
+                t.poll(1)
+        self.assertTrue(t.closed)
+
+    def test_an_interrupted_shutdown_keeps_the_process_for_the_next_close(self):
+        proc = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        b = browserlib.Browser.__new__(browserlib.Browser)
+        b.main, b.clients, b._transport, b.proc, b.socket_dir = None, [], None, proc, None
+        b._tmp = tempfile.mkdtemp(prefix="bi-shutdown-test-")
+        real_wait, calls = proc.wait, []
+
+        def wait(timeout=None):
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise KeyboardInterrupt  # a second Ctrl+C while the browser is being stopped
+            return real_wait(timeout)
+        with mock.patch.object(proc, "wait", wait):
+            with self.assertRaises(KeyboardInterrupt):
+                b.close()
+            self.assertIs(b.proc, proc)
+            b.close()
+        self.assertIsNotNone(proc.poll())
+        self.assertIsNone(b.proc)
+        self.assertFalse(os.path.exists(b._tmp))
 
 
 class Imports(unittest.TestCase):

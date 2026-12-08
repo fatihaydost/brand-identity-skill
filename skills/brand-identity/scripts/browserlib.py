@@ -445,8 +445,20 @@ def stderr_hint(path):
 
 
 def spawn(cmd, profile, **kw):
-    """Popen with stdin/stdout closed and stderr to stderr_log(profile)."""
+    """Popen with stdin/stdout closed and stderr to stderr_log(profile). POSIX: no core dumps (RLIMIT_CORE 0) for the
+    browser and its helpers; where the kernel pipes core dumps to a collector (systemd-coredump, apport), a crashed
+    page's renderer stays alive while it is dumped (55 s measured) and the browser reports the crash only after."""
     os.makedirs(os.path.dirname(profile) or ".", exist_ok=True)
+    if os.name == "posix":
+        import resource
+        then = kw.pop("preexec_fn", None)
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+
+        def preexec():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+            if then:
+                then()
+        kw["preexec_fn"] = preexec
     with open(stderr_log(profile), "wb") as err:
         return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err, stdin=subprocess.DEVNULL, **kw)
 
@@ -489,6 +501,10 @@ def _stop(proc):
 
 class CDPError(RuntimeError):
     """A protocol call failed; `.message` is the browser's text."""
+
+
+class TargetCrashed(CDPError):
+    """The page's target crashed (Inspector.targetCrashed): its pending and later calls raise this at once (issue #8)."""
 
 
 class BrowserExited(CDPError, StartupExit):
@@ -841,6 +857,9 @@ class PipeTransport:
                 chunk = os.read(self.r, 1 << 20)
             except (BlockingIOError, InterruptedError):
                 break
+            except OSError as exc:  # EIO, EBADF: as a reset on the websocket, the browser is gone
+                self.closed = True
+                raise CDPError(f"DevTools pipe closed ({exc})") from None
             if not chunk:
                 if not got and not self.buf:
                     self.closed = True
@@ -882,6 +901,7 @@ class Connection:
         self.tasks = []
         self.in_task = False
         self._seq = 0
+        self.crashed = set()     # session ids of page targets that crashed (Page records them)
 
     # -- protocol
     def send(self, method, params=None, session=None):
@@ -895,9 +915,13 @@ class Connection:
         return self.next_id
 
     def call(self, method, params=None, session=None, timeout=60):
+        """A protocol call and its result. CDPError on an error reply or a time-out; TargetCrashed at once when the
+        session's page crashed, before or while the call waits."""
+        self.check_crashed(session, method)
         mid = self.send(method, params, session)
         deadline = time.monotonic() + timeout
         while mid not in self.replies:
+            self.check_crashed(session, method)
             left = deadline - time.monotonic()
             if left <= 0:
                 raise CDPError(f"{method} timed out after {timeout} s")
@@ -906,6 +930,11 @@ class Connection:
         if "error" in msg:
             raise CDPError(f"{method}: {msg['error'].get('message')}")
         return msg.get("result", {})
+
+    def check_crashed(self, session, what):
+        """TargetCrashed when `session`'s page crashed."""
+        if session is not None and session in self.crashed:
+            raise TargetCrashed(f"{what}: the page crashed")
 
     def try_call(self, method, params=None, session=None, timeout=60):
         try:
@@ -1187,13 +1216,14 @@ class Browser:
         if self._transport is not None:
             self._transport.close()
             self._transport = None
-        proc, self.proc = self.proc, None
+        proc = self.proc  # forgotten only once stopped: a close cut short here is finished by the next one
         if proc is not None and proc.poll() is None:
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 pass
             _stop(proc)
+        self.proc = None
 
     def close(self):
         self._shutdown()
@@ -1380,6 +1410,7 @@ class RenderSession:
 
 _SESSION = None  # the live RenderSession of this process
 _SESSION_LOCK = threading.Lock()  # held by session(), close_sessions() and a prestart() while it starts and warms
+_CANCEL = threading.Event()  # set by close_sessions() while it waits: a prestart() in progress stops at its next step
 WARM_SIZE = (64, 64)  # the blank page prestart() screenshots
 
 
@@ -1398,7 +1429,23 @@ def session(executable=None):
         return _session(executable)
 
 
-def _session(executable):
+class _Cancelled(Exception):
+    """close_sessions() asked a prestart() to stop (not a RuntimeError: first_that_starts does not go on with it)."""
+
+
+def _start_render(exe):
+    """A render-profile Browser for the session."""
+    return Browser(exe, profile="render")
+
+
+def _start_unless_cancelled(exe):
+    """prestart()'s _start_render: _Cancelled first when close_sessions() is waiting."""
+    if _CANCEL.is_set():
+        raise _Cancelled
+    return _start_render(exe)
+
+
+def _session(executable, start=_start_render):
     """session() with _SESSION_LOCK held. A session is forgotten only after it is closed (an interrupted close is
     finished by the next call or by atexit)."""
     global _SESSION
@@ -1417,11 +1464,28 @@ def _session(executable):
         live.close()
         _SESSION = None
         cands = [live.executable]
-    browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, profile="render"), cands=cands)
+    browser, _exe, errors = first_that_starts(start, cands=cands)
     if browser is None:
         raise RuntimeError("no browser started: " + "; ".join(errors))
     _SESSION = RenderSession(browser, restarted=live is not None)
     return _SESSION
+
+
+def reopen_session(executable):
+    """Close the render session and start its browser (`executable`) again: a page of it crashed (TargetCrashed), and
+    the second attempt draws with the same browser in a fresh process. Nothing when the session is gone or runs
+    another browser. RuntimeError when the browser does not start again."""
+    global _SESSION
+    with _SESSION_LOCK:
+        live = _SESSION
+        if live is None or os.path.realpath(live.executable) != os.path.realpath(executable):
+            return
+        live.close()
+        _SESSION = None
+        browser, _exe, errors = first_that_starts(_start_render, cands=[live.executable])
+        if browser is None:
+            raise RuntimeError("no browser started: " + "; ".join(errors))
+        _SESSION = RenderSession(browser)
 
 
 def prestart(executable=None):
@@ -1438,10 +1502,12 @@ def prestart(executable=None):
         with _SESSION_LOCK:
             holding.set()
             try:
-                s = _session(executable)
+                s = _session(executable, _start_unless_cancelled)  # a waiting close_sessions() ends the walk
+                if _CANCEL.is_set():
+                    return  # and the warm-up screenshot
                 with s.lock, s.page(*WARM_SIZE) as p:
                     p.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, 30)
-            except Exception:  # noqa: BLE001 - silent by design: the next session() reports
+            except Exception:  # noqa: BLE001 - silent by design: the next session() reports (_Cancelled too)
                 pass
     threading.Thread(target=warm, name="browserlib-prestart", daemon=True).start()
     holding.wait()
@@ -1450,12 +1516,17 @@ def prestart(executable=None):
 def close_sessions():
     """Close the render session, if any (end of a command, atexit; again is a no-op). Waits for a prestart() in
     progress. The session is forgotten only once it is closed, so a close cut short (a second Ctrl+C) is done again
-    at atexit."""
+    at atexit. A prestart() in progress stops at its next candidate or before its warm-up screenshot; the one
+    browser it is starting is waited for."""
     global _SESSION
-    with _SESSION_LOCK:
-        if _SESSION is not None:
-            _SESSION.close()
-            _SESSION = None
+    _CANCEL.set()
+    try:
+        with _SESSION_LOCK:
+            if _SESSION is not None:
+                _SESSION.close()
+                _SESSION = None
+    finally:
+        _CANCEL.clear()
 
 
 atexit.register(close_sessions)
@@ -1556,6 +1627,7 @@ class Page:
     def _attach(self, session):
         self.session = session
         self.sessions[session] = "page"
+        self.conn.on("Inspector.targetCrashed", lambda _p, s: self.conn.crashed.add(s), session)
         if self.plain:
             self._loads = set()  # loader ids whose load event fired
             self.conn.on("Page.lifecycleEvent",
@@ -1907,6 +1979,8 @@ class Page:
         try:
             r = self.conn.call("Page.navigate", {"url": url, "frameId": main.id,
                                                  "referrerPolicy": "unsafeUrl"}, self.session, timeout)
+        except TargetCrashed:
+            raise
         except CDPError as exc:
             if "timed out" in str(exc):
                 raise self._timeout(timed_out, "no reply to Page.navigate", None) from None
@@ -1915,8 +1989,8 @@ class Page:
             raise NavigationError(f"page.goto: {r['errorText']} at {url}")
         loader = r.get("loaderId")
         if loader:  # the first new document decides (Playwright: else "interrupted by another navigation")
-            ok = self.conn.wait(lambda: main.document != before or loader in self.failures,
-                                max(0.0, deadline - time.monotonic()))
+            ok = self._wait(lambda: main.document != before or loader in self.failures,
+                            max(0.0, deadline - time.monotonic()), "page.goto")
             if not ok:
                 raise self._timeout(timed_out, "the new document never committed", loader)
             if main.document == before and loader in self.failures:
@@ -1924,8 +1998,8 @@ class Page:
             if main.document != loader:
                 raise NavigationError(f'page.goto: Navigation to "{url}" is interrupted by another navigation '
                                       f'(navigation-interrupted)', code="navigation-interrupted", page_url=main.url)
-        if not self.conn.wait(lambda: "domcontentloaded" in self.main_frame.fired,
-                              max(0.0, deadline - time.monotonic())):
+        if not self._wait(lambda: "domcontentloaded" in self.main_frame.fired,
+                          max(0.0, deadline - time.monotonic()), "page.goto"):
             raise self._timeout(timed_out, "committed, no DOMContentLoaded", loader)
         resp = self.responses.get(loader) if loader else None
         return dict(resp) if resp else None
@@ -1952,7 +2026,14 @@ class Page:
 
     def wait_for_load_state(self, state, timeout):
         key = {"networkidle": "networkidle", "load": "load", "domcontentloaded": "domcontentloaded"}[state]
-        return self.conn.wait(lambda: self.main_frame is not None and key in self.main_frame.fired, timeout)
+        return self._wait(lambda: self.main_frame is not None and key in self.main_frame.fired, timeout,
+                          "page.waitForLoadState")
+
+    def _wait(self, predicate, timeout, what):
+        """conn.wait(predicate, timeout), cut short by TargetCrashed when this page crashes meanwhile."""
+        ok = self.conn.wait(lambda: predicate() or self.session in self.conn.crashed, timeout)
+        self.conn.check_crashed(self.session, what)
+        return ok
 
     def wait_for_timeout(self, ms):
         self.conn.sleep(ms / 1000)
@@ -2092,6 +2173,7 @@ class Page:
         self.closed = True
         for s in list(self.sessions):
             self.conn.off_session(s)
+            self.conn.crashed.discard(s)
         if self.context:
             self.conn.try_call("Target.disposeBrowserContext", {"browserContextId": self.context}, timeout=30)
         elif self.target_id:

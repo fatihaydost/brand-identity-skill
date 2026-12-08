@@ -175,8 +175,10 @@ def _step(page, step):
     """One step on one page (the one-page driver)."""
     if step[0] == "call":
         return page.call(step[1], step[2], step[3])
-    loader = step[1]
-    return page.conn.wait(lambda: loader in page._loads, step[2])
+    loader, conn = step[1], page.conn
+    loaded = conn.wait(lambda: loader in page._loads or page.session in conn.crashed, step[2])
+    conn.check_crashed(page.session, "load")
+    return loaded
 
 
 def _drive(page, steps):
@@ -193,7 +195,8 @@ def _drive(page, steps):
 def _drive_together(items):
     """Run several drawings, one per page of one connection [(page, steps)], step by step together: each round sends
     every drawing's next call at once, then waits for all of them. Returns [return value or exception] in order; one
-    drawing's error ends only that drawing. A connection that fails ends the drawings not finished yet."""
+    drawing's error ends only that drawing (a page that crashed: TargetCrashed, without waiting for its step). A
+    connection that fails ends the drawings not finished yet. Mirrors Connection.call's reply handling."""
     out, steps, conn = [None] * len(items), {}, items[0][0].conn
 
     def advance(i, value=None, exc=None):
@@ -221,11 +224,20 @@ def _drive_together(items):
 
             def done(i):
                 key, deadline, step = waiting[i]
+                if items[i][0].session in conn.crashed:
+                    return True
                 if step[0] == "call":
                     return key in conn.replies or time.monotonic() >= deadline
                 return key in items[i][0]._loads or time.monotonic() >= deadline
             conn.wait(lambda: all(done(i) for i in waiting), max(d for _k, d, _s in waiting.values()) - now)
             for i, (key, _deadline, step) in waiting.items():
+                if items[i][0].session in conn.crashed:
+                    what = "load"
+                    if step[0] == "call":
+                        conn.replies.pop(key, None)
+                        what = step[1]
+                    advance(i, exc=browserlib.TargetCrashed(f"{what}: the page crashed"))
+                    continue
                 if step[0] == "load":
                     advance(i, key in items[i][0]._loads)
                     continue
@@ -257,11 +269,20 @@ def _fatal(exc):
     return isinstance(exc, PageTooTall) or str(exc) == browserlib.no_browser()
 
 
+def _reopen(used):
+    """After a page crashed (TargetCrashed): the session's browser `used` is started again for the second attempt,
+    the same browser (the candidate does not change; issue #8's switch is the site tool's). A start that fails is
+    left to the second attempt's session()."""
+    if used and not browserlib.session_off():
+        with contextlib.suppress(RuntimeError, OSError):
+            browserlib.reopen_session(used)
+
+
 def _one(job):
-    """Draw one job in a page of its own; up to two attempts (a page can fail once on a busy machine, and a dead
-    session browser starts again)."""
+    """Draw one job in a page of its own; up to two attempts (a page can fail once on a busy machine, a dead session
+    browser starts again, and a page that crashed is drawn again by its browser started afresh)."""
     last_err = used = None
-    for _attempt in range(2):
+    for attempt in range(2):
         try:
             with _plain_page(job.browser, job.timeout, *job.view) as (page, used):
                 return _drive(page, job.steps(used))
@@ -269,6 +290,8 @@ def _one(job):
             if _fatal(exc):
                 raise
             last_err = exc
+            if isinstance(exc, browserlib.TargetCrashed) and attempt == 0:
+                _reopen(used)
     raise RuntimeError(f"could not {job.verb} {job.label}" + (f" with {used}" if used else "") + f": {last_err}")
 
 
@@ -312,12 +335,15 @@ def _many(jobs):
     fails is tried once more (in a later batch), as _one does; its exception is only its own."""
     results = list(jobs)
     todo = [i for i, j in enumerate(jobs) if not isinstance(j, Exception)]
-    last = {}
+    last, reopened = {}, set()
     for _attempt in range(2):
         retry = []
         for batch in _batches(todo, jobs):
             sigterm.check()  # a SIGTERM whose SystemExit was swallowed stops the drawing here
             got, used = _draw_batch([(i, jobs[i]) for i in batch])
+            if used not in reopened and any(isinstance(got[i], browserlib.TargetCrashed) for i in batch):
+                reopened.add(used)  # a page crashed: its browser starts afresh once for the second attempts
+                _reopen(used)
             for i in batch:
                 r = got[i]
                 if not isinstance(r, Exception):

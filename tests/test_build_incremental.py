@@ -729,6 +729,27 @@ class CardsTogether(unittest.TestCase):
         with open(os.path.join(self.work, "sets", "B", "card.html"), encoding="utf-8") as fh:
             self.assertIn("fake overflow", fh.read())  # the second drawing shows the card's own failure
 
+    def test_a_drawing_call_that_raises_is_every_card_s_own_gate(self):
+        # an exception from render_many as a whole (a bug, not one job's error) is each card's card.render-error,
+        # as one card's error was before the cards were drawn together: the build still ends with its summary
+        import brand
+        real = render_png.render_many
+
+        def broken(jobs):
+            if any(j["html"].endswith("card.html") for j in jobs):
+                raise TypeError("the batch machinery broke")
+            return real(jobs)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(render_png, "render_many", broken):
+            code = brand.main(["build", self.work, "--json"])
+        self.assertEqual(code, 1)
+        out = json.loads(buf.getvalue())
+        self.assertIn("_build", out)
+        for sid in "ABC":
+            audit = identity(self.work, sid)["audit"]
+            self.assertIn("card.render-error", {f["id"] for f in audit["findings"]}, sid)
+            self.assertIn("the batch machinery broke", json.dumps(audit), sid)
+
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
 class TwoBuildsAtOnce(unittest.TestCase):
