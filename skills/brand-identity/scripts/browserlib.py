@@ -1336,6 +1336,7 @@ class RenderSession:
                        color_scheme=color_scheme, plain=True)
         try:
             yield p
+            self.restarted = False  # a good page: a later death may be restarted again (long-lived processes)
         finally:
             p.close()
             p.client.mine.discard(p.target_id)
@@ -1353,46 +1354,83 @@ class RenderSession:
 
 
 _SESSION = None  # the live RenderSession of this process
-_SESSION_LOCK = threading.Lock()
+_SESSION_LOCK = threading.Lock()  # held by session(), close_sessions() and a prestart() while it starts and warms
+WARM_SIZE = (64, 64)  # the blank page prestart() screenshots
+
+
+def session_off():
+    """BRAND_IDENTITY_SESSION=off: a browser per call instead of the process's render session (diagnosis)."""
+    return os.environ.get("BRAND_IDENTITY_SESSION", "").strip().lower() == "off"
 
 
 def session(executable=None):
     """The render session of this process, started on first use (render profile; `executable` alone, else the first
     candidate that starts). The candidates are read again on every call: none raises RuntimeError(no_browser()); a
     live session whose browser is no longer listed is closed and replaced. A browser that died is started again once
-    (the same executable); when the replacement dies too, CDPError until close_sessions()."""
+    (the same executable); when the replacement dies too before it drew a page, CDPError until close_sessions().
+    Waits for a prestart() in progress."""
+    with _SESSION_LOCK:
+        return _session(executable)
+
+
+def _session(executable):
+    """session() with _SESSION_LOCK held. A session is forgotten only after it is closed (an interrupted close is
+    finished by the next call or by atexit)."""
     global _SESSION
     cands = [executable] if executable else candidates()
-    with _SESSION_LOCK:
-        live = _SESSION
-        if live is not None and os.path.realpath(live.executable) not in {os.path.realpath(c) for c in cands}:
-            _SESSION = None
-            live.close()
-            live = None
-        if not cands:
-            raise RuntimeError(no_browser())
-        if live is not None:
-            if live.alive():
-                return live
-            if live.restarted:
-                raise CDPError(f"the render browser died again ({live.executable}); it is not started a third time")
-            _SESSION = None
-            live.close()
-            cands = [live.executable]
-        browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, profile="render"), cands=cands)
-        if browser is None:
-            raise RuntimeError("no browser started: " + "; ".join(errors))
-        _SESSION = RenderSession(browser, restarted=live is not None)
-        return _SESSION
+    live = _SESSION
+    if live is not None and os.path.realpath(live.executable) not in {os.path.realpath(c) for c in cands}:
+        live.close()
+        _SESSION = live = None
+    if not cands:
+        raise RuntimeError(no_browser())
+    if live is not None:
+        if live.alive():
+            return live
+        if live.restarted:
+            raise CDPError(f"the render browser died again ({live.executable}); it is not started a third time")
+        live.close()
+        _SESSION = None
+        cands = [live.executable]
+    browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, profile="render"), cands=cands)
+    if browser is None:
+        raise RuntimeError("no browser started: " + "; ".join(errors))
+    _SESSION = RenderSession(browser, restarted=live is not None)
+    return _SESSION
+
+
+def prestart(executable=None):
+    """Start the render session in the background and warm it with a screenshot of a blank page (a fresh browser's
+    first screenshot is the slow one), so it is ready when the first render comes. The thread holds the session
+    lock until it is done: the next session() waits for it. A failure is silent; the next session() tries again and
+    gives the error (a candidate that exited during start-up is not started again in this process).
+    Nothing with BRAND_IDENTITY_SESSION=off."""
+    if session_off():
+        return
+    holding = threading.Event()
+
+    def warm():
+        with _SESSION_LOCK:
+            holding.set()
+            try:
+                s = _session(executable)
+                with s.lock, s.page(*WARM_SIZE) as p:
+                    p.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, 30)
+            except Exception:  # noqa: BLE001 - silent by design: the next session() reports
+                pass
+    threading.Thread(target=warm, name="browserlib-prestart", daemon=True).start()
+    holding.wait()
 
 
 def close_sessions():
-    """Close the render session, if any (end of a command, atexit; again is a no-op)."""
+    """Close the render session, if any (end of a command, atexit; again is a no-op). Waits for a prestart() in
+    progress. The session is forgotten only once it is closed, so a close cut short (a second Ctrl+C) is done again
+    at atexit."""
     global _SESSION
     with _SESSION_LOCK:
-        live, _SESSION = _SESSION, None
-    if live is not None:
-        live.close()
+        if _SESSION is not None:
+            _SESSION.close()
+            _SESSION = None
 
 
 atexit.register(close_sessions)

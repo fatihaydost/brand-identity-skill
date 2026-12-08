@@ -429,19 +429,35 @@ def mock_preview(a):
                                           mobile=spec["mobile"])[2]
 
     errors, used = [], set()
-    with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 2))) as ex:
-        futs = [ex.submit(run, j) for j in jobs]
-        for f, j in zip(futs, jobs):
-            try:
-                used.add(f.result())
-            except Exception as exc:  # keep going; report all failures at the end
-                errors.append(f"{os.path.basename(j[1])}: {exc}")
+    for j, result, exc in _draw_all(run, jobs):  # keep going; report all failures at the end
+        if exc is None:
+            used.add(result)
+        else:
+            errors.append(f"{os.path.basename(j[1])}: {exc}")
     if used:
         log(f"mock: rendered {len(jobs) - len(errors)} screenshots with {', '.join(sorted(used))}")
     if errors:
         fail("some mock renders failed:\n  " + "\n  ".join(errors))
     return {"source": "mock", "url": None, "templates": templates, "brandName": a.brand_name, "tagline": a.tagline,
             "columns": columns}
+
+
+def _draw_all(run, jobs):
+    """run(job) for every job on a small thread pool. Returns [(job, result, exception or None)] in job order.
+    An interrupt (Ctrl+C, SIGTERM's SystemExit) cancels the jobs not started yet instead of waiting for them."""
+    out = []
+    with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 2))) as ex:
+        futs = [ex.submit(run, j) for j in jobs]
+        try:
+            for f, j in zip(futs, jobs):
+                try:
+                    out.append((j, f.result(), None))
+                except Exception as exc:  # noqa: BLE001 - every failure is reported by the caller
+                    out.append((j, None, exc))
+        except BaseException:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+    return out
 
 
 # ----------------------------------------------------------------------------- live-site path
@@ -1196,13 +1212,7 @@ def _apply_mock(args, work, templates, dirs):
         page, png, spec = job
         render_png.screenshot_html(page, png, spec["width"], spec["height"], spec["scale"], mobile=spec["mobile"])
 
-    errors = []
-    with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 2))) as ex:
-        for fut, job in [(ex.submit(run, j), j) for j in jobs]:
-            try:
-                fut.result()
-            except Exception as exc:  # report every failed render
-                errors.append(f"{os.path.basename(job[1])}: {exc}")
+    errors = [f"{os.path.basename(job[1])}: {exc}" for job, _r, exc in _draw_all(run, jobs) if exc is not None]
     if errors:
         fail("some mock renders failed:\n  " + "\n  ".join(errors))
     return {"source": "mock", "templates": list(templates), "sets": sets}

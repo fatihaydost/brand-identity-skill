@@ -554,13 +554,14 @@ def mixed_finding(sid, mixed_from):
 def run_build(work, sets=None, site=True, force=False):
     """A set made by brand.py mix gets cohesion.mixed before the audit (disk and card), on every build.
     A set whose inputs hash (set_inputs_sha) matches its build record is not built again; force builds every set and
-    draws every card, the board and the review."""
+    draws every card, the board and the review. The first set that is built starts the render browser in the
+    background (browserlib.prestart); a build that builds no set starts none."""
     records = draft_sync.sync(work, sets)  # raises draft_sync.DraftError when sets.json cannot be read
     entries = {}
     for i, e in enumerate(draft_sync.read_draft(work)["sets"]):
         entries.setdefault(identitylib.set_id_of(e, i), e)  # a repeated id has no record: the first entry wins
     brief, _errors = draft_sync.read_brief(work)  # the errors are already on every record
-    states = {}
+    states, prestarted = {}, False
     for rec in records:
         sid, entry = rec["id"], entries.get(rec["id"])
         # an error from another entry or the top level of sets.json is not in the set's hash: build it and gate
@@ -572,6 +573,10 @@ def run_build(work, sets=None, site=True, force=False):
                   "ident": ident, "findings": list(cached["findings"]), "hits": list(cached["hits"]),
                   "axes": ident.get("axes") or {}, "built": False}
         else:
+            if not prestarted:  # the cards' browser starts and warms up while the sets build
+                import browserlib
+                browserlib.prestart()
+                prestarted = True
             try:  # what is built below no longer matches the record until the build finishes
                 os.remove(_build_cache_path(work, sid))
             except OSError:

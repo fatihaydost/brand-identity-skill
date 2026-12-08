@@ -316,11 +316,110 @@ class Session(unittest.TestCase):
         self.render("b.png")
         self.assertTrue(os.path.isfile(out))
         self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+        # a replacement that dies too before it drew a page is not replaced
+        dead = browserlib.session().browser.proc
+        dead.kill()
+        dead.wait(10)
         s = browserlib.session()
+        self.assertTrue(s.restarted)
         s.browser.proc.kill()
         s.browser.proc.wait(10)
         with self.assertRaises(browserlib.CDPError):
             browserlib.session()
+
+    def test_the_restart_budget_resets_after_a_good_page(self):
+        # a long-lived process (a pytest worker) is not left without a browser by two deaths far apart
+        self.render("a.png")
+        dead = browserlib.session().browser.proc
+        dead.kill()
+        dead.wait(10)
+        n = len(browserlib.LAUNCHES)
+        self.render("b.png")  # the restarted browser draws a page
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+        s = browserlib.session()
+        self.assertFalse(s.restarted)
+        s.browser.proc.kill()
+        s.browser.proc.wait(10)
+        n = len(browserlib.LAUNCHES)
+        self.assertTrue(os.path.isfile(self.render("c.png")))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+
+    def test_an_interrupted_close_is_finished_by_the_next_close(self):
+        # a second Ctrl+C or a SIGTERM while the command's `finally` closes the session: atexit closes it again
+        s = browserlib.session()
+        real, calls = s.browser.close, []
+
+        def cut_short_once():
+            calls.append(1)
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+            real()
+        with mock.patch.object(s.browser, "close", side_effect=cut_short_once):
+            with self.assertRaises(KeyboardInterrupt):
+                browserlib.close_sessions()
+            self.assertIs(browserlib._SESSION, s)
+            browserlib.close_sessions()
+        self.assertIsNone(browserlib._SESSION)
+        self.assertIsNone(s.browser.proc)
+
+
+@needs_browser
+class Prestart(unittest.TestCase):
+    """prestart() starts and warms the render session in the background; the next render waits for it and uses it.
+    Its failure is silent: the next render gives the start-up error."""
+
+    def setUp(self):
+        import render_png
+        self.rp = render_png
+        self.tmp = tempfile.mkdtemp(prefix="bi-prestart-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        browserlib.close_sessions()
+        self.addCleanup(browserlib.close_sessions)
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_SESSION", "BRAND_IDENTITY_BROWSER")}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.html = os.path.join(self.tmp, "page.html")
+        Path(self.html).write_text("<!doctype html><body style='margin:0;background:#c2410c'></body>", encoding="utf-8")
+
+    def test_the_next_render_uses_the_prestarted_browser(self):
+        n = len(browserlib.LAUNCHES)
+        browserlib.prestart()
+        out = os.path.join(self.tmp, "a.png")
+        self.rp.render(self.html, out, 64, 48, probe=False, scale=1)
+        self.assertTrue(os.path.isfile(out))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+
+    def test_failure_surfaces_on_the_next_render(self):
+        dead = os.path.join(self.tmp, "dead-browser")
+        Path(dead).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        os.chmod(dead, os.stat(dead).st_mode | stat.S_IXUSR)
+        with mock.patch.dict(os.environ, {"BRAND_IDENTITY_BROWSER": dead}):
+            browserlib.prestart()  # silent
+            with self.assertRaises(RuntimeError) as cm:
+                self.rp.render(self.html, os.path.join(self.tmp, "a.png"), 64, 48, probe=False, scale=1)
+        self.assertIn(dead, str(cm.exception))
+        self.assertIsNone(browserlib._SESSION)
+
+
+class InterruptedPool(unittest.TestCase):
+    """site_preview's screenshot pools: an interrupt cancels the screenshots not yet started (it does not wait for
+    them, one at a time under the session lock)."""
+
+    def test_an_interrupt_cancels_the_queued_jobs(self):
+        import threading
+        import site_preview
+        ran, lock = [], threading.Lock()
+
+        def run(job):
+            if job == 0:
+                raise KeyboardInterrupt  # what the main thread sees, as with a Ctrl+C while it waits
+            time.sleep(0.2)
+            with lock:
+                ran.append(job)
+        with self.assertRaises(KeyboardInterrupt):
+            site_preview._draw_all(run, list(range(40)))
+        self.assertLess(len(ran), 10)
 
 
 def processes():
@@ -382,7 +481,7 @@ class Interrupt(unittest.TestCase):
         """Processes whose command line names our TMPDIR (the browsers: --user-data-dir=<TMPDIR>/bi-...)."""
         return {pid: cmd for pid, (_pp, cmd) in processes().items() if self.tmpdir in cmd}
 
-    def interrupt(self, sig, wait_for_site=False):
+    def interrupt(self, sig, wait_for_site=False, before_cards=False):
         proc = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "brand.py"), "build", self.work],
                                 env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE)
@@ -397,7 +496,11 @@ class Interrupt(unittest.TestCase):
             self.assertTrue(wait_for(lambda: any(pp == seen[0] for pp, _c in processes().values()), 60),
                             "the site tool's browser never started")
         else:
-            self.assertTrue(wait_for(self.ours, 180), "the build's browser never started")
+            self.assertTrue(wait_for(self.ours, 180, step=0.02), "the build's browser never started")
+        if before_cards:
+            # card.html is written just before the card is drawn
+            self.assertFalse(os.path.exists(os.path.join(self.work, "sets", "A", "card.html")),
+                             "the browser started only when the cards were drawn")
         proc.send_signal(sig)
         try:
             _out, err = proc.communicate(timeout=60)
@@ -436,6 +539,11 @@ class Interrupt(unittest.TestCase):
 
     def test_sigterm_exits_143_and_leaves_nothing(self):
         code, err = self.interrupt(signal.SIGTERM)
+        self.assertEqual(code, 143, err)
+
+    def test_sigterm_while_the_browser_warms_up_exits_143_and_leaves_nothing(self):
+        # the build's browser shows while its sets build (prestart): no card is drawn yet when the signal goes
+        code, err = self.interrupt(signal.SIGTERM, before_cards=True)
         self.assertEqual(code, 143, err)
 
     def test_sigint_during_the_site_tool_leaves_nothing(self):

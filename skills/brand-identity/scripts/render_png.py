@@ -79,17 +79,12 @@ def _launch_render(browser, timeout):
     return b
 
 
-def _session_off():
-    """BRAND_IDENTITY_SESSION=off: a browser per call instead of the process's render session (diagnosis)."""
-    return os.environ.get("BRAND_IDENTITY_SESSION", "").strip().lower() == "off"
-
-
 @contextlib.contextmanager
 def _plain_page(browser, timeout, width, height, scale, mobile=False, color_scheme=None):
     """A plain page of the render session (browserlib.session(browser), its lock held), or of a browser of its own
     with BRAND_IDENTITY_SESSION=off. Yields (page, the browser's executable); the page (and its own browser) is closed
     on exit."""
-    if _session_off():
+    if browserlib.session_off():
         b = _launch_render(browser, timeout)
         try:
             page = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),

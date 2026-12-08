@@ -644,20 +644,24 @@ class OneBrowserPerBuild(unittest.TestCase):
         import browserlib
         before = len(browserlib.LAUNCHES)
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with contextlib.redirect_stdout(buf), mock.patch.object(browserlib, "prestart",
+                                                                wraps=browserlib.prestart) as prestart:
             code = brand.main(["build", self.work, "--json"])
-        return code, json.loads(buf.getvalue())["_build"], len(browserlib.LAUNCHES) - before
+        self.assertIsNone(browserlib._SESSION, "brand._main did not close the render session")
+        return code, json.loads(buf.getvalue())["_build"], len(browserlib.LAUNCHES) - before, prestart.call_count
 
     def test_cold_build_starts_one_browser_and_a_noop_build_none(self):
-        code, info, launches = self.build()
+        code, info, launches, prestarts = self.build()
         self.assertEqual(code, 0, info)
         self.assertEqual(sorted(info["rendered"]), ["board.png", "review.png", "sets/A/card.png", "sets/B/card.png",
                                                     "sets/C/card.png"])
         self.assertEqual(launches, 1)
-        code, info, launches = self.build()
+        self.assertEqual(prestarts, 1)
+        code, info, launches, prestarts = self.build()
         self.assertEqual(code, 0, info)
         self.assertEqual(info["rendered"], [])
         self.assertEqual(launches, 0)
+        self.assertEqual(prestarts, 0)
 
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
