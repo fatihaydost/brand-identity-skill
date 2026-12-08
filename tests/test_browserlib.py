@@ -26,6 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 sys.dont_write_bytecode = True
 sys.path.insert(0, SCRIPTS)
+sys.path.append(os.path.join(ROOT, "tools"))  # bench_build (offline drafts)
 import browserlib  # noqa: E402
 
 FONTS = os.path.join(ROOT, "tests", "fixtures", "fonts")
@@ -629,6 +630,13 @@ class Prestart(unittest.TestCase):
         self.assertIn(dead, str(cm.exception))
         self.assertIsNone(browserlib._SESSION)
 
+    def test_nothing_starts_with_the_session_off(self):
+        n = len(browserlib.LAUNCHES)
+        with mock.patch.dict(os.environ, {"BRAND_IDENTITY_SESSION": "off"}):
+            browserlib.prestart()
+        self.assertEqual(len(browserlib.LAUNCHES), n)
+        self.assertIsNone(browserlib._SESSION)
+
     @posix_only
     def test_a_close_does_not_wait_for_the_rest_of_the_candidates(self):
         # a SIGTERM while prestart() walks candidates that hang: close_sessions() waits for the one being started,
@@ -653,26 +661,6 @@ class Prestart(unittest.TestCase):
         self.rp.render(self.html, out, 64, 48, probe=False, scale=1)
         self.assertTrue(os.path.isfile(out))
         self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
-
-
-class InterruptedPool(unittest.TestCase):
-    """site_preview's screenshot pools: an interrupt cancels the screenshots not yet started (it does not wait for
-    them, one at a time under the session lock)."""
-
-    def test_an_interrupt_cancels_the_queued_jobs(self):
-        import threading
-        import site_preview
-        ran, lock = [], threading.Lock()
-
-        def run(job):
-            if job == 0:
-                raise KeyboardInterrupt  # what the main thread sees, as with a Ctrl+C while it waits
-            time.sleep(0.2)
-            with lock:
-                ran.append(job)
-        with self.assertRaises(KeyboardInterrupt):
-            site_preview._draw_all(run, list(range(40)))
-        self.assertLess(len(ran), 10)
 
 
 SWALLOW = """import signal, sys, weakref
@@ -728,7 +716,6 @@ class SwallowedSigterm(unittest.TestCase):
         self.assertFalse(hasattr(browserlib, "sigterm_exits"))  # one implementation
 
     def test_a_build_stops_before_its_first_set(self):
-        sys.path.insert(0, os.path.join(ROOT, "tools"))
         import bench_build
         import pipeline
         import sigterm
@@ -810,6 +797,34 @@ def wait_for(predicate, timeout, step=0.1):
     return None
 
 
+@posix_signals
+class Relay(unittest.TestCase):
+    """site_preview._relay ends its site_palette.py child when it is interrupted (no browser needed)."""
+
+    def test_relay_ends_its_child_when_interrupted(self):
+        # a child that writes nothing more (so no broken pipe would end it): only _relay can stop it
+        import site_preview
+        tmp = tempfile.mkdtemp(prefix="bi-relay-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pid_file = os.path.join(tmp, "child.pid")
+        tool = os.path.join(tmp, "tool.py")
+        Path(tool).write_text("import os, sys, time\n"
+                              f"open({pid_file!r}, 'w').write(str(os.getpid()))\n"
+                              "print('started', file=sys.stderr, flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+
+        def interrupted(_line):
+            raise KeyboardInterrupt
+        with mock.patch.object(site_preview, "SITE_TOOL", tool), mock.patch.object(site_preview, "tool_line",
+                                                                                   interrupted):
+            t0 = time.monotonic()
+            with self.assertRaises(KeyboardInterrupt):
+                site_preview._relay([], 120)
+        # without the stop, _relay waits for the child (closing its stdout waits for the reader thread)
+        self.assertLess(time.monotonic() - t0, 20)
+        pid = int(Path(pid_file).read_text())
+        self.assertTrue(wait_for(lambda: pid not in processes(), 5), "site_palette.py's stand-in is still running")
+
+
 @needs_browser
 @posix_signals
 class Interrupt(unittest.TestCase):
@@ -817,7 +832,6 @@ class Interrupt(unittest.TestCase):
     child and no temp folder: SIGTERM exits 143."""
 
     def setUp(self):
-        sys.path.insert(0, os.path.join(ROOT, "tools"))
         import bench_build
         self.tmp = tempfile.mkdtemp(prefix="bi-intr-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -879,27 +893,6 @@ class Interrupt(unittest.TestCase):
         self.assertTrue(wait_for(clean, 5), f"left behind: {self.ours()} {os.listdir(self.tmpdir)} "
                         f"{set(seen) & set(processes())}")
         return proc.returncode, err.decode("utf-8", "replace")
-
-    def test_relay_ends_its_child_when_interrupted(self):
-        # a child that writes nothing more (so no broken pipe would end it): only _relay can stop it
-        import site_preview
-        pid_file = os.path.join(self.tmp, "child.pid")
-        tool = os.path.join(self.tmp, "tool.py")
-        Path(tool).write_text("import os, sys, time\n"
-                              f"open({pid_file!r}, 'w').write(str(os.getpid()))\n"
-                              "print('started', file=sys.stderr, flush=True)\ntime.sleep(60)\n", encoding="utf-8")
-
-        def interrupted(_line):
-            raise KeyboardInterrupt
-        with mock.patch.object(site_preview, "SITE_TOOL", tool), mock.patch.object(site_preview, "tool_line",
-                                                                                   interrupted):
-            t0 = time.monotonic()
-            with self.assertRaises(KeyboardInterrupt):
-                site_preview._relay([], 120)
-        # without the stop, _relay waits for the child (closing its stdout waits for the reader thread)
-        self.assertLess(time.monotonic() - t0, 20)
-        pid = int(Path(pid_file).read_text())
-        self.assertTrue(wait_for(lambda: pid not in processes(), 5), "site_palette.py's stand-in is still running")
 
     def test_sigint_leaves_nothing(self):
         self.interrupt(signal.SIGINT)
@@ -984,7 +977,7 @@ class Crash(unittest.TestCase):
         """Connection.send wrapped: a page session's Page.enable is followed by Page.crash, and the rest of its set-up
         batch is sent only once Inspector.targetCrashed for that page has come in (the time it came is appended to
         `crashed_at`). Page.crash takes effect on its own schedule, not in the order of the session's calls: in one
-        traced run the page answered all 17 later set-up calls first and crashed after set-up (Task 8b)."""
+        traced run the page answered all 16 later set-up calls first and crashed after set-up (Task 8b)."""
         real = browserlib.Connection.send
 
         def send(conn, method, params=None, session=None):
@@ -1021,6 +1014,36 @@ class Crash(unittest.TestCase):
         self.assertEqual(b.main.mine, mine)
         self.assertEqual(set(b.created), created)
         self.assertEqual(conn.crashed, set())
+
+    def test_a_crash_event_that_comes_while_the_set_up_waits_stops_it(self):
+        # the crash event is pumped by the set-up batch's own wait (one poll after the first reply of the page's
+        # session), not already in before it starts; only the calls not answered yet are given up
+        b = self.site_browser()
+        conn = b.main.conn
+        real_send, real_poll, sent = conn.send, conn.ws.poll, []
+
+        def send(m, params=None, session=None):
+            mid = real_send(m, params, session)
+            if m == "Page.enable" and session and not sent:
+                sent.append((mid, session))
+            return mid
+
+        def poll(timeout):
+            out = list(real_poll(timeout))
+            if sent and not getattr(poll, "done", False):
+                if getattr(poll, "answered", False):
+                    poll.done = True
+                    out.append(json.dumps({"method": "Inspector.targetCrashed", "params": {},
+                                           "sessionId": sent[0][1]}))
+                elif any(json.loads(raw).get("id") == sent[0][0] for raw in out):
+                    poll.answered = True
+            return out
+        with mock.patch.object(conn, "send", send), mock.patch.object(conn.ws, "poll", poll):
+            with self.assertRaises(browserlib.TargetCrashed):
+                b.new_page()
+        self.assertTrue(poll.done)
+        self.assertNotIn(sent[0][0], conn.abandoned)  # its reply was taken: nothing to give up
+        self.assertEqual(b.new_page().evaluate("() => 1"), 1)
 
     @contextlib.contextmanager
     def crash_event(self, page, method, with_reply=True):
@@ -1069,6 +1092,7 @@ class Crash(unittest.TestCase):
             page.conn.sleep(1.0)  # the reply arrives meanwhile
         self.assertEqual(len(ids), 1)
         self.assertNotIn(ids[0], page.conn.replies)
+        self.assertNotIn(ids[0], page.conn.abandoned)  # it arrived and was dropped
 
     def test_a_reopened_session_keeps_its_restart_budget(self):
         s = browserlib.session(BROWSER)
@@ -1230,6 +1254,77 @@ class CaptureRetry(unittest.TestCase):
         self.assertLessEqual(time.monotonic() - t0, 2)
         self.assertEqual(sessions, [self.page.session])
         self.assertEqual(err.getvalue(), "")
+
+
+class _ScriptedTransport:
+    """A transport whose replies come from answer(message) -> [(delay in s, message dict)], each arriving `delay`
+    seconds after the call was sent."""
+
+    def __init__(self, answer):
+        self.answer, self.due, self.closed = answer, [], False
+
+    def send(self, raw):
+        now = time.monotonic()
+        self.due += [(now + d, json.dumps(m)) for d, m in self.answer(json.loads(raw))]
+
+    def poll(self, timeout):
+        end = time.monotonic() + timeout
+        while True:
+            now = time.monotonic()
+            ready = sorted(x for x in self.due if x[0] <= now)
+            if ready or now >= end:
+                self.due = [x for x in self.due if x[0] > now]
+                return [raw for _t, raw in ready]
+            time.sleep(min(0.01, end - now))
+
+
+class CrashAfter(unittest.TestCase):
+    """Connection.call on an error reply: only 'Unable to capture screenshot' waits (CRASH_AFTER_CAPTURE) for the
+    page's crash event; without one it is a CDPError, and any other error reply raises at once."""
+
+    @staticmethod
+    def conn(error, crash_after=None):
+        def answer(msg):
+            out = [(0.0, {"id": msg["id"], "error": {"message": error}})]
+            if crash_after is not None:
+                out.append((crash_after, {"method": "Inspector.targetCrashed", "params": {}, "sessionId": "S"}))
+            return out
+        conn = browserlib.Connection(_ScriptedTransport(answer))
+        conn.on("Inspector.targetCrashed", lambda _p, s: conn.crashed.add(s), "S")
+        return conn
+
+    def test_an_unable_reply_without_a_crash_is_a_cdp_error_after_the_wait(self):
+        conn = self.conn(browserlib.UNABLE_TO_CAPTURE)
+        t0 = time.monotonic()
+        with self.assertRaises(browserlib.CDPError) as cm:
+            conn.call("Page.captureScreenshot", {}, "S", 10)
+        took = time.monotonic() - t0
+        self.assertNotIsInstance(cm.exception, browserlib.TargetCrashed)
+        self.assertGreaterEqual(took, browserlib.CRASH_AFTER_CAPTURE - 0.05)
+        self.assertLess(took, browserlib.CRASH_AFTER_CAPTURE + 1)
+
+    def test_an_unable_reply_followed_by_the_crash_is_target_crashed(self):
+        conn = self.conn(browserlib.UNABLE_TO_CAPTURE, crash_after=0.05)
+        with self.assertRaises(browserlib.TargetCrashed):
+            conn.call("Page.captureScreenshot", {}, "S", 10)
+
+    def test_another_error_reply_does_not_wait(self):
+        conn = self.conn("Cannot find context with specified id", crash_after=0.5)
+        t0 = time.monotonic()
+        with self.assertRaises(browserlib.CDPError) as cm:
+            conn.call("Runtime.evaluate", {}, "S", 10)
+        self.assertLess(time.monotonic() - t0, 0.3)
+        self.assertNotIsInstance(cm.exception, browserlib.TargetCrashed)
+
+    def test_a_crash_after_the_wait_is_a_retry_then_target_crashed(self):
+        # Page._capture: the first 'Unable' reply waits CRASH_AFTER_CAPTURE, no crash comes: a note and one retry;
+        # the crash has come by then, so the retry is TargetCrashed (the site command's crash retry takes it)
+        conn = self.conn(browserlib.UNABLE_TO_CAPTURE, crash_after=browserlib.CRASH_AFTER_CAPTURE + 0.3)
+        page = mock.Mock(conn=conn, session="S")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(browserlib.TargetCrashed):
+            browserlib.Page._capture(page, {"x": 0, "y": 0, "width": 8, "height": 8, "scale": 1}, False)
+        self.assertIn("retried once", err.getvalue())
 
 
 @posix_only

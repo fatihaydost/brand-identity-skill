@@ -1533,5 +1533,30 @@ class TestKitLeavesSiteFontsOut(unittest.TestCase):
         self.assertEqual([f for f in shipped if sha256(f) == digest], [])
 
 
+class TestDrawAll(unittest.TestCase):
+    """site_preview._draw_all: every job's screenshot_html arguments go to one render_png.screenshot_many call; the
+    results come back in job order, a failed job as its own exception; an interrupt is not caught."""
+
+    def test_results_in_job_order_with_failures_apart(self):
+        seen = []
+
+        def many(args):
+            seen.append(list(args))
+            return [(10, 20, "chrome"), RuntimeError("could not render b"), (30, 40, "chrome")]
+        with unittest.mock.patch.object(sp.render_png, "screenshot_many", many):
+            out = sp._draw_all(lambda j: ("args", j), ["a", "b", "c"])
+        self.assertEqual(seen, [[("args", "a"), ("args", "b"), ("args", "c")]])
+        self.assertEqual([(j, r) for j, r, _e in out],
+                         [("a", (10, 20, "chrome")), ("b", None), ("c", (30, 40, "chrome"))])
+        self.assertEqual([type(e).__name__ if e else None for _j, _r, e in out], [None, "RuntimeError", None])
+
+    def test_an_interrupt_is_not_caught(self):
+        def many(_args):
+            raise KeyboardInterrupt  # as a Ctrl+C between two batches of screenshot_many
+        with unittest.mock.patch.object(sp.render_png, "screenshot_many", many):
+            with self.assertRaises(KeyboardInterrupt):
+                sp._draw_all(lambda j: j, list(range(5)))
+
+
 if __name__ == "__main__":
     unittest.main()

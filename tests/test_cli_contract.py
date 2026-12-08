@@ -183,5 +183,24 @@ class ExitCodes(unittest.TestCase):
                                                                  "the token budget)"})
 
 
+class NoBytecode(unittest.TestCase):
+    def test_a_run_leaves_no_pycache_under_the_skill(self):
+        # brand.py sets sys.dont_write_bytecode before it imports a module of the skill; check imports the browser
+        # layer, init the drafting modules
+        import subprocess
+        tmp = tempfile.mkdtemp(prefix="bi-pyc-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        skill = os.path.join(tmp, "brand-identity")
+        shutil.copytree(os.path.dirname(SCRIPTS), skill, ignore=shutil.ignore_patterns("__pycache__", "evals"))
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+        env.update(BRAND_IDENTITY_BROWSER="none", XDG_CACHE_HOME=os.path.join(tmp, "cache"))
+        for argv in (["check"], ["init", "Ferrow", "--sets", "1", "--langs", "en", "--root", tmp]):
+            r = subprocess.run([sys.executable, os.path.join(skill, "scripts", "brand.py"), *argv], cwd=tmp, env=env,
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+            self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)  # check: 1 with the browser hidden
+        left = [d for d, dirs, _f in os.walk(skill) if "__pycache__" in dirs]
+        self.assertEqual(left, [])
+
+
 if __name__ == "__main__":
     unittest.main()

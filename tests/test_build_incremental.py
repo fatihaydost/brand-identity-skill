@@ -750,6 +750,22 @@ class CardsTogether(unittest.TestCase):
             self.assertIn("card.render-error", {f["id"] for f in audit["findings"]}, sid)
             self.assertIn("the batch machinery broke", json.dumps(audit), sid)
 
+    def test_cards_call_that_raises_is_every_stale_card_s_own_gate(self):
+        # pipeline's own guard around identity_card.render_many (which catches render_many's errors itself)
+        import brand
+        import identity_card
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(identity_card, "render_many",
+                                                                side_effect=TypeError("the cards call broke")):
+            code = brand.main(["build", self.work, "--json"])
+        self.assertEqual(code, 1)
+        out = json.loads(buf.getvalue())
+        self.assertIn("_build", out)
+        for sid in "ABC":
+            audit = identity(self.work, sid)["audit"]
+            self.assertIn("card.render-error", {f["id"] for f in audit["findings"]}, sid)
+            self.assertIn("the cards call broke", json.dumps(audit), sid)
+
 
 @unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
 class TwoBuildsAtOnce(unittest.TestCase):

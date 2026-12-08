@@ -1727,10 +1727,10 @@ class Page:
         calls.append(("Emulation.setEmulatedMedia", self._media_params()))
         calls.append(("Runtime.runIfWaitingForDebugger", {}))
         ids = [(m, c.send(m, p, s)) for m, p in calls]
-        for m, i in ids:
+        for k, (m, i) in enumerate(ids):
             c.wait(lambda: i in c.replies or s in c.crashed, 30)
             if s in c.crashed:  # a page that crashes while it is set up (issue #8): no reply comes, stop at once
-                for _m, j in ids:
+                for _m, j in ids[k:]:  # the replies before this one were already taken
                     c.abandon(j)
                 c.check_crashed(s, m)
             msg = c.replies.pop(i, {})
@@ -2022,7 +2022,7 @@ class Page:
             if "timed out" in str(exc):
                 raise self._timeout(timed_out, "no reply to Page.navigate", None) from None
             raise NavigationError(f"page.goto: {exc}") from None
-        self.conn.check_crashed(self.session, "page.goto")  # a crash is not a navigation error
+        # a crash is not a navigation error: call() raises TargetCrashed when the crash came with the reply
         if r.get("errorText"):
             raise NavigationError(f"page.goto: {r['errorText']} at {url}")
         loader = r.get("loaderId")

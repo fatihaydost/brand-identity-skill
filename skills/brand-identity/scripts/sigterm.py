@@ -15,6 +15,7 @@ In process (tests, another tool's main()) nothing is installed: SEEN stays empty
 """
 import os
 
+EXIT = 143  # the exit code of a command stopped by SIGTERM (128 + 15)
 SEEN = []  # the signals seen by the handler (SIGTERM), in order
 
 
@@ -26,14 +27,14 @@ def install():
 
     def _exit(signum, _frame):
         SEEN.append(signum)
-        raise SystemExit(143)
+        raise SystemExit(EXIT)
     signal.signal(signal.SIGTERM, _exit)
 
 
 def check():
     """SystemExit(143) when a SIGTERM was seen (its own SystemExit may have been swallowed)."""
     if SEEN:
-        raise SystemExit(143)
+        raise SystemExit(EXIT)
 
 
 def run(main):
@@ -44,6 +45,6 @@ def run(main):
         code = main()
     except SystemExit:
         if SEEN:
-            return 143
+            return EXIT
         raise
-    return 143 if SEEN else code
+    return EXIT if SEEN else code

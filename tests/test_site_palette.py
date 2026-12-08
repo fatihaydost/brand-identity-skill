@@ -1424,8 +1424,7 @@ class SiteRetry(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(launched, ["chrome", "edge"])
         self.assertIn("trying again with", err)
-        self.assertIn("warning: " + os.path.join(self.tmp, "chrome") + " crashed while loading the page (known on "
-                      "Windows with Chrome 157/158, issue #8); trying again with " + os.path.join(self.tmp, "edge"),
+        self.assertIn(M.crash_warning(os.path.join(self.tmp, "chrome"), os.path.join(self.tmp, "edge")),
                       err)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "extract.json")))
 
@@ -1435,10 +1434,17 @@ class SiteRetry(unittest.TestCase):
                                             lambda n, real, *args, **kw: real(*args, **kw), crash_first_browser=True)
         self.assertEqual(code, 0, err)
         self.assertEqual(launched, ["chrome", "edge"])
-        self.assertIn("crashed while loading the page", err)
+        self.assertIn("crashed while loading or capturing the page", err)
         self.assertIn("trying again with " + os.path.join(self.tmp, "edge"), err)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "extract.json")))
         self.assertLess(time.monotonic() - t0, 120)  # not the set-up batch's 15 x 30 s
+
+    def test_the_crash_warning_names_issue_8_only_on_windows(self):
+        self.assertEqual(M.crash_warning("/x/chrome", "/x/edge", "linux"),
+                         "warning: /x/chrome crashed while loading or capturing the page; trying again with /x/edge")
+        self.assertEqual(M.crash_warning("C:\\chrome.exe", "C:\\msedge.exe", "win32"),
+                         "warning: C:\\chrome.exe crashed while loading or capturing the page (known on Windows with "
+                         "Chrome 157/158, issue #8); trying again with C:\\msedge.exe")
 
     def test_candidate_with_the_same_version_is_skipped(self):
         code, err, launched = self.run_main({"chrome": "Chrome/158.0", "chrome-copy": "Chrome/158.0",

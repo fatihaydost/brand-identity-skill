@@ -566,7 +566,9 @@ def run_build(work, sets=None, site=True, force=False):
     """A set made by brand.py mix gets cohesion.mixed before the audit (disk and card), on every build.
     A set whose inputs hash (set_inputs_sha) matches its build record is not built again; force builds every set and
     draws every card, the board and the review. The first set that is built starts the render browser in the
-    background (browserlib.prestart); a build that builds no set starts none."""
+    background (browserlib.prestart); a build that builds no set starts none. The start is keyed to "a set is built",
+    not to "something will be drawn": a rebuilt set whose card hash is unchanged (its card comes from the cache) or
+    built sets that all fail before their card start a browser no render uses (about 1 s of CPU)."""
     records = draft_sync.sync(work, sets)  # raises draft_sync.DraftError when sets.json cannot be read
     entries = {}
     for i, e in enumerate(draft_sync.read_draft(work)["sets"]):
@@ -633,7 +635,7 @@ def run_build(work, sets=None, site=True, force=False):
                                                                 sets=",".join(sets) if sets else None, full=False,
                                                                 board=False))
         except SystemExit as e:  # a missing driver or an unreachable site must not swallow the build summary
-            if e.code == 143:  # SIGTERM (the CLI's handler): the command stops
+            if e.code == sigterm.EXIT:  # SIGTERM (the CLI's handler): the command stops
                 raise
             code = e.code if isinstance(e.code, int) else 1
         except Exception as e:  # noqa: BLE001
@@ -893,7 +895,7 @@ def cli_critique(args):
                     sp.cli_site(argparse.Namespace(action="extract", targets=[crit, args.site], sets=None,
                                                    full=False, download_fonts=False))  # nothing uses it here
             except SystemExit as e:
-                if e.code == 143:  # SIGTERM (the CLI's handler): the command stops
+                if e.code == sigterm.EXIT:  # SIGTERM (the CLI's handler): the command stops
                     raise
             if not args.logo and os.path.isfile(os.path.join(crit, "site", "logo.svg")):
                 args.logo = os.path.join(crit, "site", "logo.svg")  # audit the site's own mark

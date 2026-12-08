@@ -1531,6 +1531,13 @@ CRASHED = ("the browser crashed on this page. Set BRAND_IDENTITY_BROWSER to anot
            "Windows, Microsoft Edge), or preview on mock pages: brand.py site apply WORK mock")
 
 
+def crash_warning(crashed, retry, platform=sys.platform):
+    """The line a site command logs when it tries again with the next browser after a page crash (issue #8 is the
+    known case on Windows; elsewhere the crash is named without it)."""
+    known = " (known on Windows with Chrome 157/158, issue #8)" if platform == "win32" else ""
+    return f"warning: {crashed} crashed while loading or capturing the page{known}; trying again with {retry}"
+
+
 def _next_browser(crashed):
     """issue #8: the first candidate after the crashed browser that starts and reports another Browser.version (a
     second install of the same product would crash the same way), else None."""
@@ -1652,8 +1659,7 @@ def main(argv=None):
             browser = _next_browser(crashed)
             if browser is None:
                 raise Die(CRASHED, 1) from None
-            log(f"warning: {crashed.executable} crashed while loading the page (known on Windows with Chrome 157/158, "
-                f"issue #8); trying again with {browser.executable}")
+            log(crash_warning(crashed.executable, browser.executable))
             try:
                 summary, text = _command(cmd, a, rest, browser, ignore, mode)
             except browserlib.TargetCrashed:
