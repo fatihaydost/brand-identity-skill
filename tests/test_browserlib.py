@@ -980,21 +980,31 @@ class Crash(unittest.TestCase):
             page.evaluate("() => 2")
         self.assertLess(time.monotonic() - t0, 0.5)
 
-    def test_a_page_that_crashes_while_it_is_set_up_raises_within_two_seconds(self):
-        # issue #8: the page target crashes during its set-up batch, before any navigation
-        b = self.site_browser()
+    def crash_during_set_up(self, crashed_at=None):
+        """Connection.send wrapped: a page session's Page.enable is followed by Page.crash, and the rest of its set-up
+        batch is sent only once Inspector.targetCrashed for that page has come in (the time it came is appended to
+        `crashed_at`). Page.crash takes effect on its own schedule, not in the order of the session's calls: in one
+        traced run the page answered all 17 later set-up calls first and crashed after set-up (Task 8b)."""
         real = browserlib.Connection.send
 
         def send(conn, method, params=None, session=None):
             mid = real(conn, method, params, session)
             if method == "Page.enable" and session:
                 real(conn, "Page.crash", None, session)
+                self.assertTrue(conn.wait(lambda: session in conn.crashed, 30), "Page.crash did not crash the page")
+                if crashed_at is not None:
+                    crashed_at.append(time.monotonic())
             return mid
-        t0 = time.monotonic()
-        with mock.patch.object(browserlib.Connection, "send", send):
+        return mock.patch.object(browserlib.Connection, "send", send)
+
+    def test_a_page_that_crashes_while_it_is_set_up_raises_within_two_seconds(self):
+        # issue #8: the page target crashes during its set-up batch, before any navigation
+        b = self.site_browser()
+        crashed_at = []
+        with self.crash_during_set_up(crashed_at):
             with self.assertRaises(browserlib.TargetCrashed):
                 b.new_page()
-        self.assertLessEqual(time.monotonic() - t0, 2)
+        self.assertLessEqual(time.monotonic() - crashed_at[0], 2)
         self.assertEqual(b.new_page().evaluate("() => 1"), 1)  # the browser goes on
 
     def test_a_page_that_crashes_while_it_is_set_up_is_closed(self):
@@ -1004,14 +1014,7 @@ class Crash(unittest.TestCase):
         def pages():
             return {t["targetId"] for t in conn.call("Target.getTargets")["targetInfos"] if t["type"] == "page"}
         before, mine, created = pages(), set(b.main.mine), set(b.created)
-        real = browserlib.Connection.send
-
-        def send(c, method, params=None, session=None):
-            mid = real(c, method, params, session)
-            if method == "Page.enable" and session:
-                real(c, "Page.crash", None, session)
-            return mid
-        with mock.patch.object(browserlib.Connection, "send", send):
+        with self.crash_during_set_up():
             with self.assertRaises(browserlib.TargetCrashed):
                 b.new_page()
         self.assertEqual(pages(), before)  # its target and browser context are gone

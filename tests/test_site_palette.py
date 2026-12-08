@@ -1393,7 +1393,10 @@ class SiteRetry(unittest.TestCase):
             if method == "Page.enable" and session and conn in crashing:
                 enabled.append(session)
                 if len(enabled) > 1:
+                    # the rest of the batch goes out once the page has crashed: Page.crash takes effect on its own
+                    # schedule, not in the order of the session's calls (Task 8b)
                     real_send(conn, "Page.crash", None, session)
+                    self.assertTrue(conn.wait(lambda: session in conn.crashed, 30), "Page.crash did not crash the page")
             return mid
 
         def cmd_extract(*args, **kw):
