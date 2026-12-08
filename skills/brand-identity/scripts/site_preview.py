@@ -44,7 +44,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import browserlib  # noqa: E402
+import sigterm  # noqa: E402
 import render_png  # noqa: E402
 
 try:
@@ -1424,5 +1424,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    browserlib.sigterm_exits()
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

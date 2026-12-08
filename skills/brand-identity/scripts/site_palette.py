@@ -69,6 +69,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import browserlib  # noqa: E402
+import sigterm  # noqa: E402
 from browserlib import UNDEFINED, js_json, js_number  # noqa: E402
 from typelib import https_context  # noqa: E402
 
@@ -1648,5 +1649,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    browserlib.sigterm_exits()
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

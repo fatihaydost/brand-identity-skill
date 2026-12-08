@@ -1461,18 +1461,6 @@ def close_sessions():
 atexit.register(close_sessions)
 
 
-def sigterm_exits():
-    """POSIX: SIGTERM raises SystemExit(143), so `finally` blocks and atexit run (Python's default is to die at once).
-    For the command-line entry block of a script only, never for an in-process main()."""
-    if os.name != "posix":
-        return
-    import signal
-
-    def _exit(_signum, _frame):
-        raise SystemExit(143)
-    signal.signal(signal.SIGTERM, _exit)
-
-
 # ----------------------------------------------------------------------------- frames and network idle
 
 class _Frame:

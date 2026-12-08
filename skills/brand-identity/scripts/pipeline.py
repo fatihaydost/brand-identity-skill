@@ -23,6 +23,7 @@ import colorlib  # noqa: E402
 import components  # noqa: E402
 import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
+import sigterm  # noqa: E402
 from identitylib import finding  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
@@ -570,6 +571,7 @@ def run_build(work, sets=None, site=True, force=False):
     brief, _errors = draft_sync.read_brief(work)  # the errors are already on every record
     states, prestarted = {}, False
     for rec in records:
+        sigterm.check()  # a SIGTERM whose SystemExit was swallowed stops the build between sets
         sid, entry = rec["id"], entries.get(rec["id"])
         # an error from another entry or the top level of sets.json is not in the set's hash: build it and gate
         blocking = any(not e.startswith("palette: ") for e in rec.get("errors") or [])
@@ -611,12 +613,14 @@ def run_build(work, sets=None, site=True, force=False):
                                "hits": defaults_matches(ident, _json(os.path.join(d, "palette.json")))}
     cross = cohesion_findings(all_states)
     skipped, cards = [], {}
+    sigterm.check()
     hashes = _cards(list(states.values()), cross, skipped, force)
     for st in states.values():
         cards[os.path.abspath(st["dir"])] = {"findings": st["card"], "inputs_sha256": hashes[st["dir"]]}
         if "build_findings" in st:
             _record_build(work, st, entries.get(st["id"]), brief)
     site_line = None
+    sigterm.check()
     if site and brief.get("site") and _optional("site_preview"):
         import site_preview
         buf = io.StringIO()
@@ -635,6 +639,7 @@ def run_build(work, sets=None, site=True, force=False):
                 or [""])[-1][:120]  # never a line of the page's own text in the build summary
         site_line = f"site: {'applied' if code == 0 else 'apply failed: ' + last} ({brief['site']})"
     # once, after the site shots it shows; a --sets force redraws the board but not the other sets' cards
+    sigterm.check()
     board = _board(work, cards, rerender=force and not sets, redraw_board=force)
     board["skipped"] = skipped + (board.get("skipped") or [])
     if not board.get("error"):

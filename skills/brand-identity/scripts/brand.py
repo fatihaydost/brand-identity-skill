@@ -41,6 +41,7 @@ if __name__ == "__main__" and pydeps.needs_packages(sys.argv[1:]):
 
 import components  # noqa: E402
 import identitylib  # noqa: E402
+import sigterm  # noqa: E402
 import targets  # noqa: E402
 import workflow  # noqa: E402
 
@@ -592,18 +593,5 @@ def _main(argv):
             _print_next(args)
 
 
-def _sigterm_exits():
-    """POSIX: SIGTERM raises SystemExit(143), so finally blocks (the render session's close) and atexit run. The CLI
-    entry only (browserlib.sigterm_exits() does the same for the other tools; brand.py does not load browserlib)."""
-    if os.name != "posix":
-        return
-    import signal
-
-    def _exit(_signum, _frame):
-        raise SystemExit(143)
-    signal.signal(signal.SIGTERM, _exit)
-
-
 if __name__ == "__main__":
-    _sigterm_exits()
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

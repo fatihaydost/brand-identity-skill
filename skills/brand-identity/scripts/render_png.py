@@ -43,6 +43,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import browserlib  # noqa: E402
+import sigterm  # noqa: E402
 from browserlib import NO_BROWSER  # noqa: E402,F401  (render_png.NO_BROWSER stays a name for callers)
 
 MAX_HEIGHT = 16000
@@ -315,6 +316,7 @@ def _many(jobs):
     for _attempt in range(2):
         retry = []
         for batch in _batches(todo, jobs):
+            sigterm.check()  # a SIGTERM whose SystemExit was swallowed stops the drawing here
             got, used = _draw_batch([(i, jobs[i]) for i in batch])
             for i in batch:
                 r = got[i]
@@ -865,5 +867,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    browserlib.sigterm_exits()
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

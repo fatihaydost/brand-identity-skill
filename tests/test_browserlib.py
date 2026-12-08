@@ -593,6 +593,99 @@ class InterruptedPool(unittest.TestCase):
         self.assertLess(len(ran), 10)
 
 
+SWALLOW = """import signal, sys, weakref
+sys.path.insert(0, {scripts!r})
+import sigterm
+
+class Obj:
+    pass
+
+def main():
+    o = Obj()
+    # the handler runs inside a weakref callback (as importlib's module-lock cleanup): Python prints the SystemExit
+    # it raises ('Exception ignored in') and goes on
+    r = weakref.ref(o, lambda _r: signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None))
+    del o
+    print("went on", flush=True)
+    {after}
+    print("after the checkpoint", flush=True)
+    return 0
+
+sys.exit(sigterm.run(main))
+"""
+
+
+@posix_signals
+class SwallowedSigterm(unittest.TestCase):
+    """A SIGTERM whose SystemExit Python swallowed (the handler ran inside a weakref callback, __del__ or a gc
+    callback) still stops the command with 143: sigterm.run() ends with 143 when the signal was seen, and
+    sigterm.check() stops at the next checkpoint."""
+
+    def run_script(self, after="pass"):
+        r = subprocess.run([sys.executable, "-c", SWALLOW.format(scripts=SCRIPTS, after=after)], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertIn("Exception ignored", r.stderr)  # the raise really was swallowed
+        self.assertIn("SystemExit: 143", r.stderr)
+        return r
+
+    def test_a_swallowed_sigterm_still_exits_143(self):
+        r = self.run_script()
+        self.assertIn("went on", r.stdout)
+        self.assertEqual(r.returncode, 143, r.stdout + r.stderr)
+
+    def test_the_next_checkpoint_stops_the_command(self):
+        r = self.run_script(after="sigterm.check()")
+        self.assertIn("went on", r.stdout)
+        self.assertNotIn("after the checkpoint", r.stdout)
+        self.assertEqual(r.returncode, 143, r.stdout + r.stderr)
+
+    def test_every_tool_entry_goes_through_sigterm_run(self):
+        for name in ("brand.py", "render_png.py", "site_palette.py", "site_preview.py"):
+            tail = Path(SCRIPTS, name).read_text(encoding="utf-8").rsplit('if __name__ == "__main__":', 1)[1]
+            self.assertEqual(tail.strip(), "sys.exit(sigterm.run(main))", name)
+        self.assertFalse(hasattr(browserlib, "sigterm_exits"))  # one implementation
+
+    def test_a_build_stops_before_its_first_set(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import bench_build
+        import pipeline
+        import sigterm
+        tmp = tempfile.mkdtemp(prefix="bi-sigterm-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env = dict(os.environ, XDG_CACHE_HOME=os.path.join(tmp, "cache"))
+        subprocess.run([sys.executable, os.path.join(SCRIPTS, "brand.py"), "init", "Ferrow", "--sets", "2", "--langs",
+                        "en"], cwd=tmp, env=env, check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+        work = os.path.join(tmp, "brand-identity", "ferrow")
+        Path(work, "sets.json").write_text(json.dumps(bench_build.offline_draft(2)), encoding="utf-8")
+        with mock.patch.object(sigterm, "SEEN", [signal.SIGTERM]), \
+                mock.patch.object(pipeline, "build_set", side_effect=AssertionError("a set was built")):
+            with self.assertRaises(SystemExit) as cm:
+                pipeline.run_build(work)
+        self.assertEqual(cm.exception.code, 143)
+
+    @needs_browser
+    def test_a_batch_drawing_stops_between_batches(self):
+        import render_png
+        import sigterm
+        tmp = tempfile.mkdtemp(prefix="bi-sigterm-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        html = os.path.join(tmp, "a.html")
+        Path(html).write_text("<!doctype html><body></body>", encoding="utf-8")
+        seen, calls = [], []
+
+        def first_batch_then_sigterm(items):
+            calls.append(len(items))
+            seen.append(signal.SIGTERM)  # as the handler records it
+            return {i: (64, 48, "x") for i, _job in items}, "x"
+        with mock.patch.object(sigterm, "SEEN", seen), \
+                mock.patch.object(render_png, "_draw_batch", first_batch_then_sigterm):
+            with self.assertRaises(SystemExit) as cm:
+                render_png.screenshot_many([dict(html_path=html, png_path=os.path.join(tmp, f"{i}.png"), width=64,
+                                                 height=48) for i in range(9)])
+        self.assertEqual(cm.exception.code, 143)
+        self.assertEqual(calls, [4])
+
+
 def processes():
     """{pid: (ppid, command line)} of every process (ps; Linux and macOS). -ww: the whole command line; without it
     ps cuts it at the terminal width (COLUMNS, or 80 with no terminal), which drops a long path's tail."""
