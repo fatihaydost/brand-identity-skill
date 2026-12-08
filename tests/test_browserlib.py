@@ -200,6 +200,17 @@ def last_painted_column(path, x0):
     return last
 
 
+KILL_WAIT = 60  # seconds a killed browser gets to exit (see kill())
+
+
+def kill(proc):
+    """Kill a browser process and wait until it has exited. On Windows kill() is TerminateProcess, which only starts
+    the termination: the process is signalled once every thread has left the kernel and its handles are closed,
+    which took more than 10 s once on a busy CI runner (run 48066168706; the process did exit, with code 1)."""
+    proc.kill()
+    proc.wait(KILL_WAIT)
+
+
 @needs_browser
 class Session(unittest.TestCase):
     """One render session per process: render_png.render and screenshot_html draw in it, each in its own page that is
@@ -321,12 +332,10 @@ class Session(unittest.TestCase):
         self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
         # a replacement that dies too before it drew a page is not replaced
         dead = browserlib.session().browser.proc
-        dead.kill()
-        dead.wait(10)
+        kill(dead)
         s = browserlib.session()
         self.assertTrue(s.restarted)
-        s.browser.proc.kill()
-        s.browser.proc.wait(10)
+        kill(s.browser.proc)
         with self.assertRaises(browserlib.CDPError):
             browserlib.session()
 
@@ -335,8 +344,7 @@ class Session(unittest.TestCase):
         # socket is already reset; a session whose transport is gone is dead whatever poll() says
         self.render("a.png")
         proc = browserlib.session().browser.proc
-        proc.kill()
-        proc.wait(10)
+        kill(proc)
         n = len(browserlib.LAUNCHES)
         with mock.patch.object(proc, "poll", return_value=None):
             self.assertTrue(os.path.isfile(self.render("b.png")))
@@ -346,15 +354,13 @@ class Session(unittest.TestCase):
         # a long-lived process (a pytest worker) is not left without a browser by two deaths far apart
         self.render("a.png")
         dead = browserlib.session().browser.proc
-        dead.kill()
-        dead.wait(10)
+        kill(dead)
         n = len(browserlib.LAUNCHES)
         self.render("b.png")  # the restarted browser draws a page
         self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
         s = browserlib.session()
         self.assertFalse(s.restarted)
-        s.browser.proc.kill()
-        s.browser.proc.wait(10)
+        kill(s.browser.proc)
         n = len(browserlib.LAUNCHES)
         self.assertTrue(os.path.isfile(self.render("c.png")))
         self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
