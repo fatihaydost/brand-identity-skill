@@ -888,6 +888,10 @@ class PipeTransport:
 
 # ----------------------------------------------------------------------------- connection and event loop
 
+UNABLE_TO_CAPTURE = "Unable to capture screenshot"  # Page.captureScreenshot's error when no frame could be copied
+CRASH_AFTER_CAPTURE = 1.0  # seconds a failed capture waits for its page's crash event (measured 5-11 ms after it)
+
+
 class Connection:
     """One browser websocket, flat sessions. Single-threaded: waiting for a reply pumps events, fires timers and runs
     deferred tasks (stylesheet rewrites) one at a time."""
@@ -932,8 +936,18 @@ class Connection:
         msg = self.replies.pop(mid)
         self.check_crashed(session, method)  # the crash wins over a reply pumped with it
         if "error" in msg:
+            self.crash_after(session, method, msg)
             raise CDPError(f"{method}: {msg['error'].get('message')}")
         return msg.get("result", {})
+
+    def crash_after(self, session, method, msg):
+        """TargetCrashed when the error reply `msg` is the one a pending screenshot gets as its page's renderer goes
+        away ('Unable to capture screenshot'): Inspector.targetCrashed follows that reply by 5-11 ms (Task 8 measured
+        it), so it is waited for up to CRASH_AFTER_CAPTURE seconds. Nothing for any other reply."""
+        if session is None or UNABLE_TO_CAPTURE not in str((msg.get("error") or {}).get("message")):
+            return
+        self.wait(lambda: session in self.crashed, CRASH_AFTER_CAPTURE)
+        self.check_crashed(session, method)
 
     def abandon(self, mid):
         """Give up call `mid`: its reply is dropped, now or when it arrives."""
@@ -2124,9 +2138,43 @@ class Page:
         self.evaluate_in_all_frames("() => window.__pwCleanupScreenshot && window.__pwCleanupScreenshot()")
 
     def _capture(self, clip, beyond):
-        r = self.conn.call("Page.captureScreenshot", {"format": "png", "clip": clip, "captureBeyondViewport": beyond},
-                           self.session, 120)
+        """Page.captureScreenshot of `clip`. 'Unable to capture screenshot' is tried once more (a note on stderr); a
+        second one is a CDPError naming the target's state. A capture whose page crashed meanwhile is TargetCrashed
+        (Connection.crash_after), not tried again here: the site command's crash retry takes it."""
+        params = {"format": "png", "clip": clip, "captureBeyondViewport": beyond}
+        try:
+            r = self.conn.call("Page.captureScreenshot", params, self.session, 120)
+        except TargetCrashed:
+            raise
+        except CDPError as exc:
+            if UNABLE_TO_CAPTURE not in str(exc):
+                raise
+            print("note: the browser could not capture a screenshot; retried once", file=sys.stderr)
+            try:
+                r = self.conn.call("Page.captureScreenshot", params, self.session, 120)
+            except TargetCrashed:
+                raise
+            except CDPError as again:
+                if UNABLE_TO_CAPTURE not in str(again):
+                    raise
+                raise CDPError(f"{again} (twice); {self._target_state(params)}") from None
         return base64.b64decode(r["data"])
+
+    def _target_state(self, params):
+        """One line on the page target when a capture failed twice: its URL and attachment, the document's visibility
+        and focus, its content size and the clip asked for (each part best effort)."""
+        info = (self.conn.try_call("Target.getTargetInfo", {"targetId": self.target_id}, timeout=5) or {}).get(
+            "targetInfo") or {}
+        doc = self.conn.try_call("Runtime.evaluate", {
+            "expression": "({v: document.visibilityState, f: document.hasFocus()})", "returnByValue": True},
+            self.session, 5) or {}
+        doc = (doc.get("result") or {}).get("value") or {}
+        size = (self.conn.try_call("Page.getLayoutMetrics", session=self.session, timeout=5) or {}).get(
+            "cssContentSize") or {}
+        return (f"target: {info.get('type', '?')} {info.get('url', '?')}, attached {info.get('attached', '?')}, "
+                f"visibility {doc.get('v', '?')}, focus {doc.get('f', '?')}, "
+                f"content {size.get('width', '?')}x{size.get('height', '?')}, clip {params['clip']}, "
+                f"captureBeyondViewport {params['captureBeyondViewport']}")
 
     def screenshot(self, path, full_page=False, clip=None, animations="disabled"):
         """page.screenshot({path, fullPage, clip, animations, caret: 'hide'})."""

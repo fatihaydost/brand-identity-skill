@@ -5,6 +5,7 @@ draws with a browser per call) and no browser, child or temp folder left behind 
 """
 import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -1103,6 +1104,18 @@ class Crash(unittest.TestCase):
         self.assertEqual(len(browserlib.LAUNCHES) - n, 2)
         self.assertEqual(browserlib.LAUNCHES[-1], browserlib.LAUNCHES[-2])
 
+    def test_a_screenshot_whose_renderer_goes_away_while_it_is_captured_is_drawn_again_by_a_fresh_browser(self):
+        html = self.colour_doc("a.html", (0, 120, 0))
+        out = os.path.join(self.tmp, "a.png")
+        patch, sessions = crash_with_capture()
+        n = len(browserlib.LAUNCHES)
+        with patch:
+            self.rp.screenshot_many([dict(html_path=html, png_path=out, width=64, height=48)])
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(png_rows(out)[5][5], (0, 120, 0))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 2)  # TargetCrashed: the session's browser opened again once
+        self.assertEqual(browserlib.LAUNCHES[-1], browserlib.LAUNCHES[-2])
+
     def test_a_crashed_page_in_a_batch_fails_only_its_own_job(self):
         colours = [(200, 0, 0), (0, 150, 0), (0, 0, 200)]
         jobs = [dict(html=self.colour_doc(f"p{i}.html", rgb), out=os.path.join(self.tmp, f"p{i}.png"), width=64,
@@ -1126,6 +1139,88 @@ class Crash(unittest.TestCase):
             self.assertEqual(png_rows(r["png"])[5][5], rgb)
         self.assertEqual(len(browserlib.LAUNCHES) - n, 2)
         self.assertEqual(browserlib.LAUNCHES[-1], browserlib.LAUNCHES[-2])
+
+
+def crash_with_capture():
+    """Connection.send wrapped: the first Page.captureScreenshot goes right after a Page.crash on its session, so the
+    page's renderer goes away while the capture is pending (what Task 8 measured, in either order: the browser
+    answers 'Unable to capture screenshot', then Inspector.targetCrashed). Returns (the patch, [its session])."""
+    real, sessions = browserlib.Connection.send, []
+
+    def send(conn, method, params=None, session=None):
+        if method == "Page.captureScreenshot" and session and not sessions:
+            sessions.append(session)
+            real(conn, "Page.crash", None, session)
+        return real(conn, method, params, session)
+    return mock.patch.object(browserlib.Connection, "send", send), sessions
+
+
+@needs_browser
+class CaptureRetry(unittest.TestCase):
+    """Page.screenshot on a real site page when Page.captureScreenshot fails (seam 11). 'Unable to capture
+    screenshot' (injected by wrapping the protocol call) is retried once with a note on stderr; a second one is a
+    CDPError that names the target's state. A capture whose page's renderer goes away meanwhile (a real Page.crash)
+    is TargetCrashed, not retried, so the site command's crash retry takes it."""
+
+    def setUp(self):
+        b, errors = browserlib.launch(BROWSER)
+        self.assertIsNotNone(b, errors)
+        self.addCleanup(b.close)
+        self.page = b.new_page(viewport=(320, 200))
+        self.page.goto(Path(SITE_FIXTURE).as_uri())
+        self.tmp = tempfile.mkdtemp(prefix="bi-capture-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def failing(self, times):
+        """Connection.call wrapped: the first `times` Page.captureScreenshot calls get the browser's error.
+        Returns (the patch, [params of every Page.captureScreenshot call])."""
+        real, calls = browserlib.Connection.call, []
+
+        def call(conn, method, params=None, session=None, timeout=60):
+            if method == "Page.captureScreenshot":
+                calls.append(params)
+                if len(calls) <= times:
+                    raise browserlib.CDPError("Page.captureScreenshot: Unable to capture screenshot")
+            return real(conn, method, params, session, timeout)
+        return mock.patch.object(browserlib.Connection, "call", call), calls
+
+    def test_one_failure_is_retried_once_with_a_note(self):
+        out = os.path.join(self.tmp, "a.png")
+        patch, calls = self.failing(1)
+        err = io.StringIO()
+        with patch, contextlib.redirect_stderr(err):
+            data = self.page.screenshot(out)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])  # the same call again
+        self.assertTrue(data.startswith(b"\x89PNG"))
+        self.assertEqual(Path(out).read_bytes(), data)
+        self.assertEqual(err.getvalue(), "note: the browser could not capture a screenshot; retried once\n")
+
+    def test_a_second_failure_is_a_cdp_error_with_the_target_state(self):
+        out = os.path.join(self.tmp, "a.png")
+        patch, calls = self.failing(2)
+        err = io.StringIO()
+        with patch, contextlib.redirect_stderr(err), self.assertRaises(browserlib.CDPError) as cm:
+            self.page.screenshot(out, full_page=True)
+        self.assertNotIsInstance(cm.exception, browserlib.TargetCrashed)
+        self.assertEqual(len(calls), 2)
+        msg = str(cm.exception)
+        self.assertIn("Unable to capture screenshot", msg)
+        self.assertIn("identity-site.html", msg)
+        self.assertIn("visibility visible", msg)
+        self.assertIn("clip", msg)
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(err.getvalue(), "note: the browser could not capture a screenshot; retried once\n")
+
+    def test_a_capture_whose_renderer_goes_away_is_target_crashed_without_a_retry(self):
+        patch, sessions = crash_with_capture()
+        err = io.StringIO()
+        t0 = time.monotonic()
+        with patch, contextlib.redirect_stderr(err), self.assertRaises(browserlib.TargetCrashed):
+            self.page.screenshot(os.path.join(self.tmp, "a.png"))
+        self.assertLessEqual(time.monotonic() - t0, 2)
+        self.assertEqual(sessions, [self.page.session])
+        self.assertEqual(err.getvalue(), "")
 
 
 @posix_only

@@ -245,6 +245,11 @@ def _drive_together(items):
                 if msg is None:
                     advance(i, exc=browserlib.CDPError(f"{step[1]} timed out after {step[3]} s"))
                 elif "error" in msg:
+                    try:  # a capture whose renderer went away: TargetCrashed (its session is opened again)
+                        conn.crash_after(items[i][0].session, step[1], msg)
+                    except browserlib.TargetCrashed as exc:
+                        advance(i, exc=exc)
+                        continue
                     advance(i, exc=browserlib.CDPError(f"{step[1]}: {msg['error'].get('message')}"))
                 else:
                     advance(i, msg.get("result", {}))
