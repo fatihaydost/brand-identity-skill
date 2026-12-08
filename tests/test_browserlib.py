@@ -327,6 +327,18 @@ class Session(unittest.TestCase):
         with self.assertRaises(browserlib.CDPError):
             browserlib.session()
 
+    def test_a_browser_whose_connection_is_gone_is_restarted(self):
+        # Windows: right after proc.kill() (TerminateProcess) poll() can still say "running" while the DevTools
+        # socket is already reset; a session whose transport is gone is dead whatever poll() says
+        self.render("a.png")
+        proc = browserlib.session().browser.proc
+        proc.kill()
+        proc.wait(10)
+        n = len(browserlib.LAUNCHES)
+        with mock.patch.object(proc, "poll", return_value=None):
+            self.assertTrue(os.path.isfile(self.render("b.png")))
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+
     def test_the_restart_budget_resets_after_a_good_page(self):
         # a long-lived process (a pytest worker) is not left without a browser by two deaths far apart
         self.render("a.png")
@@ -423,8 +435,10 @@ class InterruptedPool(unittest.TestCase):
 
 
 def processes():
-    """{pid: command line} of every process (ps; Linux and macOS)."""
-    r = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=30)
+    """{pid: (ppid, command line)} of every process (ps; Linux and macOS). -ww: the whole command line; without it
+    ps cuts it at the terminal width (COLUMNS, or 80 with no terminal), which drops a long path's tail."""
+    r = subprocess.run(["ps", "-ww", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True,
+                       timeout=30)
     out = {}
     for ln in r.stdout.splitlines():
         parts = ln.split(None, 2)

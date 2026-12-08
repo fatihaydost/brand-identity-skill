@@ -515,11 +515,14 @@ class RenderProfile(_Start):
 
     @needs_browser
     def test_plain_page_does_not_override_fonts_or_locale(self):
-        # what a site page emulates and a plain page leaves to the browser, on every platform: reduced motion and the
-        # en-US locale (font families are set in the same call list; the locale case with a known default is below)
+        # what a site page emulates and a plain page leaves to the browser: reduced motion and the en-US locale (font
+        # families are set in the same call list; the locale case with a known default is below). The site page's
+        # values hold on every platform. A plain page gets the system's own setting: on macOS that is the user's
+        # "Reduce motion" (on, on the GitHub macOS runner), so its value is checked only where the default is known
         _, plain, site = self.pages()
         reduce = "matchMedia('(prefers-reduced-motion: reduce)').matches"
-        self.assertIs(plain.eval(reduce), False)
+        if sys.platform != "darwin":
+            self.assertIs(plain.eval(reduce), False)
         self.assertIs(site.evaluate(f"() => {reduce}"), True)
         self.assertEqual(site.evaluate("() => navigator.language"), "en-US")
 

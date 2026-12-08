@@ -702,6 +702,11 @@ class WebSocket:
         self.buf = bytearray(head.split(b"\r\n\r\n", 1)[1])
         self.parts = []
         self.sock.setblocking(False)
+        self.closed = False  # the connection failed or was closed: no browser answers on it any more
+
+    def _gone(self, why):
+        self.closed = True
+        return CDPError(why)
 
     def send(self, text):
         data = text.encode("utf-8")
@@ -722,6 +727,8 @@ class WebSocket:
             except (BlockingIOError, InterruptedError):
                 select.select([], [self.sock], [], 5)
                 continue
+            except OSError as exc:  # a reset (WinError 10054) or broken connection: the browser is gone
+                raise self._gone(f"DevTools connection closed ({exc})") from None
             view = view[sent:]
 
     def poll(self, timeout):
@@ -736,13 +743,17 @@ class WebSocket:
             chunk = self.sock.recv(1 << 20)
         except (BlockingIOError, InterruptedError):
             return []
+        except OSError as exc:
+            raise self._gone(f"DevTools connection closed ({exc})") from None
         if not chunk:
-            raise CDPError("DevTools connection closed")
+            raise self._gone("DevTools connection closed")
         self.buf += chunk
         while True:  # drain what is already there without waiting
             try:
                 chunk = self.sock.recv(1 << 20)
             except (BlockingIOError, InterruptedError):
+                break
+            except OSError:  # the next poll() sees the reset
                 break
             if not chunk:
                 break
@@ -776,7 +787,7 @@ class WebSocket:
             if mask:
                 payload = (int.from_bytes(payload, "big") ^ int.from_bytes((mask * (n // 4 + 1))[:n], "big")).to_bytes(n, "big")
             if opcode == 0x8:
-                raise CDPError("DevTools closed the connection")
+                raise self._gone("DevTools closed the connection")
             if opcode in (0x9, 0xA):
                 continue
             self.parts.append(payload)
@@ -785,6 +796,7 @@ class WebSocket:
                 self.parts = []
 
     def close(self):
+        self.closed = True
         with contextlib.suppress(Exception):
             self.sock.close()
 
@@ -796,6 +808,7 @@ class PipeTransport:
 
     def __init__(self, read_fd, write_fd):
         self.r, self.w, self.buf = read_fd, write_fd, b""
+        self.closed = False  # the pipe broke or was closed: no browser answers on it any more
         os.set_blocking(self.r, False)
         os.set_blocking(self.w, False)
 
@@ -808,6 +821,7 @@ class PipeTransport:
                 select.select([], [self.w], [], 5)
                 continue
             except OSError as exc:
+                self.closed = True
                 raise CDPError(f"DevTools pipe closed ({exc})") from None
             view = view[n:]
 
@@ -826,6 +840,7 @@ class PipeTransport:
                 break
             if not chunk:
                 if not got and not self.buf:
+                    self.closed = True
                     raise CDPError("DevTools pipe closed")
                 break
             got = True
@@ -840,6 +855,7 @@ class PipeTransport:
         return out
 
     def close(self):
+        self.closed = True
         if self.r is None:
             return
         for fd in (self.r, self.w):
@@ -1321,8 +1337,11 @@ class RenderSession:
         return self.browser.executable
 
     def alive(self):
-        proc = self.browser.proc
-        return proc is not None and proc.poll() is None
+        """The process runs and its DevTools connection still works. Both: on Windows poll() can report a killed
+        browser as running for a moment after its socket was reset."""
+        proc, main = self.browser.proc, self.browser.main
+        return (proc is not None and proc.poll() is None and main is not None
+                and not getattr(main.conn.ws, "closed", False))
 
     @contextlib.contextmanager
     def page(self, width, height, scale=1.0, mobile=False, color_scheme=None):
