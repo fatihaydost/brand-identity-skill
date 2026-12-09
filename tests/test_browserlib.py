@@ -1373,10 +1373,13 @@ class CaptureRetry(unittest.TestCase):
     def test_a_capture_whose_renderer_goes_away_is_target_crashed_without_a_retry(self):
         patch, sessions = crash_with_capture()
         err = io.StringIO()
-        t0 = time.monotonic()
+        crashed_at = []  # the clock starts when Chrome reports the crash, not at Page.crash (seconds on CI runners)
+        self.page.conn.on("Inspector.targetCrashed", lambda _p, _s: crashed_at.append(time.monotonic()),
+                          self.page.session)
         with patch, contextlib.redirect_stderr(err), self.assertRaises(browserlib.TargetCrashed):
             self.page.screenshot(os.path.join(self.tmp, "a.png"))
-        self.assertLessEqual(time.monotonic() - t0, 2)
+        self.assertEqual(len(crashed_at), 1)
+        self.assertLessEqual(time.monotonic() - crashed_at[0], 2)
         self.assertEqual(sessions, [self.page.session])
         self.assertEqual(err.getvalue(), "")
 
