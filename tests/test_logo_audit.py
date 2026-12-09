@@ -23,6 +23,16 @@ import logolib as L  # noqa: E402
 import pipeline  # noqa: E402
 
 
+def _read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _read_text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
 def example_identity():
     with open(os.path.join(TEMPLATES, "identity.example.json"), encoding="utf-8") as fh:
         ident = json.load(fh)
@@ -354,7 +364,7 @@ class AuditCase(unittest.TestCase):
             with open(os.path.join(build, "full-color.svg"), encoding="utf-8") as fh:
                 svg = fh.read()
             self.assertIn(f'id="device-{kind}"', svg)
-            man = json.load(open(os.path.join(build, "manifest.json"), encoding="utf-8"))
+            man = _read_json(os.path.join(build, "manifest.json"))
             self.assertEqual(man["versions"]["full-color"]["device"]["kind"], kind)
             self.assertIsNone(man["versions"]["on-light-primary"]["device"])  # enough contrast there: no device
             # a declared device that is not in the file does not excuse the contrast
@@ -384,7 +394,7 @@ class AuditCase(unittest.TestCase):
         self.assertIn("'F'", warn[0]["message"])
         self.assertIn("symbol_small_svg or monogram", warn[0]["message"])
         build = os.path.join(self.tmp.name, "sets", "A", "logo", "build")
-        man = json.load(open(os.path.join(build, "manifest.json"), encoding="utf-8"))
+        man = _read_json(os.path.join(build, "manifest.json"))
         self.assertTrue(man["favicon_fallback"])
         self.assertEqual(man["favicon_source"], "fallback-letter")
         self.assertTrue(os.path.isfile(os.path.join(build, "favicon-16.png")))   # the fallback is still built
@@ -394,7 +404,7 @@ class AuditCase(unittest.TestCase):
             ident["logo"]["monogram"] = {"letters": "DF", "role": "display"}
         fs = self.run_audit(CLEAN, mutate=with_monogram)
         self.assertNotIn("logo.small-mark-missing", self.ids(fs))
-        man = json.load(open(os.path.join(build, "manifest.json"), encoding="utf-8"))
+        man = _read_json(os.path.join(build, "manifest.json"))
         self.assertEqual(man["favicon_source"], "monogram")
         small = '<svg viewBox="0 0 100 100"><rect id="block" x="20" y="20" width="60" height="60"/></svg>'
         fs = self.run_audit(CLEAN, small=small, mutate=wordmark_only)
@@ -434,7 +444,7 @@ class AuditCase(unittest.TestCase):
                  'data-baseline="80" data-color="primary"/></svg>')
         self.run_audit(CLEAN, small=small)
         build = os.path.join(self.tmp.name, "sets", "A", "logo", "build")
-        wg = json.load(open(os.path.join(build, "wordmark-glyphs.json"), encoding="utf-8"))
+        wg = _read_json(os.path.join(build, "wordmark-glyphs.json"))
         self.assertEqual([g["char"] for g in wg["glyphs"]], list("Moonvault"))
         self.assertEqual(wg["glyphs"][0]["index"], 1)
         g1, g2 = wg["glyphs"][0], wg["glyphs"][1]
@@ -442,7 +452,7 @@ class AuditCase(unittest.TestCase):
         self.assertLessEqual(g1["x1"], g2["x0"] + 1)        # letters in order along x
         self.assertTrue(g1["stems"])                          # M has vertical stems
         self.assertEqual((g1["cap_top"], g1["baseline"]), (0, 100))
-        sg = json.load(open(os.path.join(build, "small-glyphs.json"), encoding="utf-8"))
+        sg = _read_json(os.path.join(build, "small-glyphs.json"))
         tab = sg["symbol-small"][0]
         self.assertEqual(tab["id"], "initial")
         self.assertEqual([g["char"] for g in tab["glyphs"]], ["H", "i"])
@@ -456,7 +466,7 @@ class AuditCase(unittest.TestCase):
             fh.write('<svg><circle id="leaf" cx="20" cy="-20" r="12" data-color="accent"/></svg>')
         self.run_audit(CLEAN)
         build = os.path.join(set_dir, "logo", "build")
-        man = json.load(open(os.path.join(build, "manifest.json"), encoding="utf-8"))
+        man = _read_json(os.path.join(build, "manifest.json"))
         roles = {p["role"]: p["hex"] for p in man["versions"]["full-color"]["parts"]}
         self.assertEqual(roles["accent"], example_palette()["modes"]["light"]["accent"])
         self.assertIn("text", roles)
@@ -472,7 +482,7 @@ class AuditCase(unittest.TestCase):
                      '<circle id="mark" cx="256" cy="256" r="150" data-color="onPrimary"/></svg>')
         fs = self.run_audit(CLEAN)
         build = os.path.join(set_dir, "logo", "build")
-        man = json.load(open(os.path.join(build, "manifest.json"), encoding="utf-8"))
+        man = _read_json(os.path.join(build, "manifest.json"))
         self.assertEqual(man["app_icon"]["source"], "app-icon.svg")
         self.assertEqual(man["versions"]["app-icon-512"]["size"], [512, 512])
         self.assertNotIn("logo.app-icon-safe-area", self.ids(fs))
@@ -552,7 +562,7 @@ class AuditCase(unittest.TestCase):
         self.assertNotIn("logo.symbol-invalid", self.ids(fs))
         self.assertEqual(self.ids(fs, "gate"), set(), [f["message"] for f in fs if f["severity"] == "gate"])
         heavy = A.logolib._union([p for _r, _i, p in A.logolib.parse_parts(
-            open(os.path.join(set_dir, "logo", "build", "master-symbol-small.svg"), encoding="utf-8").read())[2]])
+            _read_text(os.path.join(set_dir, "logo", "build", "master-symbol-small.svg")))[2]])
         light = A.logolib._union([p for _r, _i, p in A.logolib.parse_parts(
             A.logolib.resolve_symbol(small.replace(' data-wght="800"', ""), OUTFIT, {"wght": 600}))[2]])
         self.assertGreater(abs(heavy.area), abs(light.area) * 1.1)

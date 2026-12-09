@@ -18,6 +18,11 @@ sys.path.insert(0, SCRIPTS)
 import logolib as L  # noqa: E402
 
 
+def _read_text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
 def advance(svg):
     return float(re.search(r'data-advance="([^"]+)"', svg).group(1))
 
@@ -354,7 +359,7 @@ class Variants(unittest.TestCase):
 
     def test_paths_carry_their_painted_area(self):
         for name in ("full-color", "one-color-light", "on-light-primary"):
-            svg = open(os.path.join(self.build, self.man["versions"][name]["svg"]), encoding="utf-8").read()
+            svg = _read_text(os.path.join(self.build, self.man["versions"][name]["svg"]))
             got = [float(x) for x in re.findall(r'<path[^>]*\sdata-area="([^"]+)"', svg)]
             want = [p["area"] for p in self.man["versions"][name]["parts"]]
             self.assertEqual(len(got), len(want), name)
