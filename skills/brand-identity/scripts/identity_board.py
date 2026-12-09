@@ -306,16 +306,26 @@ def review_html(infos, results, work, css, font, t=None):
                     "CELLS": "".join(cells), "DOC_LANG": e(t.html_lang), "T_REVIEW": e(t("board.review"))})
 
 
-def _render_page(html_path, png_path, width, height, scale):
-    tmp = png_path + ".pages"
-    r = render_png.render(html_path, tmp, width, height, pages=True, probe=True, scale=scale)
-    if not r.get("pages"):
-        raise RuntimeError(f"no page rendered from {html_path}")
-    shutil.move(r["pages"][0], png_path)
-    shutil.rmtree(tmp, ignore_errors=True)
-    identity_card.note_render(png_path)
-    r["png"] = png_path
-    return r
+def _render_pages(jobs):
+    """Draw one-page documents together (render_png.render_many): each job {html, png, width, height, scale} gives the
+    first `.page` of html as png. Returns [render's dict with "png", or the job's exception] in job order."""
+    out = []
+    drawn = render_png.render_many([dict(html=j["html"], out=j["png"] + ".pages", width=j["width"],
+                                         height=j["height"], pages=True, probe=True, scale=j["scale"]) for j in jobs])
+    for j, r in zip(jobs, drawn):
+        if isinstance(r, Exception):
+            out.append(r)
+            continue
+        try:
+            if not r.get("pages"):
+                raise RuntimeError(f"no page rendered from {j['html']}")
+            shutil.move(r["pages"][0], j["png"])
+            shutil.rmtree(j["png"] + ".pages", ignore_errors=True)
+            identity_card.note_render(j["png"])
+            out.append({**r, "png": j["png"]})
+        except Exception as exc:  # noqa: BLE001 - this page's error is its own result
+            out.append(exc)
+    return out
 
 
 def _board_parts(infos, results, work, t):
@@ -462,13 +472,17 @@ def render(work_dir, scale=1.5, rerender=False, date_str=None, cards=None, redra
         pass
     with open(board_html, "w", encoding="utf-8") as fh:
         fh.write(_fill_board(values, date_str or pl.today(t=t)))
-    board = _render_page(board_html, board_png, width, 1200, scale)
     review_path = os.path.join(work, ".cache", "review.html")
     os.makedirs(os.path.dirname(review_path), exist_ok=True)
     with open(review_path, "w", encoding="utf-8") as fh:
         # the review page lives in .cache/, so image paths are relative to the work folder via <base>
         fh.write(review_page.replace("<head>", f'<head><base href="{pl._url(work, None).rstrip("/")}/">', 1))
-    review = _render_page(review_path, review_png, 2000, 1250, 1.0)
+    board, review = _render_pages([  # drawn together; the board's error first, else the review's
+        {"html": board_html, "png": board_png, "width": width, "height": 1200, "scale": scale},
+        {"html": review_path, "png": review_png, "width": 2000, "height": 1250, "scale": 1.0}])
+    for r in (board, review):
+        if isinstance(r, Exception):
+            raise r
     with open(table, "w", encoding="utf-8") as fh:
         fh.write(table_md(infos, results, t))
     findings = render_png.probe_findings(board, component="card") + t.findings("card") + unreadable

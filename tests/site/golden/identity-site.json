@@ -1,10 +1,10 @@
 {
   "_meta": {
-    "code": "4e2809a",
+    "code": "b964bbe",
     "platform": "linux",
     "machine": "96a441d72ff5",
     "browser": "/usr/sbin/google-chrome-stable",
-    "browser_version": "Google Chrome 158.0.8127.88"
+    "browser_version": "Google Chrome 159.0.8154.58"
   },
   "result": {
     "stdout": [
@@ -354,6 +354,17 @@
                 "border"
               ]
             },
+            "--muted": {
+              "value": "#5d6660",
+              "hex": "#5d6660",
+              "alpha": 1,
+              "usedAs": {
+                "text": 2
+              },
+              "roles": [
+                "textMuted"
+              ]
+            },
             "--brand": {
               "value": "#2f6b4f",
               "hex": "#2f6b4f",
@@ -364,17 +375,6 @@
               },
               "roles": [
                 "primary"
-              ]
-            },
-            "--muted": {
-              "value": "#5d6660",
-              "hex": "#5d6660",
-              "alpha": 1,
-              "usedAs": {
-                "text": 2
-              },
-              "roles": [
-                "textMuted"
               ]
             },
             "--ink": {

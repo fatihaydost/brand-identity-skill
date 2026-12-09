@@ -1,9 +1,28 @@
-"""A small Chrome DevTools protocol driver (standard library only) for the live-site tool (site_palette.py).
+"""The browser layer (standard library only): which Chromium-based browser to use, how it starts, and the one Chrome
+DevTools protocol client of the skill, for the live-site tool (site_palette.py) and the render path (render_png.py).
+render_png.py imports it; it never imports render_png.
 
-It does what the former Node tool got from playwright-core, with the same Chrome settings, so the pages render and
-measure the same way:
+  candidates()        the one browser list of the render path and the site tool: BRAND_IDENTITY_BROWSER (the whole
+                      list when set), else CHROMIUM_PATH and discovery (Chrome, Chromium, Edge, Playwright Chromium,
+                      Brave, Playwright headless shell)
+  first_that_starts() the one candidate loop: each candidate in order until one starts, one error line per candidate;
+                      one that exited during start-up is not started again in this process (StartupExit)
+  start_browser()     a start with the sandbox, again with --no-sandbox when the browser exits during start-up
+  socket_base()       where the browser's own short TMPDIR folder goes (POSIX): its SingletonSocket path must fit the
+                      104-byte Unix socket path of macOS
+  check()             the `check` command: start the browser for real (render profile) and report every candidate
+  session()           the render session: one render-profile browser per process, drawn in one page (own window and
+                      browser context) at a time under its lock; closed by close_sessions() (end of a command, atexit)
 
-  launch()            Chrome with Playwright's switches (headless, --hide-scrollbars, hover/pointer blink settings,
+Two start-up profiles (PROFILES): "site" is Playwright's command line below, for third-party pages; "render" is the
+render path's own (RENDER_SWITCHES: software GL through ANGLE, file access from file:// pages for fonts outside the
+page's folder), for the skill's own pages. Its pages are plain (Client.new_page(plain=True)): only the device metrics
+(and a given prefers-color-scheme) are emulated, so a document draws as the browser draws it.
+
+The driver does what the former Node tool got from playwright-core, with the same Chrome settings, so the pages
+render and measure the same way:
+
+  launch()            Chrome with Playwright's switches (site profile) (headless, --hide-scrollbars, hover/pointer blink settings,
                       --force-color-profile=srgb, CDPScreenshotNewSurface, ...) except --no-sandbox; a pipe on
                       Linux and macOS, the websocket port on Windows
   Browser.new_page()  an incognito browser context per page (Target.createBrowserContext), emulated before its
@@ -23,13 +42,16 @@ measure the same way:
 Out-of-process iframes and workers are attached and set up like the page (Target.setAutoAttach), as Playwright does.
 docs/architecture.md section 4.6 has the Playwright-to-CDP table.
 """
+import atexit
 import base64
 import contextlib
+import glob
 import json
 import math
 import os
 import re
 import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -37,13 +59,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
+from pathlib import Path
 
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
-
-import render_png  # noqa: E402  (browser discovery, temp profiles, process stop)
 
 UTILITY_WORLD = "__bi_utility_world__"
 _TRACE = open(os.environ["BI_CDP_TRACE"], "a", encoding="utf-8") if os.environ.get("BI_CDP_TRACE") else None
@@ -70,8 +89,22 @@ SWITCHES = [
     "--hide-scrollbars", "--mute-audio",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ]
+# The render profile: render_png's command line (headless, the DevTools transport, the profile folder and --no-sandbox
+# are added per start). Software GL through ANGLE, not --disable-gpu: Brave 157 headless repeats the top-left tile at
+# 2x with that flag. --allow-file-access-from-files: cards load their fonts from file:// paths outside their folder.
+# The three --disable-*background* switches (as in SWITCHES): render_png.render_many draws several windows at once, and
+# SETTLE_JS waits for requestAnimationFrame, which a window in the background must not have throttled.
+RENDER_SWITCHES = [
+    "--use-angle=swiftshader", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+    "--disable-extensions", "--mute-audio", "--use-mock-keychain", "--password-store=basic",
+    "--disable-background-networking", "--disable-component-update", "--disable-sync", "--force-color-profile=srgb",
+    "--allow-file-access-from-files", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+]
+PROFILES = ("site", "render")
+
 # Playwright also passes --no-sandbox. Here the sandbox stays on (these are third-party pages) and --no-sandbox is
-# added only when the browser cannot start with it (render_png.start_browser: containers without user namespaces).
+# added only when the browser cannot start with it (start_browser: containers without user namespaces).
 
 # Playwright's default font families for headless Chromium (server/chromium/defaultFontFamilies.ts).
 FONT_FAMILIES = {
@@ -111,11 +144,372 @@ FONT_FAMILIES = {
 }
 
 
+# ----------------------------------------------------------------------------- browser discovery
+
+def _which_all(names):
+    out = []
+    for n in names:
+        p = shutil.which(n)
+        if p:
+            out.append(p)
+    return out
+
+
+def _playwright_roots():
+    roots = []
+    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if env and env != "0":
+        roots.append(env)
+    home = Path.home()
+    if sys.platform == "darwin":
+        roots.append(str(home / "Library" / "Caches" / "ms-playwright"))
+    elif os.name == "nt":
+        roots.append(os.path.join(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")), "ms-playwright"))
+    else:
+        roots.append(os.path.join(os.environ.get("XDG_CACHE_HOME", str(home / ".cache")), "ms-playwright"))
+    return roots
+
+
+def _rev(path):
+    m = re.search(r"chromium(?:_headless_shell)?-(\d+)", path)
+    return int(m.group(1)) if m else 0
+
+
+def playwright_browsers(headless_shell=False):
+    """Chromium executables in the Playwright cache, newest revision first."""
+    if headless_shell:
+        pats = ["chromium_headless_shell-*/*/chrome-headless-shell", "chromium_headless_shell-*/*/chrome-headless-shell.exe",
+                "chromium_headless_shell-*/*/headless_shell", "chromium_headless_shell-*/*/headless_shell.exe"]
+    else:
+        pats = ["chromium-*/chrome-linux*/chrome", "chromium-*/chrome-win*/chrome.exe",
+                "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+                "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"]
+    found = []
+    for root in _playwright_roots():
+        for pat in pats:
+            found.extend(glob.glob(os.path.join(root, pat)))
+    return sorted(set(found), key=_rev, reverse=True)
+
+
+def browser_hidden():
+    """True when BRAND_IDENTITY_BROWSER=none (any case): every browser search finds nothing (CI's browserless job)."""
+    return os.environ.get("BRAND_IDENTITY_BROWSER", "").strip().lower() == "none"
+
+
+def pinned():
+    """True when BRAND_IDENTITY_BROWSER is set (a blank value is unset): its paths are then the whole candidate list
+    (no discovery)."""
+    return bool(os.environ.get("BRAND_IDENTITY_BROWSER", "").strip())
+
+
+def candidates():
+    """Browser executables in preference order (existing files only, each real file once); none when
+    browser_hidden(). With BRAND_IDENTITY_BROWSER set, only its paths (several separated by os.pathsep, in that
+    order); otherwise CHROMIUM_PATH (a hint) and then discovery: Google Chrome, Chromium, Microsoft Edge, Playwright
+    cache Chromium (newest revision first), Brave, Playwright headless shell."""
+    if browser_hidden():
+        return []
+    if pinned():
+        c = os.environ["BRAND_IDENTITY_BROWSER"].split(os.pathsep)
+    else:
+        c = [os.environ.get("CHROMIUM_PATH")] + _discovered()
+    seen, out = set(), []
+    for p in c:
+        if p and os.path.isfile(p):
+            real = os.path.realpath(p)
+            if real not in seen:
+                seen.add(real)
+                out.append(p)
+    return out
+
+
+def _discovered():
+    c = []
+    if sys.platform == "darwin":
+        apps = ["Google Chrome", "Chromium", "Microsoft Edge"]
+        c += [f"/Applications/{a}.app/Contents/MacOS/{a}" for a in apps]
+        c += [str(Path.home() / "Applications" / f"{a}.app" / "Contents" / "MacOS" / a) for a in apps]
+    elif os.name == "nt":
+        bases = [os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+        for b in filter(None, bases):
+            c += [os.path.join(b, "Google", "Chrome", "Application", "chrome.exe"),
+                  os.path.join(b, "Chromium", "Application", "chrome.exe"),
+                  os.path.join(b, "Microsoft", "Edge", "Application", "msedge.exe")]
+    else:
+        c += _which_all(["google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+                         "microsoft-edge", "microsoft-edge-stable"])
+    c += playwright_browsers()
+    if sys.platform == "darwin":
+        c.append("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
+    elif os.name == "nt":
+        for b in filter(None, [os.environ.get("PROGRAMFILES"), os.environ.get("LOCALAPPDATA")]):
+            c.append(os.path.join(b, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"))
+    else:
+        c += _which_all(["brave", "brave-browser"])
+    c += playwright_browsers(headless_shell=True)
+    return c
+
+
+NO_BROWSER = ("no Chromium-based browser found. Install Google Chrome or Chromium, or set "
+              "BRAND_IDENTITY_BROWSER=/path/to/chrome (a Playwright Chromium in ~/.cache/ms-playwright also works).")
+
+
+def no_browser():
+    """What to tell the user when candidates() is empty: NO_BROWSER, or that BRAND_IDENTITY_BROWSER names no file."""
+    if pinned() and not browser_hidden():
+        return (f"BRAND_IDENTITY_BROWSER names no existing file: {os.environ['BRAND_IDENTITY_BROWSER']}. "
+                f"Give the path of a Chromium-based browser (several separated by {os.pathsep!r}), or unset it to "
+                "use the installed one.")
+    return NO_BROWSER
+
+
+# ----------------------------------------------------------------------------- start-up (render path and site tool)
+
+class StartupExit(RuntimeError):
+    """The browser process exited before its DevTools endpoint was ready."""
+
+
+_NO_SANDBOX = set()  # real paths of browsers that started only with --no-sandbox in this process
+_DEAD = {}  # real path -> its error line: browsers that exited during start-up in this process (not started again)
+LAUNCHES = []  # every browser process started in this process (its path; the --no-sandbox retry is not counted)
+
+# Localhost DevTools requests never go through a proxy: urlopen() follows HTTP_PROXY and, on Windows, the system
+# proxy in the registry, which does not bypass 127.0.0.1 unless NO_PROXY names it.
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def local_urlopen(url, timeout):
+    """GET a http://127.0.0.1 DevTools URL directly, ignoring proxy settings."""
+    return _LOCAL.open(url, timeout=timeout)
+
+
+def _no_sandbox_first(browser):
+    """--no-sandbox from the start: as root (Chrome refuses its sandbox there), or when this browser already failed
+    to start with the sandbox in this process."""
+    if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        return True
+    return os.path.realpath(browser) in _NO_SANDBOX
+
+
+def start_browser(browser, start):
+    """Call start(no_sandbox) and return (its result, no_sandbox).
+
+    The sandbox stays on by default (the live-site tool opens third-party pages). When the browser exits during
+    start-up with it on, as in a container or CI runner without user namespaces ("No usable sandbox!"), start once
+    more with --no-sandbox and remember that for this browser. `start` raises StartupExit for an early exit and
+    cleans up after itself."""
+    no_sandbox = _no_sandbox_first(browser)
+    LAUNCHES.append(browser)
+    try:
+        return start(no_sandbox), no_sandbox
+    except StartupExit as first:
+        if no_sandbox or os.name == "nt":
+            raise
+        try:
+            result = start(True)
+        except StartupExit as second:
+            raise StartupExit(f"{first}; with --no-sandbox: {second}") from None
+    _NO_SANDBOX.add(os.path.realpath(browser))
+    return result, True
+
+
+def first_that_starts(start, executable=None, cands=None):
+    """Call start(candidate) for `executable` alone, else for each of `cands` (default candidates()) in order, until
+    one returns. Returns (its result or None, the candidate or None, [one "path: reason" line per candidate that did
+    not start]).
+
+    A candidate that exits during start-up (StartupExit) is dead for the rest of this process: it is not started
+    again, its line is reported again. A time-out or any other error is not remembered (the next call tries it)."""
+    errors = []
+    for exe in ([executable] if executable else candidates() if cands is None else cands):
+        real = os.path.realpath(exe)
+        if real in _DEAD:
+            errors.append(_DEAD[real])
+            continue
+        try:
+            return start(exe), exe, errors
+        except (RuntimeError, OSError, ValueError, KeyError) as exc:  # StartupExit and CDPError are RuntimeErrors
+            line = f"{exe}: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}"
+            if isinstance(exc, StartupExit):
+                _DEAD[real] = line
+            errors.append(line)
+    return None, None, errors
+
+
+def next_candidate(executable):
+    """The first candidate after `executable` in candidates() that is not dead in this process, else None."""
+    cands = candidates()
+    reals = [os.path.realpath(c) for c in cands]
+    real = os.path.realpath(executable)
+    if real not in reals:
+        return None
+    i = reals.index(real) + 1
+    return next((c for c, r in zip(cands[i:], reals[i:]) if r not in _DEAD), None)
+
+
+# The browser's TMPDIR on POSIX is a folder of our own (bi-sock-XXXXXXXX), where it makes the folder of its process
+# singleton socket: <prefix>XXXXXX/SingletonSocket. A Unix socket path has 104 bytes on macOS (108 on Linux), the
+# final NUL included. Prefixes measured on Linux (2026-12-07): Google Chrome 158 com.google.Chrome., Chromium and Brave
+# org.chromium.Chromium.; the headless shell makes no socket; Edge was not measured (com.microsoft.Edge. is shorter).
+SOCKET_PREFIXES = ("com.google.Chrome.", "org.chromium.Chromium.")
+SOCKET_PATH_MAX = 103
+SOCKET_BASES = ("/tmp", "/var/tmp")  # tried after the default temp folder, before the user cache
+
+
+def _user_cache():
+    if sys.platform == "darwin":
+        return str(Path.home() / "Library" / "Caches")
+    return os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+
+
+def _socket_bases(default=None):
+    out = []
+    for b in (default or tempfile.gettempdir(), *SOCKET_BASES, _user_cache()):
+        b = os.path.abspath(b) if b else None
+        if b and b not in out:
+            out.append(b)
+    return out
+
+
+def _socket_fits(base):
+    longest = max(len(p) for p in SOCKET_PREFIXES) + len("XXXXXX")
+    path = os.path.join(base, "bi-sock-" + "X" * 8, "X" * longest, "SingletonSocket")
+    return len(os.fsencode(path)) <= SOCKET_PATH_MAX
+
+
+def socket_base(default=None):
+    """The folder for the browser's own socket folder: `default` (the temp folder when None) if it is writable and
+    short enough for the longest prefix, else /tmp, /var/tmp, the user cache; None when none is."""
+    for b in _socket_bases(default):
+        if os.path.isdir(b) and os.access(b, os.W_OK | os.X_OK) and _socket_fits(b):
+            return b
+    return None
+
+
+def no_socket_base():
+    """`check`'s line when no folder is short enough for the browser's socket (POSIX), else None."""
+    if os.name != "posix" or socket_base():
+        return None
+    return (f"No directory is short enough for the browser's socket (tried {', '.join(_socket_bases())}); "
+            "set TMPDIR to a short writable path.")
+
+
+def new_socket_dir():
+    """POSIX: a new folder (0700) for the browser's TMPDIR, in socket_base() (the temp folder when none fits). The
+    caller removes it after the browser. Windows: None (no Unix socket there)."""
+    if os.name != "posix":
+        return None
+    return tempfile.mkdtemp(prefix="bi-sock-", dir=socket_base())
+
+
+@contextlib.contextmanager
+def own_socket_dir():
+    """new_socket_dir() for the length of a with block."""
+    path = new_socket_dir()
+    try:
+        yield path
+    finally:
+        if path:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def browser_env(socket_dir):
+    """The browser's environment: ours with TMPDIR=socket_dir (None: inherit ours). On macOS Chromium reads
+    MAC_CHROMIUM_TMPDIR instead of TMPDIR, so both are set."""
+    if socket_dir is None:
+        return None
+    env = dict(os.environ, TMPDIR=socket_dir)
+    if sys.platform == "darwin":
+        env["MAC_CHROMIUM_TMPDIR"] = socket_dir
+    return env
+
+
+def stderr_log(profile):
+    """Where the browser's stderr goes: a file beside its profile (read only to explain a failed start)."""
+    return profile + ".stderr.log"
+
+
+def stderr_hint(path):
+    """The most telling line of a browser's stderr: a refused socket (socket() failed, the process singleton), else
+    one that mentions the sandbox, else the last one."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    if not lines:
+        return ""
+    pick = next((ln for ln in lines if "socket() failed" in ln or "process_singleton" in ln),
+                next((ln for ln in lines if "sandbox" in ln.lower()), lines[-1]))
+    return pick if len(pick) <= 240 else pick[:237] + "..."
+
+
+def spawn(cmd, profile, **kw):
+    """Popen with stdin/stdout closed and stderr to stderr_log(profile). POSIX: no core dumps (RLIMIT_CORE 0) for the
+    browser and its helpers; where the kernel pipes core dumps to a collector (systemd-coredump, apport), a crashed
+    page's renderer stays alive while it is dumped (55 s measured) and the browser reports the crash only after."""
+    os.makedirs(os.path.dirname(profile) or ".", exist_ok=True)
+    if os.name == "posix":
+        import resource
+        then = kw.pop("preexec_fn", None)
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+
+        # preexec_fn runs in the forked child, and prestart() starts browsers from a background thread, where CPython
+        # calls preexec_fn unsafe: keep this hook (and _start_pipe's fds) to setrlimit/dup/dup2, nothing more
+        def preexec():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+            if then:
+                then()
+        kw["preexec_fn"] = preexec
+    with open(stderr_log(profile), "wb") as err:
+        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err, stdin=subprocess.DEVNULL, **kw)
+
+
+def exited(browser, proc, profile):
+    """StartupExit for a browser that is gone, with the useful stderr line."""
+    hint = stderr_hint(stderr_log(profile))
+    return StartupExit(f"{browser} exited during start-up (code {proc.returncode})" + (f": {hint}" if hint else ""))
+
+
+@contextlib.contextmanager
+def _tempdir():
+    """mkdtemp whose cleanup never raises (Windows can keep Chrome's profile files locked)."""
+    path = tempfile.mkdtemp(prefix="bi-render-")
+    try:
+        yield path
+    finally:
+        for _ in range(10):
+            shutil.rmtree(path, ignore_errors=True)
+            if not os.path.exists(path):
+                break
+            time.sleep(0.3)
+
+
+def _stop(proc):
+    """Stop the browser and its helper processes."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        # /T takes the renderer and GPU helpers down with the main process
+        kill = ["taskkill", "/F", "/T", "/PID", f"{proc.pid}"]
+        subprocess.run(kill, capture_output=True, check=False)
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
 class CDPError(RuntimeError):
     """A protocol call failed; `.message` is the browser's text."""
 
 
-class BrowserExited(CDPError, render_png.StartupExit):
+class TargetCrashed(CDPError):
+    """The page's target crashed (Inspector.targetCrashed): its pending and later calls raise this at once (issue #8)."""
+
+
+class BrowserExited(CDPError, StartupExit):
     """The browser process exited during start-up."""
 
 
@@ -329,6 +723,11 @@ class WebSocket:
         self.buf = bytearray(head.split(b"\r\n\r\n", 1)[1])
         self.parts = []
         self.sock.setblocking(False)
+        self.closed = False  # the connection failed or was closed: no browser answers on it any more
+
+    def _gone(self, why):
+        self.closed = True
+        return CDPError(why)
 
     def send(self, text):
         data = text.encode("utf-8")
@@ -349,6 +748,8 @@ class WebSocket:
             except (BlockingIOError, InterruptedError):
                 select.select([], [self.sock], [], 5)
                 continue
+            except OSError as exc:  # a reset (WinError 10054) or broken connection: the browser is gone
+                raise self._gone(f"DevTools connection closed ({exc})") from None
             view = view[sent:]
 
     def poll(self, timeout):
@@ -363,13 +764,17 @@ class WebSocket:
             chunk = self.sock.recv(1 << 20)
         except (BlockingIOError, InterruptedError):
             return []
+        except OSError as exc:
+            raise self._gone(f"DevTools connection closed ({exc})") from None
         if not chunk:
-            raise CDPError("DevTools connection closed")
+            raise self._gone("DevTools connection closed")
         self.buf += chunk
         while True:  # drain what is already there without waiting
             try:
                 chunk = self.sock.recv(1 << 20)
             except (BlockingIOError, InterruptedError):
+                break
+            except OSError:  # the next poll() sees the reset
                 break
             if not chunk:
                 break
@@ -403,7 +808,7 @@ class WebSocket:
             if mask:
                 payload = (int.from_bytes(payload, "big") ^ int.from_bytes((mask * (n // 4 + 1))[:n], "big")).to_bytes(n, "big")
             if opcode == 0x8:
-                raise CDPError("DevTools closed the connection")
+                raise self._gone("DevTools closed the connection")
             if opcode in (0x9, 0xA):
                 continue
             self.parts.append(payload)
@@ -412,6 +817,7 @@ class WebSocket:
                 self.parts = []
 
     def close(self):
+        self.closed = True
         with contextlib.suppress(Exception):
             self.sock.close()
 
@@ -423,10 +829,13 @@ class PipeTransport:
 
     def __init__(self, read_fd, write_fd):
         self.r, self.w, self.buf = read_fd, write_fd, b""
+        self.closed = False  # the pipe broke or was closed: no browser answers on it any more
         os.set_blocking(self.r, False)
         os.set_blocking(self.w, False)
 
     def send(self, text):
+        if self.closed:
+            raise CDPError("DevTools pipe closed")
         view = memoryview(text.encode("utf-8") + b"\0")
         while view:
             try:
@@ -435,6 +844,7 @@ class PipeTransport:
                 select.select([], [self.w], [], 5)
                 continue
             except OSError as exc:
+                self.closed = True
                 raise CDPError(f"DevTools pipe closed ({exc})") from None
             view = view[n:]
 
@@ -442,6 +852,8 @@ class PipeTransport:
         out = self._parse()
         if out:
             return out
+        if self.closed:
+            raise CDPError("DevTools pipe closed")
         r, _, _ = select.select([self.r], [], [], max(0.0, timeout))
         if not r:
             return []
@@ -451,8 +863,12 @@ class PipeTransport:
                 chunk = os.read(self.r, 1 << 20)
             except (BlockingIOError, InterruptedError):
                 break
+            except OSError as exc:  # EIO, EBADF: as a reset on the websocket, the browser is gone
+                self.closed = True
+                raise CDPError(f"DevTools pipe closed ({exc})") from None
             if not chunk:
                 if not got and not self.buf:
+                    self.closed = True
                     raise CDPError("DevTools pipe closed")
                 break
             got = True
@@ -467,6 +883,7 @@ class PipeTransport:
         return out
 
     def close(self):
+        self.closed = True
         if self.r is None:
             return
         for fd in (self.r, self.w):
@@ -476,6 +893,10 @@ class PipeTransport:
 
 
 # ----------------------------------------------------------------------------- connection and event loop
+
+UNABLE_TO_CAPTURE = "Unable to capture screenshot"  # Page.captureScreenshot's error when no frame could be copied
+CRASH_AFTER_CAPTURE = 1.0  # seconds a failed capture waits for its page's crash event (measured 5-11 ms after it)
+
 
 class Connection:
     """One browser websocket, flat sessions. Single-threaded: waiting for a reply pumps events, fires timers and runs
@@ -490,6 +911,8 @@ class Connection:
         self.tasks = []
         self.in_task = False
         self._seq = 0
+        self.crashed = set()     # session ids of page targets that crashed (Page records them)
+        self.abandoned = set()   # ids of calls given up (their page crashed): their replies are dropped on arrival
 
     # -- protocol
     def send(self, method, params=None, session=None):
@@ -503,17 +926,44 @@ class Connection:
         return self.next_id
 
     def call(self, method, params=None, session=None, timeout=60):
+        """A protocol call and its result. CDPError on an error reply or a time-out; TargetCrashed at once when the
+        session's page crashed, before or while the call waits (also when its reply came in the same poll as the crash)."""
+        self.check_crashed(session, method)
         mid = self.send(method, params, session)
         deadline = time.monotonic() + timeout
         while mid not in self.replies:
+            if session is not None and session in self.crashed:
+                self.abandon(mid)
+                self.check_crashed(session, method)
             left = deadline - time.monotonic()
             if left <= 0:
                 raise CDPError(f"{method} timed out after {timeout} s")
             self.pump(left)
         msg = self.replies.pop(mid)
+        self.check_crashed(session, method)  # the crash wins over a reply pumped with it
         if "error" in msg:
+            self.crash_after(session, method, msg)
             raise CDPError(f"{method}: {msg['error'].get('message')}")
         return msg.get("result", {})
+
+    def crash_after(self, session, method, msg):
+        """TargetCrashed when the error reply `msg` is the one a pending screenshot gets as its page's renderer goes
+        away ('Unable to capture screenshot'): Inspector.targetCrashed follows that reply by 5-11 ms (Task 8 measured
+        it), so it is waited for up to CRASH_AFTER_CAPTURE seconds. Nothing for any other reply."""
+        if session is None or UNABLE_TO_CAPTURE not in str((msg.get("error") or {}).get("message")):
+            return
+        self.wait(lambda: session in self.crashed, CRASH_AFTER_CAPTURE)
+        self.check_crashed(session, method)
+
+    def abandon(self, mid):
+        """Give up call `mid`: its reply is dropped, now or when it arrives."""
+        if self.replies.pop(mid, None) is None:
+            self.abandoned.add(mid)
+
+    def check_crashed(self, session, what):
+        """TargetCrashed when `session`'s page crashed."""
+        if session is not None and session in self.crashed:
+            raise TargetCrashed(f"{what}: the page crashed")
 
     def try_call(self, method, params=None, session=None, timeout=60):
         try:
@@ -572,7 +1022,10 @@ class Connection:
             if _TRACE:
                 _TRACE.write(f"{time.monotonic():.3f} RECV {raw[:300]}\n")
             if "id" in msg:
-                self.replies[msg["id"]] = msg
+                if msg["id"] in self.abandoned:
+                    self.abandoned.discard(msg["id"])
+                else:
+                    self.replies[msg["id"]] = msg
                 continue
             method, session = msg.get("method"), msg.get("sessionId")
             for cb in list(self.listeners.get((session, method), ())):
@@ -603,49 +1056,6 @@ class Connection:
 
 
 # ----------------------------------------------------------------------------- browser
-
-def browser_candidates():
-    """Browsers in the order the Node tool tried them: BRAND_IDENTITY_BROWSER / CHROMIUM_PATH, any Chromium in the
-    Playwright cache (newest revision, full before headless shell), then installed Chrome / Edge / Brave / Chromium.
-    None when render_png.browser_hidden()."""
-    if render_png.browser_hidden():
-        return []
-    out = []
-    env = os.environ.get("BRAND_IDENTITY_BROWSER") or os.environ.get("CHROMIUM_PATH")
-    if env:
-        out.append(env)
-    shells = render_png.playwright_browsers(headless_shell=True)
-    fulls = render_png.playwright_browsers()
-    revs = sorted({render_png._rev(p) for p in fulls + shells}, reverse=True)
-    for r in revs:
-        out += [p for p in fulls if render_png._rev(p) == r] + [p for p in shells if render_png._rev(p) == r]
-    if sys.platform == "darwin":
-        out += [f"/Applications/{a}.app/Contents/MacOS/{a}" for a in ("Google Chrome", "Chromium", "Microsoft Edge",
-                                                                       "Brave Browser")]
-    elif os.name == "nt":
-        for b in filter(None, (os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"))):
-            out += [os.path.join(b, "Google", "Chrome", "Application", "chrome.exe"),
-                    os.path.join(b, "Microsoft", "Edge", "Application", "msedge.exe"),
-                    os.path.join(b, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
-                    os.path.join(b, "Chromium", "Application", "chrome.exe")]
-    else:
-        for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge",
-                  "microsoft-edge-stable", "brave", "brave-browser"):
-            for d in os.environ.get("PATH", "").split(os.pathsep):
-                out.append(os.path.join(d, n))
-    seen, found = set(), []
-    for p in out:
-        try:
-            if not os.path.isfile(p):
-                continue
-            real = os.path.realpath(p)
-        except OSError:
-            continue
-        if real not in seen:
-            seen.add(real)
-            found.append(p)
-    return found
-
 
 def _platform(user_agent):
     if "Windows" in user_agent:
@@ -682,15 +1092,27 @@ def ua_metadata(ua, mobile):
     return md
 
 
-class Browser:
-    """A launched Chromium-based browser. On Linux and macOS it is driven over --remote-debugging-pipe with
-    Playwright's command line (one client); on Windows over the websocket port, where any number of clients
-    (one websocket each) can attach. Threads need a client each (Connection is single-threaded).
-    The sandbox is on unless the browser only starts without it (`no_sandbox`, see render_png.start_browser)."""
+def _is_shell(executable):
+    """The Playwright headless shell (it takes --headless, not --headless=new)."""
+    name = os.path.basename(executable).lower()
+    return "headless-shell" in name or "headless_shell" in name
 
-    def __init__(self, executable, timeout=60, pipe=None):
+
+class Browser:
+    """A launched Chromium-based browser. On Linux and macOS it is driven over --remote-debugging-pipe (one client);
+    on Windows over the websocket port, where any number of clients (one websocket each) can attach. Threads need a
+    client each (Connection is single-threaded). `profile` picks the command line: "site" (Playwright's SWITCHES) or
+    "render" (RENDER_SWITCHES).
+    The sandbox is on unless the browser only starts without it (`no_sandbox`, see start_browser). On POSIX its
+    TMPDIR is `socket_dir`, a short folder of its own (new_socket_dir), removed by close() with the profile."""
+
+    def __init__(self, executable, timeout=60, pipe=None, profile="site"):
+        if profile not in PROFILES:
+            raise ValueError(f"unknown browser profile {profile!r} (one of {', '.join(PROFILES)})")
         self.executable = executable
-        self._tmp = tempfile.mkdtemp(prefix="bi-site-")
+        self.profile = profile
+        self._tmp = tempfile.mkdtemp(prefix=f"bi-{profile}-")
+        self.socket_dir = None
         if pipe is None:  # BRAND_IDENTITY_CDP=websocket runs the Windows transport anywhere (tests, diagnosis)
             pipe = os.name == "posix" and os.environ.get("BRAND_IDENTITY_CDP", "").strip().lower() != "websocket"
         self.pipe = pipe
@@ -700,28 +1122,37 @@ class Browser:
         self._transport = None
         self.proc = self.main = None
         self._attempt = 0
+        with _OPEN_LOCK:
+            _OPEN.add(self)  # until close() is done: a close cut short (a second signal) is finished at atexit
         try:
-            _, self.no_sandbox = render_png.start_browser(executable, lambda ns: self._start(ns, timeout))
+            self.socket_dir = new_socket_dir()  # the browser's TMPDIR, removed by close()
+            _, self.no_sandbox = start_browser(executable, lambda ns: self._start(ns, timeout))
         except BaseException:
             self.close()
             raise
+
+    def _switches(self):
+        if self.profile == "render":
+            return ["--headless" if _is_shell(self.executable) else "--headless=new", *RENDER_SWITCHES]
+        return SWITCHES
 
     def _start(self, no_sandbox, timeout):
         """One start: process, first client, Browser.getVersion. BrowserExited when the process dies on the way."""
         self._attempt += 1
         profile = os.path.join(self._tmp, f"profile-{self._attempt}")
         extra = ["--no-sandbox"] if no_sandbox else []
+        timeout = min(timeout, 30)  # a start never waits longer, on either transport
         try:
             if self.pipe:
                 self._start_pipe(profile, extra)
                 self.ws_url = None
             else:
                 # the browser socket path is line 2 of DevToolsActivePort: no HTTP request (and no proxy) involved
-                self.proc = render_png.spawn([self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}",
-                                              "--remote-debugging-port=0", "about:blank"], profile)
+                self.proc = spawn([self.executable, *self._switches(), *extra, f"--user-data-dir={profile}",
+                                   "--remote-debugging-port=0", "about:blank"], profile, env=browser_env(self.socket_dir))
                 port, path = self._port(profile, timeout)
                 self.ws_url = f"ws://127.0.0.1:{port}{path}"
-            self.main = self.client()
+            self.main = self.client(timeout)
             info = self.main.conn.call("Browser.getVersion", timeout=timeout)
         except Exception as exc:
             gone = False
@@ -731,7 +1162,7 @@ class Browser:
                     gone = True
                 except subprocess.TimeoutExpired:
                     pass
-            err = render_png.exited(self.executable, self.proc, profile) if gone else None
+            err = exited(self.executable, self.proc, profile) if gone else None
             self._shutdown()
             if err:
                 raise BrowserExited(str(err)) from exc
@@ -744,17 +1175,22 @@ class Browser:
         to_chrome_r, to_chrome_w = os.pipe()
         from_chrome_r, from_chrome_w = os.pipe()
 
-        def fds():  # in the child: our pipe ends become fds 3 (commands in) and 4 (replies out)
+        def fds():  # in the child: our pipe ends become fds 3 and 4 (thread context: dup/dup2 only, see spawn)
             a, b = os.dup(to_chrome_r), os.dup(from_chrome_w)
             os.dup2(a, 3)
             os.dup2(b, 4)
             os.set_inheritable(3, True)
             os.set_inheritable(4, True)
 
-        cmd = [self.executable, *SWITCHES, *extra, f"--user-data-dir={profile}", "--remote-debugging-pipe",
+        cmd = [self.executable, *self._switches(), *extra, f"--user-data-dir={profile}", "--remote-debugging-pipe",
                "--no-startup-window"]
         try:
-            self.proc = render_png.spawn(cmd, profile, preexec_fn=fds, close_fds=False)
+            # POSIX, its own session: a signal to our process group (systemd, a harness killing the tree, Ctrl+C in a
+            # terminal) does not stop the browser behind close(), whose helpers would still be writing the profile
+            # after close() removed it. It still ends with us: Chrome exits when its pipe closes, even on SIGKILL.
+            # (The websocket transport stays in our group: nothing would end it if we were killed.)
+            self.proc = spawn(cmd, profile, preexec_fn=fds, close_fds=False, env=browser_env(self.socket_dir),
+                              start_new_session=os.name == "posix")
         except BaseException:
             for fd in (to_chrome_w, from_chrome_r):
                 os.close(fd)
@@ -770,7 +1206,7 @@ class Browser:
         deadline = time.monotonic() + min(timeout, 30)
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise render_png.exited(self.executable, self.proc, profile)
+                raise exited(self.executable, self.proc, profile)
             try:
                 with open(port_file, encoding="utf-8", errors="replace") as fh:
                     lines = fh.read().split()
@@ -786,13 +1222,19 @@ class Browser:
         with self.lock:
             return {t for t, c in self.created.items() if c is not client}
 
-    def client(self):
+    def client(self, timeout=60):
         """A new client. Over the pipe there is exactly one; use another Browser for parallel work."""
         if self.pipe and self.clients:
             raise CDPError("a pipe-driven browser has a single client")
-        c = Client(self)
+        c = Client(self, timeout)
         self.clients.append(c)
         return c
+
+    def alive(self):
+        """The process runs and its DevTools connection still works. Both: on Windows poll() can report a killed
+        browser as running for a moment after its socket was reset."""
+        return (self.proc is not None and self.proc.poll() is None and self.main is not None
+                and not getattr(self.main.conn.ws, "closed", False))
 
     def new_page(self, **opts):
         return self.main.new_page(**opts)
@@ -813,22 +1255,41 @@ class Browser:
         if self._transport is not None:
             self._transport.close()
             self._transport = None
-        proc, self.proc = self.proc, None
+        proc = self.proc  # forgotten only once stopped: a close cut short here is finished by the next one
         if proc is not None and proc.poll() is None:
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 pass
-            render_png._stop(proc)
+            _stop(proc)
+        self.proc = None
 
     def close(self):
+        """Stop the browser and remove its profile and socket folders. The browser stays in the process's open list
+        until this is done, so a close cut short is done again by the atexit hook (close_open)."""
         self._shutdown()
-        import shutil
+        if self.socket_dir:
+            shutil.rmtree(self.socket_dir, ignore_errors=True)
         for _ in range(10):
             shutil.rmtree(self._tmp, ignore_errors=True)
             if not os.path.exists(self._tmp):
                 break
             time.sleep(0.3)
+        with _OPEN_LOCK:
+            _OPEN.discard(self)
+
+
+_OPEN = set()  # every Browser started in this process whose close() has not finished
+_OPEN_LOCK = threading.Lock()
+
+
+def close_open():
+    """Close every browser still open (atexit): the site tool's, or any whose close a second signal cut short."""
+    with _OPEN_LOCK:
+        left = list(_OPEN)
+    for b in left:
+        with contextlib.suppress(Exception):
+            b.close()
 
 
 class Client:
@@ -841,13 +1302,14 @@ class Client:
     has let it go. So a client must keep reading its socket while other clients work (`idle`), or be closed
     (`close`): a client nobody pumps stalls every later page of the other clients (page.goto times out)."""
 
-    def __init__(self, browser):
+    def __init__(self, browser, timeout=60):
         self.browser = browser
         self.conn = Connection(browser._transport if browser.pipe else browser.ws_url)
         self.attached = {}   # target id -> session id
         self.mine = set()    # target ids this client created
         self.conn.on("Target.attachedToTarget", self._on_attached)
-        self.conn.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True})
+        self.conn.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True},
+                       timeout=timeout)
 
     def _on_attached(self, p, _session):
         info, sid = p.get("targetInfo") or {}, p.get("sessionId")
@@ -877,7 +1339,12 @@ class Client:
 
     def new_page(self, viewport=(1280, 720), device_scale_factor=1, mobile=False, has_touch=False, user_agent=None,
                  color_scheme="light", reduced_motion="reduce", locale="en-US", bypass_csp=True,
-                 ignore_https_errors=False, context=True):
+                 ignore_https_errors=False, context=True, plain=False):
+        """A page in its own browser context (unless context=False), set up before its first document. A plain page
+        (the render path) also gets its own window and emulates only the viewport, the device scale, mobile and a
+        given color_scheme (None: none): no locale, font families, CSP bypass, reduced motion or user agent, and no
+        network or frame tracking (goto, wait_for_load_state and screenshot are for site pages; a plain page has
+        eval and call, and records each loader id whose load event fired in `_loads`: render_png's page steps)."""
         ctx = None
         if context:
             ctx = self.conn.call("Target.createBrowserContext", {"disposeOnDetach": True})["browserContextId"]
@@ -886,32 +1353,249 @@ class Client:
         page = Page(self, ctx, dict(viewport=viewport, device_scale_factor=device_scale_factor, mobile=mobile,
                                     has_touch=has_touch, user_agent=user_agent, color_scheme=color_scheme,
                                     reduced_motion=reduced_motion, locale=locale, bypass_csp=bypass_csp,
-                                    ignore_https_errors=ignore_https_errors))
+                                    ignore_https_errors=ignore_https_errors, plain=bool(plain)))
         params = {"url": "about:blank"}
         if ctx:
             params["browserContextId"] = ctx
-        with self.browser.lock:
-            tid = self.conn.call("Target.createTarget", params)["targetId"]
-            self.mine.add(tid)
-            self.browser.created[tid] = self
-        page.target_id = tid
-        if not self.conn.wait(lambda: tid in self.attached, 30):
-            raise CDPError("the new page did not attach")
-        page._attach(self.attached.pop(tid))
-        page._initialize()
+        if plain:
+            params["newWindow"] = True
+        try:
+            with self.browser.lock:
+                tid = self.conn.call("Target.createTarget", params)["targetId"]
+                self.mine.add(tid)
+                self.browser.created[tid] = self
+            page.target_id = tid
+            if not self.conn.wait(lambda: tid in self.attached, 30):
+                raise CDPError("the new page did not attach")
+            page._attach(self.attached.pop(tid))
+            page._initialize()
+        except Exception:  # a crash, an error reply, a time-out: no caller gets this page to close, so close it here
+            with contextlib.suppress(Exception):
+                page.close()
+            tid = getattr(page, "target_id", None)
+            self.mine.discard(tid)
+            with self.browser.lock:
+                self.browser.created.pop(tid, None)
+            raise
         return page
 
 
-def launch(executable=None):
-    """Launch the first browser that starts: `executable`, else browser_candidates(). Returns (Browser or None,
-    [error per browser tried])."""
-    errors = []
-    for exe in ([executable] if executable else browser_candidates()):
+def launch(executable=None, profile="site", timeout=60):
+    """Launch the first browser that starts with `profile` (PROFILES): `executable` alone, else candidates() in order
+    (first_that_starts). Returns (Browser or None, [error line per browser that did not start])."""
+    browser, _exe, errors = first_that_starts(lambda exe: Browser(exe, timeout, profile=profile), executable)
+    return browser, errors
+
+
+def check(executable=None, timeout=20):
+    """Really start the browser (render profile), open a plain about:blank page and close it: the `check` command.
+    `executable` alone, else each candidate in order until one works. Returns {"browser", "ok", "no_sandbox",
+    "seconds", "error", "tried": [{"browser", "ok", "error"}]}: "browser" is the first that works, else the first
+    tried; "seconds" its start; "tried" every candidate in order."""
+    cands = [executable] if executable else candidates()
+    out = {"browser": cands[0] if cands else None, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": None,
+           "tried": []}
+    if not cands:
+        out["error"] = no_browser()
+        return out
+    took = [0.0]
+
+    def one(exe):
+        t0 = time.monotonic()
+        b = Browser(exe, timeout, profile="render")
         try:
-            return Browser(exe), errors
-        except (CDPError, render_png.StartupExit, OSError, ValueError, KeyError) as exc:
-            errors.append(f"{exe}: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}")
-    return None, errors
+            href = b.new_page(viewport=(800, 600), color_scheme=None, plain=True).eval("location.href", timeout)
+            if href != "about:blank":
+                raise RuntimeError(f"the start page is {href!r}, not about:blank")
+        finally:
+            b.close()
+        took[0] = time.monotonic() - t0
+        return b.no_sandbox
+
+    no_sandbox, exe, errors = first_that_starts(one, cands=cands)
+    for c, line in zip(cands, errors):  # errors come in candidate order, all before the one that started
+        reason = line[len(c) + 2:] if line.startswith(c + ": ") else line
+        out["tried"].append({"browser": c, "ok": False, "error": reason})
+    if exe:
+        out.update(browser=exe, ok=True, no_sandbox=no_sandbox, seconds=round(took[0], 1))
+        out["tried"].append({"browser": exe, "ok": True, "error": None})
+    else:
+        out["error"] = out["tried"][0]["error"] if out["tried"] else no_browser()
+    return out
+
+
+# ----------------------------------------------------------------------------- the render session
+
+class RenderSession:
+    """The process's render-profile browser (session()). Callers take `lock` and draw in page(): a plain page in its
+    own browser context and window, closed with its context afterwards, so nothing one page loaded is seen by the
+    next. `restarted`: this browser replaced one that died (it is not replaced a second time)."""
+
+    def __init__(self, browser, restarted=False):
+        self.browser = browser
+        self.restarted = restarted
+        self.lock = threading.RLock()
+
+    @property
+    def executable(self):
+        return self.browser.executable
+
+    def alive(self):
+        """Browser.alive() of this session's browser."""
+        return self.browser.alive()
+
+    @contextlib.contextmanager
+    def page(self, width, height, scale=1.0, mobile=False, color_scheme=None):
+        """A plain width x height page (x scale); its target and browser context are closed on exit. CDPError when
+        this session's browser is gone (closed or replaced while the caller waited on `lock`): the caller's next
+        attempt calls session() again and gets the replacement."""
+        b = self.browser
+        if b.main is None or not self.alive():
+            raise CDPError(f"the render session's browser is gone ({self.executable})")
+        p = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
+                       color_scheme=color_scheme, plain=True)
+        try:
+            yield p
+            self.restarted = False  # a good page: a later death may be restarted again (long-lived processes)
+        finally:
+            p.close()
+            p.client.mine.discard(p.target_id)
+            with b.lock:
+                b.created.pop(p.target_id, None)
+
+    def close(self, wait=30):
+        """Close the browser, after the caller in `lock` (if any) is done or `wait` seconds have passed."""
+        got = self.lock.acquire(timeout=wait)
+        try:
+            self.browser.close()
+        finally:
+            if got:
+                self.lock.release()
+
+
+_SESSION = None  # the live RenderSession of this process
+_SESSION_LOCK = threading.Lock()  # held by session(), close_sessions() and a prestart() while it starts and warms
+_CANCEL = threading.Event()  # set by close_sessions() while it waits: a prestart() in progress stops at its next step
+WARM_SIZE = (64, 64)  # the blank page prestart() screenshots
+
+
+def session_off():
+    """BRAND_IDENTITY_SESSION=off: a browser per call instead of the process's render session (diagnosis)."""
+    return os.environ.get("BRAND_IDENTITY_SESSION", "").strip().lower() == "off"
+
+
+def session(executable=None):
+    """The render session of this process, started on first use (render profile; `executable` alone, else the first
+    candidate that starts). The candidates are read again on every call: none raises RuntimeError(no_browser()); a
+    live session whose browser is no longer listed is closed and replaced. A browser that died is started again once
+    (the same executable); when the replacement dies too before it drew a page, CDPError until close_sessions().
+    Waits for a prestart() in progress."""
+    with _SESSION_LOCK:
+        return _session(executable)
+
+
+class _Cancelled(Exception):
+    """close_sessions() asked a prestart() to stop (not a RuntimeError: first_that_starts does not go on with it)."""
+
+
+def _start_render(exe):
+    """A render-profile Browser for the session."""
+    return Browser(exe, profile="render")
+
+
+def _start_unless_cancelled(exe):
+    """prestart()'s _start_render: _Cancelled first when close_sessions() is waiting."""
+    if _CANCEL.is_set():
+        raise _Cancelled
+    return _start_render(exe)
+
+
+def _session(executable, start=_start_render):
+    """session() with _SESSION_LOCK held. A session is forgotten only after it is closed (an interrupted close is
+    finished by the next call or by atexit)."""
+    global _SESSION
+    cands = [executable] if executable else candidates()
+    live = _SESSION
+    if live is not None and os.path.realpath(live.executable) not in {os.path.realpath(c) for c in cands}:
+        live.close()
+        _SESSION = live = None
+    if not cands:
+        raise RuntimeError(no_browser())
+    if live is not None:
+        if live.alive():
+            return live
+        if live.restarted:
+            raise CDPError(f"the render browser died again ({live.executable}); it is not started a third time")
+        live.close()
+        _SESSION = None
+        cands = [live.executable]
+    browser, _exe, errors = first_that_starts(start, cands=cands)
+    if browser is None:
+        raise RuntimeError("no browser started: " + "; ".join(errors))
+    _SESSION = RenderSession(browser, restarted=live is not None)
+    return _SESSION
+
+
+def reopen_session(executable):
+    """Close the render session and start its browser (`executable`) again: a page of it crashed (TargetCrashed), and
+    the second attempt draws with the same browser in a fresh process. Nothing when the session is gone or runs
+    another browser. RuntimeError when the browser does not start again."""
+    global _SESSION
+    with _SESSION_LOCK:
+        live = _SESSION
+        if live is None or os.path.realpath(live.executable) != os.path.realpath(executable):
+            return
+        live.close()
+        _SESSION = None
+        browser, _exe, errors = first_that_starts(_start_render, cands=[live.executable])
+        if browser is None:
+            raise RuntimeError("no browser started: " + "; ".join(errors))
+        _SESSION = RenderSession(browser, restarted=live.restarted)
+
+
+def prestart(executable=None):
+    """Start the render session in the background and warm it with a screenshot of a blank page (a fresh browser's
+    first screenshot is the slow one), so it is ready when the first render comes. The thread holds the session
+    lock until it is done: the next session() waits for it. A failure is silent; the next session() tries again and
+    gives the error (a candidate that exited during start-up is not started again in this process).
+    Nothing with BRAND_IDENTITY_SESSION=off."""
+    if session_off():
+        return
+    holding = threading.Event()
+
+    def warm():
+        with _SESSION_LOCK:
+            holding.set()
+            try:
+                s = _session(executable, _start_unless_cancelled)  # a waiting close_sessions() ends the walk
+                if _CANCEL.is_set():
+                    return  # and the warm-up screenshot
+                with s.lock, s.page(*WARM_SIZE) as p:
+                    p.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, 30)
+            except Exception:  # noqa: BLE001 - silent by design: the next session() reports (_Cancelled too)
+                pass
+    threading.Thread(target=warm, name="browserlib-prestart", daemon=True).start()
+    holding.wait()
+
+
+def close_sessions():
+    """Close the render session, if any (end of a command, atexit; again is a no-op). Waits for a prestart() in
+    progress. The session is forgotten only once it is closed, so a close cut short (a second Ctrl+C) is done again
+    at atexit. A prestart() in progress stops at its next candidate or before its warm-up screenshot; the one
+    browser it is starting is waited for."""
+    global _SESSION
+    _CANCEL.set()
+    try:
+        with _SESSION_LOCK:
+            if _SESSION is not None:
+                _SESSION.close()
+                _SESSION = None
+    finally:
+        _CANCEL.clear()
+
+
+atexit.register(close_open)  # registered first, so it runs after close_sessions (atexit is last-in, first-out)
+atexit.register(close_sessions)
 
 
 # ----------------------------------------------------------------------------- frames and network idle
@@ -1003,12 +1687,19 @@ class Page:
         self.media = {"color_scheme": opts["color_scheme"], "reduced_motion": opts["reduced_motion"]}
         self.lifecycle_log = []      # last main-frame lifecycle events as (loader id prefix, name), for diagnosis
         self.closed = False
+        self.plain = bool(opts.get("plain"))  # Client.new_page(plain=True): the render path's page
 
     # -- set-up (Playwright FrameSession._initialize)
     def _attach(self, session):
         self.session = session
         self.sessions[session] = "page"
-        self._listen(session)
+        self.conn.on("Inspector.targetCrashed", lambda _p, s: self.conn.crashed.add(s), session)
+        if self.plain:
+            self._loads = set()  # loader ids whose load event fired
+            self.conn.on("Page.lifecycleEvent",
+                         lambda p, _s: p.get("name") == "load" and self._loads.add(p.get("loaderId")), session)
+        else:
+            self._listen(session)
 
     def _listen(self, s):
         on = self.conn.on
@@ -1069,8 +1760,12 @@ class Page:
         calls.append(("Emulation.setEmulatedMedia", self._media_params()))
         calls.append(("Runtime.runIfWaitingForDebugger", {}))
         ids = [(m, c.send(m, p, s)) for m, p in calls]
-        for m, i in ids:
-            c.wait(lambda: i in c.replies, 30)
+        for k, (m, i) in enumerate(ids):
+            c.wait(lambda: i in c.replies or s in c.crashed, 30)
+            if s in c.crashed:  # a page that crashes while it is set up (issue #8): no reply comes, stop at once
+                for _m, j in ids[k:]:  # the replies before this one were already taken
+                    c.abandon(j)
+                c.check_crashed(s, m)
             msg = c.replies.pop(i, {})
             if m == "Page.getFrameTree" and "result" in msg:
                 self._frame_tree(msg["result"]["frameTree"], s)
@@ -1091,8 +1786,37 @@ class Page:
             {"name": "forced-colors", "value": "none"}, {"name": "prefers-contrast", "value": "no-preference"}]}
 
     def _initialize(self):
+        if self.plain:
+            self._setup_plain()
+            return
         win = self.conn.try_call("Browser.getWindowForTarget", session=self.session) or {}
         self._setup_frame_session(self.session, True, win.get("windowId"))
+
+    def _setup_plain(self):
+        """A plain page: the device metrics and a given prefers-color-scheme, then let it run."""
+        o = self.opts
+        w, h = o["viewport"]
+        calls = [("Page.enable", {}), ("Page.setLifecycleEventsEnabled", {"enabled": True}),
+                 ("Emulation.setDeviceMetricsOverride", {"width": w, "height": h,
+                                                         "deviceScaleFactor": o["device_scale_factor"],
+                                                         "mobile": bool(o["mobile"])})]
+        if o["color_scheme"]:
+            calls.append(("Emulation.setEmulatedMedia",
+                          {"features": [{"name": "prefers-color-scheme", "value": o["color_scheme"]}]}))
+        calls.append(("Runtime.runIfWaitingForDebugger", {}))
+        for method, params in calls:
+            self.call(method, params, 30)
+
+    # -- plain pages (the render path): raw protocol calls on the page's session
+    def call(self, method, params=None, timeout=60):
+        """A protocol call on this page's session."""
+        return self.conn.call(method, params, self.session, timeout)
+
+    def eval(self, expression, timeout=30):
+        """Runtime.evaluate of an expression in the main frame, promises awaited; its value (None when it threw)."""
+        r = self.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True},
+                      timeout)
+        return r.get("result", {}).get("value")
 
     def _frame_tree(self, tree, session):
         fr = tree.get("frame") or {}
@@ -1325,16 +2049,19 @@ class Page:
         try:
             r = self.conn.call("Page.navigate", {"url": url, "frameId": main.id,
                                                  "referrerPolicy": "unsafeUrl"}, self.session, timeout)
+        except TargetCrashed:
+            raise
         except CDPError as exc:
             if "timed out" in str(exc):
                 raise self._timeout(timed_out, "no reply to Page.navigate", None) from None
             raise NavigationError(f"page.goto: {exc}") from None
+        # a crash is not a navigation error: call() raises TargetCrashed when the crash came with the reply
         if r.get("errorText"):
             raise NavigationError(f"page.goto: {r['errorText']} at {url}")
         loader = r.get("loaderId")
         if loader:  # the first new document decides (Playwright: else "interrupted by another navigation")
-            ok = self.conn.wait(lambda: main.document != before or loader in self.failures,
-                                max(0.0, deadline - time.monotonic()))
+            ok = self._wait(lambda: main.document != before or loader in self.failures,
+                            max(0.0, deadline - time.monotonic()), "page.goto")
             if not ok:
                 raise self._timeout(timed_out, "the new document never committed", loader)
             if main.document == before and loader in self.failures:
@@ -1342,8 +2069,8 @@ class Page:
             if main.document != loader:
                 raise NavigationError(f'page.goto: Navigation to "{url}" is interrupted by another navigation '
                                       f'(navigation-interrupted)', code="navigation-interrupted", page_url=main.url)
-        if not self.conn.wait(lambda: "domcontentloaded" in self.main_frame.fired,
-                              max(0.0, deadline - time.monotonic())):
+        if not self._wait(lambda: "domcontentloaded" in self.main_frame.fired,
+                          max(0.0, deadline - time.monotonic()), "page.goto"):
             raise self._timeout(timed_out, "committed, no DOMContentLoaded", loader)
         resp = self.responses.get(loader) if loader else None
         return dict(resp) if resp else None
@@ -1370,7 +2097,14 @@ class Page:
 
     def wait_for_load_state(self, state, timeout):
         key = {"networkidle": "networkidle", "load": "load", "domcontentloaded": "domcontentloaded"}[state]
-        return self.conn.wait(lambda: self.main_frame is not None and key in self.main_frame.fired, timeout)
+        return self._wait(lambda: self.main_frame is not None and key in self.main_frame.fired, timeout,
+                          "page.waitForLoadState")
+
+    def _wait(self, predicate, timeout, what):
+        """conn.wait(predicate, timeout), cut short by TargetCrashed when this page crashes meanwhile."""
+        ok = self.conn.wait(lambda: predicate() or self.session in self.conn.crashed, timeout)
+        self.conn.check_crashed(self.session, what)
+        return ok
 
     def wait_for_timeout(self, ms):
         self.conn.sleep(ms / 1000)
@@ -1437,9 +2171,43 @@ class Page:
         self.evaluate_in_all_frames("() => window.__pwCleanupScreenshot && window.__pwCleanupScreenshot()")
 
     def _capture(self, clip, beyond):
-        r = self.conn.call("Page.captureScreenshot", {"format": "png", "clip": clip, "captureBeyondViewport": beyond},
-                           self.session, 120)
+        """Page.captureScreenshot of `clip`. 'Unable to capture screenshot' is tried once more (a note on stderr); a
+        second one is a CDPError naming the target's state. A capture whose page crashed meanwhile is TargetCrashed
+        (Connection.crash_after), not tried again here: the site command's crash retry takes it."""
+        params = {"format": "png", "clip": clip, "captureBeyondViewport": beyond}
+        try:
+            r = self.conn.call("Page.captureScreenshot", params, self.session, 120)
+        except TargetCrashed:
+            raise
+        except CDPError as exc:
+            if UNABLE_TO_CAPTURE not in str(exc):
+                raise
+            print("note: the browser could not capture a screenshot; retried once", file=sys.stderr)
+            try:
+                r = self.conn.call("Page.captureScreenshot", params, self.session, 120)
+            except TargetCrashed:
+                raise
+            except CDPError as again:
+                if UNABLE_TO_CAPTURE not in str(again):
+                    raise
+                raise CDPError(f"{again} (twice); {self._target_state(params)}") from None
         return base64.b64decode(r["data"])
+
+    def _target_state(self, params):
+        """One line on the page target when a capture failed twice: its URL and attachment, the document's visibility
+        and focus, its content size and the clip asked for (each part best effort)."""
+        info = (self.conn.try_call("Target.getTargetInfo", {"targetId": self.target_id}, timeout=5) or {}).get(
+            "targetInfo") or {}
+        doc = self.conn.try_call("Runtime.evaluate", {
+            "expression": "({v: document.visibilityState, f: document.hasFocus()})", "returnByValue": True},
+            self.session, 5) or {}
+        doc = (doc.get("result") or {}).get("value") or {}
+        size = (self.conn.try_call("Page.getLayoutMetrics", session=self.session, timeout=5) or {}).get(
+            "cssContentSize") or {}
+        return (f"target: {info.get('type', '?')} {info.get('url', '?')}, attached {info.get('attached', '?')}, "
+                f"visibility {doc.get('v', '?')}, focus {doc.get('f', '?')}, "
+                f"content {size.get('width', '?')}x{size.get('height', '?')}, clip {params['clip']}, "
+                f"captureBeyondViewport {params['captureBeyondViewport']}")
 
     def screenshot(self, path, full_page=False, clip=None, animations="disabled"):
         """page.screenshot({path, fullPage, clip, animations, caret: 'hide'})."""
@@ -1510,6 +2278,7 @@ class Page:
         self.closed = True
         for s in list(self.sessions):
             self.conn.off_session(s)
+            self.conn.crashed.discard(s)
         if self.context:
             self.conn.try_call("Target.disposeBrowserContext", {"browserContextId": self.context}, timeout=30)
         elif self.target_id:

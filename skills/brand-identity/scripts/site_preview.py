@@ -38,13 +38,14 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import sigterm  # noqa: E402
+import browserlib  # noqa: E402
 import render_png  # noqa: E402
 
 try:
@@ -158,7 +159,7 @@ def site_problems():
     if not os.path.isfile(SITE_TOOL) or not os.path.isfile(os.path.join(SITE_DIR, "site_engine.js")):
         probs.append(f"the live-site tool is missing ({SITE_TOOL}); reinstall the skill")
     if not render_png.find_browser():
-        probs.append(render_png.NO_BROWSER)
+        probs.append(browserlib.no_browser())
     return probs
 
 
@@ -176,8 +177,9 @@ def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
     if proc.returncode == 6:
         fail(CERT_HINT, 6)
     if proc.returncode != 0:
-        fail(f"site_palette.py {args[0]} failed (exit {proc.returncode}). If the site cannot be read headless, "
-             f"fall back to mocks: {MOCK_FALLBACK}", 3 if proc.returncode in (3, 4) else 1)
+        fail(f"site_palette.py {args[0]} failed (exit {proc.returncode}); its error line above says why and what to "
+             f"do. If the site cannot be read headless, fall back to mocks: {MOCK_FALLBACK}",
+             3 if proc.returncode in (3, 4) else 1)
     missing = [f for f in expect if not os.path.isfile(f)]
     if not out or missing:
         fail(f"site_palette.py {args[0]} exited 0 but produced " + (f"no {', '.join(missing)}" if missing else
@@ -186,6 +188,27 @@ def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
         return json.loads(out)
     except json.JSONDecodeError:
         fail(f"site_palette.py {args[0]} printed something that is not JSON: {out[:200]}")
+
+
+END_GRACE = 5  # seconds a child interrupted with its parent (Ctrl+C) gets to end by itself
+
+
+def _end(proc, grace=0):
+    """Stop a child: after `grace` seconds for it to end by itself, terminate (its SIGTERM handler closes its
+    browser; on Windows terminate is a hard kill), after 5 s more kill."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
 
 
 def _relay(args, timeout):
@@ -204,8 +227,13 @@ def _relay(args, timeout):
     try:
         for raw in proc.stderr:
             print(tool_line(raw.decode("utf-8", errors="replace").rstrip("\r\n")), file=err, flush=True)
+            sigterm.check()  # a SIGTERM whose SystemExit was swallowed ends the child here, not when it is done
         proc.wait()
         reader.join()
+    except BaseException as exc:  # Ctrl+C, SIGTERM (SystemExit), a broken stream: the child and its browser go too
+        # Ctrl+C reached the child too: give it time to close its browser before terminate (a hard kill on Windows)
+        _end(proc, END_GRACE if isinstance(exc, KeyboardInterrupt) else 0)
+        raise
     finally:
         timer.cancel()
         proc.stdout.close()
@@ -359,9 +387,8 @@ def mock_preview(a):
     if missing:
         have = sorted(f[:-5] for f in os.listdir(TEMPLATE_DIR) if f.endswith(".html")) if os.path.isdir(TEMPLATE_DIR) else []
         fail(f"mock template(s) not found: {', '.join(missing)} in {TEMPLATE_DIR} (available: {', '.join(have) or 'none'})", 2)
-    browser = render_png.find_browser()
-    if not browser:
-        fail(render_png.NO_BROWSER, 3)
+    if not render_png.find_browser():
+        fail(browserlib.no_browser(), 3)
     logo = read_logo(a.logo)
     copy = load_copy(a.copy)
     kraft = next((g["hex"] for g in a.grounds if g["name"].lower() == "kraft"), None)
@@ -408,25 +435,34 @@ def mock_preview(a):
                         "palette": os.path.abspath(path), "roles": {th: pal["modes"][th] for th in a.themes},
                         "shots": shots})
 
-    def run(job):
-        page, png, spec = job
-        render_png.screenshot_html(page, png, spec["width"], spec["height"], spec["scale"], mobile=spec["mobile"],
-                                   browser=browser)
-        return png
-
-    log(f"mock: rendering {len(jobs)} screenshots with {browser}")
-    errors = []
-    with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 2))) as ex:
-        futs = [ex.submit(run, j) for j in jobs]
-        for f, j in zip(futs, jobs):
-            try:
-                f.result()
-            except Exception as exc:  # keep going; report all failures at the end
-                errors.append(f"{os.path.basename(j[1])}: {exc}")
+    errors, used = [], set()
+    for j, result, exc in _draw_all(_shot, jobs):  # keep going; report all failures at the end
+        if exc is None:
+            used.add(result[2])
+        else:
+            errors.append(f"{os.path.basename(j[1])}: {exc}")
+    if used:
+        log(f"mock: rendered {len(jobs) - len(errors)} screenshots with {', '.join(sorted(used))}")
     if errors:
         fail("some mock renders failed:\n  " + "\n  ".join(errors))
     return {"source": "mock", "url": None, "templates": templates, "brandName": a.brand_name, "tagline": a.tagline,
             "columns": columns}
+
+
+def _shot(job):
+    """render_png.screenshot_html's arguments for a mock screen job (page, png, VIEWS spec)."""
+    page, png, spec = job
+    return dict(html_path=page, png_path=png, width=spec["width"], height=spec["height"], scale=spec["scale"],
+                mobile=spec["mobile"])
+
+
+def _draw_all(shot, jobs):
+    """Screenshot every job, render_png.BATCH pages at a time together in the render session
+    (render_png.screenshot_many; shot(job) gives the job's screenshot_html arguments). Returns [(job, (width, height,
+    browser) or None, exception or None)] in job order. An interrupt (Ctrl+C, SIGTERM's SystemExit) leaves the
+    screenshots not started yet undrawn: it is not caught."""
+    return [(j, None, r) if isinstance(r, Exception) else (j, r, None)
+            for j, r in zip(jobs, render_png.screenshot_many([shot(j) for j in jobs]))]
 
 
 # ----------------------------------------------------------------------------- live-site path
@@ -1130,9 +1166,8 @@ def _apply_live(args, work, url, dirs):
 
 def _apply_mock(args, work, templates, dirs):
     out = os.path.join(work, "site")
-    browser = render_png.find_browser()
-    if not browser:
-        fail(render_png.NO_BROWSER, 3)
+    if not render_png.find_browser():
+        fail(browserlib.no_browser(), 3)
     missing = [t for t in templates if not os.path.isfile(os.path.join(TEMPLATE_DIR, f"{t}.html"))]
     if missing:
         fail(f"mock template(s) not found: {', '.join(missing)} (available: {', '.join(TEMPLATES)})", 2)
@@ -1178,18 +1213,7 @@ def _apply_mock(args, work, templates, dirs):
                      "layoutStress": None, "fontsLoaded": None, "logo": logo_mode or ("symbol" if logo else None),
                      "notes": notes, "findings": []}
 
-    def run(job):
-        page, png, spec = job
-        render_png.screenshot_html(page, png, spec["width"], spec["height"], spec["scale"], mobile=spec["mobile"],
-                                   browser=browser)
-
-    errors = []
-    with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 2))) as ex:
-        for fut, job in [(ex.submit(run, j), j) for j in jobs]:
-            try:
-                fut.result()
-            except Exception as exc:  # report every failed render
-                errors.append(f"{os.path.basename(job[1])}: {exc}")
+    errors = [f"{os.path.basename(job[1])}: {exc}" for job, _r, exc in _draw_all(_shot, jobs) if exc is not None]
     if errors:
         fail("some mock renders failed:\n  " + "\n  ".join(errors))
     return {"source": "mock", "templates": list(templates), "sets": sets}
@@ -1321,7 +1345,11 @@ def site_check():
 
 def check():
     probs = site_problems()
-    browser = render_png.find_browser()
+    started = browserlib.check() if render_png.find_browser() else None  # the candidate that really starts
+    browser = started["browser"] if started and started["ok"] else None
+    if started and not started["ok"]:
+        probs.append("no candidate browser starts: " + "; ".join(f"{t['browser']}: {t['error']}"
+                                                                  for t in started["tried"]))
     sc = site_check() if not probs else None
     if sc is not None and not sc.get("ok"):
         st = sc.get("selfTest") or {}
@@ -1413,4 +1441,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

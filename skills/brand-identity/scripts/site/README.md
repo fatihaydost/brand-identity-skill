@@ -6,7 +6,7 @@
 
 `site_engine.js` (this folder) holds the measuring and recolouring JavaScript: page functions that run inside the
 site's page (`pageExtract`, `pageRecolor`, `pageFontSwap`, `pageLogoSwap`, ...) and pure functions (`buildRoles`,
-`layoutStress`, ...) that run in a blank engine page of the same browser. `../cdplib.py` drives the browser over the
+`layoutStress`, ...) that run in a blank engine page of the same browser. `../browserlib.py` drives the browser over the
 Chrome DevTools protocol (standard library only; pipe transport on Linux and macOS, websocket on Windows).
 
 `apply --identity sets/X/identity.json` puts a whole identity set on the site: palette colours, the set's display and
@@ -15,6 +15,7 @@ measured in the page), and the header logo (`logo/build/full-color.svg`, cropped
 logo box +10%). `apply.json` records `layoutStress`: elements that overflow or gain lines after the swap. Kept or
 absent components stay as the site has them.
 
-Needs Python and a Chromium-based browser only: `BRAND_IDENTITY_BROWSER` (or `CHROMIUM_PATH`), the Playwright cache
-(`~/.cache/ms-playwright`), or an installed Chrome / Chromium / Edge / Brave. `python3 site_palette.py check` runs a
+Needs Python and a Chromium-based browser only, the same one the cards use (`browserlib.candidates()`):
+`BRAND_IDENTITY_BROWSER` (only the browsers it names), else `CHROMIUM_PATH`, an installed Chrome / Chromium / Edge,
+the Playwright cache (`~/.cache/ms-playwright`), or Brave. `python3 site_palette.py check` runs a
 self-test on `selftest.html`. No browser: preview on mock pages instead (`site_preview.py --mock landing,app ...`).

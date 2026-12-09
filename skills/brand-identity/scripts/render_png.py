@@ -3,10 +3,12 @@
 
 Used for mock-site previews and for the palette board. Works on Linux, macOS and Windows with any
 installed Chrome / Chromium / Edge / Brave, or a Chromium from the Playwright cache. No Node needed: the
-page is driven over the Chrome DevTools protocol (local websocket, stdlib only).
+page is driven over the Chrome DevTools protocol by browserlib (render profile, a plain page; a pipe on Linux and
+macOS, the local websocket on Windows or with BRAND_IDENTITY_CDP=websocket).
 
-Browser search order: $BRAND_IDENTITY_BROWSER or $CHROMIUM_PATH, Google Chrome, Chromium, Microsoft Edge,
-Playwright cache Chromium (any revision), Brave, Playwright headless shell.
+Browser search order (browserlib.candidates()): $BRAND_IDENTITY_BROWSER alone when set (one path, or several separated
+by os.pathsep), else $CHROMIUM_PATH, Google Chrome, Chromium, Microsoft Edge, Playwright cache Chromium (any
+revision), Brave, Playwright headless shell. The first that starts is used.
 
 Usage:
   python3 scripts/render_png.py page.html -o page.png                         # 1440x900 viewport
@@ -17,33 +19,39 @@ Usage:
   python3 scripts/render_png.py kit.html --pages kit/pages --pdf kit/guide.pdf --width 1920 --height 1080
 
 render(html, out, width, height, pdf=False, pages=False, probe=True) is the measured path used by the identity
-card, board and kit: one DevTools session that also reports FontFace states, each [data-role]'s computed font,
+card, board and kit: one page that also reports FontFace states, each [data-role]'s computed font,
 overflowing text, text contrast and [data-logo] heights, screenshots every `.page` element, prints a PDF and lists
 its embedded fonts (Type3 = a synthesised style or a variable font leaked through). screenshot_html(...) keeps its original behaviour.
+render_many(jobs) and screenshot_many(jobs) draw several pages together (BATCH at a time, each in its own window and
+browser context of the render session) with the same steps, and give each job its result or its own exception.
 
 Exit codes: 0 ok, 1 render failed, 2 bad arguments, 3 no browser found.
 """
 import argparse
 import base64
 import contextlib
-import glob
 import json
 import os
 import re
-import shutil
-import socket
-import struct
-import subprocess
 import sys
-import tempfile
 import time
-import urllib.request
-from pathlib import Path
 from urllib.parse import quote
 
 sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import browserlib  # noqa: E402
+import sigterm  # noqa: E402
+from browserlib import NO_BROWSER  # noqa: E402,F401  (render_png.NO_BROWSER stays a name for callers)
 
 MAX_HEIGHT = 16000
+BATCH = 4  # render_many / screenshot_many: at most this many pages are drawn together; the rest wait for the next batch
+
+
+class PageTooTall(RuntimeError):
+    """render(pages=True): a `.page` element taller than MAX_HEIGHT CSS px (not drawn; not tried a second time)."""
 
 
 def setup_console():
@@ -55,133 +63,14 @@ def setup_console():
             pass
 
 
-def _which_all(names):
-    out = []
-    for n in names:
-        p = shutil.which(n)
-        if p:
-            out.append(p)
-    return out
-
-
-def _playwright_roots():
-    roots = []
-    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
-    if env and env != "0":
-        roots.append(env)
-    home = Path.home()
-    if sys.platform == "darwin":
-        roots.append(str(home / "Library" / "Caches" / "ms-playwright"))
-    elif os.name == "nt":
-        roots.append(os.path.join(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")), "ms-playwright"))
-    else:
-        roots.append(os.path.join(os.environ.get("XDG_CACHE_HOME", str(home / ".cache")), "ms-playwright"))
-    return roots
-
-
-def _rev(path):
-    m = re.search(r"chromium(?:_headless_shell)?-(\d+)", path)
-    return int(m.group(1)) if m else 0
-
-
-def playwright_browsers(headless_shell=False):
-    """Chromium executables in the Playwright cache, newest revision first."""
-    if headless_shell:
-        pats = ["chromium_headless_shell-*/*/chrome-headless-shell", "chromium_headless_shell-*/*/chrome-headless-shell.exe",
-                "chromium_headless_shell-*/*/headless_shell", "chromium_headless_shell-*/*/headless_shell.exe"]
-    else:
-        pats = ["chromium-*/chrome-linux*/chrome", "chromium-*/chrome-win*/chrome.exe",
-                "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
-                "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"]
-    found = []
-    for root in _playwright_roots():
-        for pat in pats:
-            found.extend(glob.glob(os.path.join(root, pat)))
-    return sorted(set(found), key=_rev, reverse=True)
-
-
-def browser_hidden():
-    """True when BRAND_IDENTITY_BROWSER=none (any case): every browser search finds nothing (CI's browserless job)."""
-    return os.environ.get("BRAND_IDENTITY_BROWSER", "").strip().lower() == "none"
-
-
 def browser_candidates():
-    """All candidate executables in preference order (existing files only); none when browser_hidden()."""
-    if browser_hidden():
-        return []
-    c = []
-    for env in ("BRAND_IDENTITY_BROWSER", "CHROMIUM_PATH"):
-        if os.environ.get(env):
-            c.append(os.environ[env])
-    if sys.platform == "darwin":
-        apps = ["Google Chrome", "Chromium", "Microsoft Edge"]
-        c += [f"/Applications/{a}.app/Contents/MacOS/{a}" for a in apps]
-        c += [str(Path.home() / "Applications" / f"{a}.app" / "Contents" / "MacOS" / a) for a in apps]
-    elif os.name == "nt":
-        bases = [os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
-        for b in filter(None, bases):
-            c += [os.path.join(b, "Google", "Chrome", "Application", "chrome.exe"),
-                  os.path.join(b, "Chromium", "Application", "chrome.exe"),
-                  os.path.join(b, "Microsoft", "Edge", "Application", "msedge.exe")]
-    else:
-        c += _which_all(["google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
-                         "microsoft-edge", "microsoft-edge-stable"])
-    c += playwright_browsers()
-    if sys.platform == "darwin":
-        c.append("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
-    elif os.name == "nt":
-        for b in filter(None, [os.environ.get("PROGRAMFILES"), os.environ.get("LOCALAPPDATA")]):
-            c.append(os.path.join(b, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"))
-    else:
-        c += _which_all(["brave", "brave-browser"])
-    c += playwright_browsers(headless_shell=True)
-    seen, out = set(), []
-    for p in c:
-        if p and os.path.isfile(p):
-            real = os.path.realpath(p)
-            if real not in seen:
-                seen.add(real)
-                out.append(p)
-    return out
+    """All candidate executables in preference order (browserlib.candidates())."""
+    return browserlib.candidates()
 
 
 def find_browser():
     cands = browser_candidates()
     return cands[0] if cands else None
-
-
-NO_BROWSER = ("no Chromium-based browser found. Install Google Chrome or Chromium, or set "
-              "BRAND_IDENTITY_BROWSER=/path/to/chrome (a Playwright Chromium in ~/.cache/ms-playwright also works).")
-
-
-@contextlib.contextmanager
-def _tempdir():
-    """mkdtemp whose cleanup never raises (Windows can keep Chrome's profile files locked)."""
-    path = tempfile.mkdtemp(prefix="bi-render-")
-    try:
-        yield path
-    finally:
-        for _ in range(10):
-            shutil.rmtree(path, ignore_errors=True)
-            if not os.path.exists(path):
-                break
-            time.sleep(0.3)
-
-
-def _stop(proc):
-    """Stop the browser and its helper processes."""
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        # /T takes the renderer and GPU helpers down with the main process
-        kill = ["taskkill", "/F", "/T", "/PID", f"{proc.pid}"]
-        subprocess.run(kill, capture_output=True, check=False)
-    else:
-        proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
 
 
 def _file_url(path):
@@ -191,287 +80,59 @@ def _file_url(path):
     return "file://" + quote(p, safe="/:")
 
 
-# ----------------------------------------------------------------------------- minimal CDP client
-# The CLI --screenshot flag is unreliable on current Chrome builds (new headless can exit without
-# writing a file), so the page is driven over the DevTools protocol: one websocket, stdlib only.
+def _launch_render(browser, timeout):
+    """browserlib.launch(browser, profile="render"): `browser` alone, else the first candidate that starts."""
+    b, errors = browserlib.launch(browser, profile="render", timeout=timeout)
+    if not b:
+        raise RuntimeError("no browser started: " + "; ".join(errors))
+    return b
 
-class _WebSocket:
-    """Just enough RFC 6455 for a local DevTools connection (text frames, client masking)."""
 
-    def __init__(self, url, timeout):
-        m = re.match(r"ws://([^/:]+):(\d+)(/.*)", url)
-        if not m:
-            raise RuntimeError(f"unexpected DevTools URL: {url}")
-        host, port, path = m.group(1), int(m.group(2)), m.group(3)
-        self.sock = socket.create_connection((host, port), timeout=timeout)
-        key = base64.b64encode(os.urandom(16)).decode()
-        req = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-        self.sock.sendall(req.encode())
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise RuntimeError("DevTools closed the connection during the handshake")
-            head += chunk
-        if b" 101 " not in head.split(b"\r\n", 1)[0]:
-            raise RuntimeError("DevTools refused the websocket handshake")
-        self.buf = head.split(b"\r\n\r\n", 1)[1]
+@contextlib.contextmanager
+def _plain_pages(browser, timeout, views):
+    """Plain pages of the render session (browserlib.session(browser), its lock held), or of a browser of its own with
+    BRAND_IDENTITY_SESSION=off, one per view (width, height, scale, mobile, color_scheme), each in its own window and
+    browser context. Yields ([page, or the exception that kept it from opening], the browser's executable); the pages
+    (and the own browser) are closed on exit."""
+    with contextlib.ExitStack() as stack:
+        if browserlib.session_off():
+            b = _launch_render(browser, timeout)
+            stack.callback(b.close)
+            used = b.executable
 
-    def _recv_exact(self, n):
-        while len(self.buf) < n:
-            chunk = self.sock.recv(max(65536, n - len(self.buf)))
-            if not chunk:
-                raise RuntimeError("DevTools connection closed")
-            self.buf += chunk
-        out, self.buf = self.buf[:n], self.buf[n:]
-        return out
-
-    def send(self, text):
-        data = text.encode("utf-8")
-        n = len(data)
-        header = bytes([0x81])
-        if n < 126:
-            header += bytes([0x80 | n])
-        elif n < 65536:
-            header += bytes([0x80 | 126]) + struct.pack(">H", n)
+            def opened(width, height, scale, mobile, color_scheme):
+                page = b.new_page(viewport=(width, height), device_scale_factor=scale, mobile=bool(mobile),
+                                  color_scheme=color_scheme, plain=True)
+                stack.callback(page.close)
+                return page
         else:
-            header += bytes([0x80 | 127]) + struct.pack(">Q", n)
-        mask = os.urandom(4)
-        self.sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+            s = browserlib.session(browser)
+            stack.enter_context(s.lock)
+            used = s.executable
 
-    def recv(self):
-        parts = []
-        while True:
-            b1, b2 = self._recv_exact(2)
-            fin, opcode, n = b1 & 0x80, b1 & 0x0F, b2 & 0x7F
-            if n == 126:
-                n = struct.unpack(">H", self._recv_exact(2))[0]
-            elif n == 127:
-                n = struct.unpack(">Q", self._recv_exact(8))[0]
-            mask = self._recv_exact(4) if b2 & 0x80 else None
-            payload = self._recv_exact(n)
-            if mask:
-                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-            if opcode == 0x8:
-                raise RuntimeError("DevTools closed the connection")
-            if opcode == 0x9:  # ping -> ignore (Chrome does not require pong for short sessions)
-                continue
-            parts.append(payload)
-            if fin:
-                return b"".join(parts).decode("utf-8", errors="replace")
-
-    def close(self):
-        with contextlib.suppress(Exception):
-            self.sock.close()
-
-
-class _Page:
-    def __init__(self, ws_url, timeout):
-        self.ws = _WebSocket(ws_url, timeout)
-        self.next_id = 0
-        self.events = []
-
-    def call(self, method, params=None, timeout=60):
-        self.next_id += 1
-        mid = self.next_id
-        self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            msg = json.loads(self.ws.recv())
-            if msg.get("id") == mid:
-                if "error" in msg:
-                    raise RuntimeError(f"{method}: {msg['error'].get('message')}")
-                return msg.get("result", {})
-            if "method" in msg:
-                self.events.append(msg["method"])
-        raise RuntimeError(f"{method} timed out")
-
-    def wait_event(self, name, timeout):
-        if name in self.events:
-            return True
-        self.ws.sock.settimeout(timeout)
-        deadline = time.time() + timeout
-        try:
-            while time.time() < deadline:
-                msg = json.loads(self.ws.recv())
-                if msg.get("method") == name:
-                    return True
-        except (socket.timeout, OSError):
-            return False
-        return False
-
-    def eval(self, expr, timeout=30):
-        r = self.call("Runtime.evaluate", {"expression": expr, "awaitPromise": True, "returnByValue": True}, timeout)
-        return r.get("result", {}).get("value")
-
-
-def _is_shell(browser):
-    name = os.path.basename(browser).lower()
-    return "headless-shell" in name or "headless_shell" in name
-
-
-# ----------------------------------------------------------------------------- start-up (shared with cdplib.py)
-
-class StartupExit(RuntimeError):
-    """The browser process exited before its DevTools endpoint was ready."""
-
-
-_NO_SANDBOX = set()  # real paths of browsers that started only with --no-sandbox in this process
-
-# Localhost DevTools requests never go through a proxy: urlopen() follows HTTP_PROXY and, on Windows, the system
-# proxy in the registry, which does not bypass 127.0.0.1 unless NO_PROXY names it.
-_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def local_urlopen(url, timeout):
-    """GET a http://127.0.0.1 DevTools URL directly, ignoring proxy settings."""
-    return _LOCAL.open(url, timeout=timeout)
-
-
-def _no_sandbox_first(browser):
-    """--no-sandbox from the start: as root (Chrome refuses its sandbox there), or when this browser already failed
-    to start with the sandbox in this process."""
-    if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
-        return True
-    return os.path.realpath(browser) in _NO_SANDBOX
-
-
-def start_browser(browser, start):
-    """Call start(no_sandbox) and return (its result, no_sandbox).
-
-    The sandbox stays on by default (the live-site tool opens third-party pages). When the browser exits during
-    start-up with it on, as in a container or CI runner without user namespaces ("No usable sandbox!"), start once
-    more with --no-sandbox and remember that for this browser. `start` raises StartupExit for an early exit and
-    cleans up after itself."""
-    no_sandbox = _no_sandbox_first(browser)
-    try:
-        return start(no_sandbox), no_sandbox
-    except StartupExit as first:
-        if no_sandbox or os.name == "nt":
-            raise
-        try:
-            result = start(True)
-        except StartupExit as second:
-            raise StartupExit(f"{first}; with --no-sandbox: {second}") from None
-    _NO_SANDBOX.add(os.path.realpath(browser))
-    return result, True
-
-
-def stderr_log(profile):
-    """Where the browser's stderr goes: a file beside its profile (read only to explain a failed start)."""
-    return profile + ".stderr.log"
-
-
-def stderr_hint(path):
-    """The most telling line of a browser's stderr: one that mentions the sandbox, else the last one."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
-    except OSError:
-        return ""
-    if not lines:
-        return ""
-    pick = next((ln for ln in lines if "sandbox" in ln.lower()), lines[-1])
-    return pick if len(pick) <= 240 else pick[:237] + "..."
-
-
-def spawn(cmd, profile, **kw):
-    """Popen with stdin/stdout closed and stderr to stderr_log(profile)."""
-    os.makedirs(os.path.dirname(profile) or ".", exist_ok=True)
-    with open(stderr_log(profile), "wb") as err:
-        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err, stdin=subprocess.DEVNULL, **kw)
-
-
-def exited(browser, proc, profile):
-    """StartupExit for a browser that is gone, with the useful stderr line."""
-    hint = stderr_hint(stderr_log(profile))
-    return StartupExit(f"{browser} exited during start-up (code {proc.returncode})" + (f": {hint}" if hint else ""))
-
-
-def _launch_once(browser, profile, timeout, no_sandbox):
-    # software GL through ANGLE, not --disable-gpu: Brave 157 headless repeats the top-left tile at 2x with that flag
-    cmd = [browser, "--headless" if _is_shell(browser) else "--headless=new", "--use-angle=swiftshader", "--hide-scrollbars",
-           "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio",
-           "--use-mock-keychain", "--password-store=basic", "--disable-background-networking",
-           "--disable-component-update", "--disable-sync", "--force-color-profile=srgb",
-           "--allow-file-access-from-files", "--remote-debugging-port=0",
-           f"--user-data-dir={profile}", "about:blank"]
-    if no_sandbox:
-        cmd.append("--no-sandbox")
-    proc = spawn(cmd, profile)
-    port_file = os.path.join(profile, "DevToolsActivePort")
-    deadline = time.time() + min(timeout, 30)
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            raise exited(browser, proc, profile)
-        if os.path.exists(port_file):
+            def opened(*view):
+                return stack.enter_context(s.page(*view))
+        pages = []
+        for view in views:
             try:
-                lines = Path(port_file).read_text(encoding="utf-8", errors="replace").split()
-            except OSError:  # Windows: Chrome still holds the file while writing it; read again next tick
-                lines = []
-            if lines and lines[0].isdigit():
-                return proc, int(lines[0])
-        time.sleep(0.1)
-    _stop(proc)
-    raise RuntimeError(f"{browser} did not open a DevTools port")
+                pages.append(opened(*view))
+            except (RuntimeError, OSError, ValueError, KeyError) as exc:
+                pages.append(exc)
+        yield pages, used
 
 
-def _launch(browser, profile, timeout):
-    """Start `browser` headless on about:blank with a DevTools port: (proc, port, no_sandbox)."""
-    (proc, port), no_sandbox = start_browser(
-        browser, lambda ns: _launch_once(browser, profile + ("-nosandbox" if ns else ""), timeout, ns))
-    return proc, port, no_sandbox
-
-
-def _page_ws(port, timeout):
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        try:
-            with local_urlopen(f"http://127.0.0.1:{port}/json/list", min(timeout, 10)) as r:
-                targets = json.loads(r.read().decode("utf-8"))
-            for t in targets:
-                if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                    return t["webSocketDebuggerUrl"]
-        except (OSError, ValueError):
-            pass
-        time.sleep(0.2)
-    raise RuntimeError("no DevTools page target")
+@contextlib.contextmanager
+def _plain_page(browser, timeout, width, height, scale, mobile=False, color_scheme=None):
+    """One page of _plain_pages: yields (page, the browser's executable); the error when it did not open."""
+    with _plain_pages(browser, timeout, [(width, height, scale, mobile, color_scheme)]) as (pages, used):
+        if isinstance(pages[0], Exception):
+            raise pages[0]
+        yield pages[0], used
 
 
 def launch_check(browser=None, timeout=20):
-    """Really start the browser, open about:blank over DevTools and close it (the `check` command).
-    Returns {"browser", "ok", "no_sandbox", "seconds", "error"}."""
-    browser = browser or find_browser()
-    out = {"browser": browser, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": None}
-    if not browser:
-        out["error"] = NO_BROWSER
-        return out
-    t0 = time.monotonic()
-    with _tempdir() as tmp:
-        proc = page = None
-        try:
-            proc, port, out["no_sandbox"] = _launch(browser, os.path.join(tmp, "profile"), timeout)
-            page = _Page(_page_ws(port, timeout), timeout)
-            href = page.eval("location.href", timeout)
-            if href != "about:blank":
-                raise RuntimeError(f"the start page is {href!r}, not about:blank")
-            with contextlib.suppress(Exception):
-                page.call("Browser.close", timeout=5)
-            out["ok"] = True
-        except (RuntimeError, OSError, ValueError, KeyError) as exc:
-            out["error"] = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-        finally:
-            if page:
-                page.ws.close()
-            if proc:
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    pass
-                _stop(proc)
-    out["seconds"] = round(time.monotonic() - t0, 1)
-    return out
+    """The `check` command's browser start: browserlib.check()."""
+    return browserlib.check(browser, timeout)
 
 
 SETTLE_JS = """(async () => {
@@ -484,60 +145,273 @@ SETTLE_JS = """(async () => {
 })()"""
 
 
+RAF_JS = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+
+
+# ----------------------------------------------------------------------------- page steps
+# A drawing is a generator of protocol steps, so one page (render, screenshot_html) and several pages together
+# (render_many, screenshot_many) run the same code: it yields ("call", method, params, timeout) and gets the reply's
+# result (a CDPError is thrown into it), or ("load", loader id, timeout) and gets whether that load event came.
+
+def _navigate(url, timeout):
+    loader = (yield ("call", "Page.navigate", {"url": url}, timeout)).get("loaderId")
+    if loader:
+        yield ("load", loader, timeout)  # not loaded in time: go on, as render_png always did
+
+
+def _eval(expression, timeout):
+    r = yield ("call", "Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True},
+               timeout)
+    return r.get("result", {}).get("value")
+
+
+def _write_png(path, shot):
+    with open(path + ".part", "wb") as fh:
+        fh.write(base64.b64decode(shot["data"]))
+    os.replace(path + ".part", path)
+
+
+def _step(page, step):
+    """One step on one page (the one-page driver)."""
+    if step[0] == "call":
+        return page.call(step[1], step[2], step[3])
+    loader, conn = step[1], page.conn
+    loaded = conn.wait(lambda: loader in page._loads or page.session in conn.crashed, step[2])
+    conn.check_crashed(page.session, "load")
+    return loaded
+
+
+def _drive(page, steps):
+    """Run a drawing's steps on one page; its return value."""
+    value = None
+    while True:
+        try:
+            step = steps.send(value)
+        except StopIteration as stop:
+            return stop.value
+        value = _step(page, step)
+
+
+def _drive_together(items):
+    """Run several drawings, one per page of one connection [(page, steps)], step by step together: each round sends
+    every drawing's next call at once, then waits for all of them. Returns [return value or exception] in order; one
+    drawing's error ends only that drawing (a page that crashed: TargetCrashed, without waiting for its step). A
+    connection that fails ends the drawings not finished yet. Mirrors Connection.call's reply handling."""
+    out, steps, conn = [None] * len(items), {}, items[0][0].conn
+
+    def advance(i, value=None, exc=None):
+        gen = items[i][1]
+        try:
+            steps[i] = gen.throw(exc) if exc is not None else gen.send(value)
+        except StopIteration as stop:
+            out[i] = stop.value
+            steps.pop(i, None)
+        except Exception as e:  # noqa: BLE001 - this drawing's own error is its result
+            out[i] = e
+            steps.pop(i, None)
+
+    for i in range(len(items)):
+        advance(i)
+    try:
+        while steps:
+            now, waiting = time.monotonic(), {}
+            for i, step in steps.items():
+                page = items[i][0]
+                if step[0] == "call":
+                    waiting[i] = (conn.send(step[1], step[2], page.session), now + step[3], step)
+                else:
+                    waiting[i] = (step[1], now + step[2], step)
+
+            def done(i):
+                key, deadline, step = waiting[i]
+                if items[i][0].session in conn.crashed:
+                    return True
+                if step[0] == "call":
+                    return key in conn.replies or time.monotonic() >= deadline
+                return key in items[i][0]._loads or time.monotonic() >= deadline
+            conn.wait(lambda: all(done(i) for i in waiting), max(d for _k, d, _s in waiting.values()) - now)
+            for i, (key, _deadline, step) in waiting.items():
+                if items[i][0].session in conn.crashed:
+                    what = "load"
+                    if step[0] == "call":
+                        conn.abandon(key)
+                        what = step[1]
+                    advance(i, exc=browserlib.TargetCrashed(f"{what}: the page crashed"))
+                    continue
+                if step[0] == "load":
+                    advance(i, key in items[i][0]._loads)
+                    continue
+                msg = conn.replies.pop(key, None)
+                if msg is None:
+                    advance(i, exc=browserlib.CDPError(f"{step[1]} timed out after {step[3]} s"))
+                elif "error" in msg:
+                    try:  # a capture whose renderer went away: TargetCrashed (its session is opened again)
+                        conn.crash_after(items[i][0].session, step[1], msg)
+                    except browserlib.TargetCrashed as exc:
+                        advance(i, exc=exc)
+                        continue
+                    advance(i, exc=browserlib.CDPError(f"{step[1]}: {msg['error'].get('message')}"))
+                else:
+                    advance(i, msg.get("result", {}))
+    except Exception as exc:  # noqa: BLE001 - the connection failed: every drawing still running
+        for i in list(steps):
+            items[i][1].close()
+            out[i] = exc
+    return out
+
+
+# ----------------------------------------------------------------------------- jobs
+# A job: the browser and page a drawing needs, how to make its steps and how to name it in an error.
+
+class _Job:
+    def __init__(self, verb, label, browser, timeout, view, steps):
+        self.verb, self.label, self.browser, self.timeout, self.view, self.steps = (verb, label, browser, timeout,
+                                                                                 view, steps)
+
+
+def _fatal(exc):
+    """An error that a second attempt would not change (raised by render and screenshot_html at once)."""
+    return isinstance(exc, PageTooTall) or str(exc) == browserlib.no_browser()
+
+
+def _reopen(used):
+    """After a page crashed (TargetCrashed): the session's browser `used` is started again for the second attempt,
+    the same browser (the candidate does not change; issue #8's switch is the site tool's). A start that fails is
+    left to the second attempt's session()."""
+    if used and not browserlib.session_off():
+        with contextlib.suppress(RuntimeError, OSError):
+            browserlib.reopen_session(used)
+
+
+def _one(job):
+    """Draw one job in a page of its own; up to two attempts (a page can fail once on a busy machine, a dead session
+    browser starts again, and a page that crashed is drawn again by its browser started afresh)."""
+    last_err = used = None
+    for attempt in range(2):
+        try:
+            with _plain_page(job.browser, job.timeout, *job.view) as (page, used):
+                return _drive(page, job.steps(used))
+        except (RuntimeError, OSError, ValueError, KeyError) as exc:
+            if _fatal(exc):
+                raise
+            last_err = exc
+            if isinstance(exc, browserlib.TargetCrashed) and attempt == 0:
+                _reopen(used)
+    raise RuntimeError(f"could not {job.verb} {job.label}" + (f" with {used}" if used else "") + f": {last_err}")
+
+
+def _draw_batch(items):
+    """Draw [(index, job)] (one browser, at most BATCH) together. Returns ({index: result or exception}, the browser
+    used or None)."""
+    got, used = {}, None
+    browser, timeout = items[0][1].browser, max(job.timeout for _i, job in items)
+    try:
+        with _plain_pages(browser, timeout, [job.view for _i, job in items]) as (pages, used):
+            ready = []
+            for (i, job), page in zip(items, pages):
+                if isinstance(page, Exception):
+                    got[i] = page
+                else:
+                    ready.append((i, page, job.steps(used)))
+            if ready:
+                drawn = _drive_together([(page, steps) for _i, page, steps in ready])
+                got.update((i, r) for (i, _p, _s), r in zip(ready, drawn))
+                if not ready[0][1].browser.alive():  # leave the pages with the error: the session is not counted
+                    raise browserlib.CDPError(f"the render browser died while it drew ({used})")  # as having drawn
+    except (RuntimeError, OSError, ValueError, KeyError) as exc:  # no session or browser for this batch
+        for i, _job in items:
+            got.setdefault(i, exc)
+    return got, used
+
+
+def _batches(todo, jobs):
+    """Indexes in order, cut into runs of at most BATCH jobs that ask for the same browser."""
+    out = []
+    for i in todo:
+        if out and len(out[-1]) < BATCH and jobs[out[-1][0]].browser == jobs[i].browser:
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
+
+
+def _many(jobs):
+    """Draw [job or the exception its arguments gave] BATCH at a time; [result or exception] in job order. A job that
+    fails is tried once more (in a later batch), as _one does; its exception is only its own."""
+    results = list(jobs)
+    todo = [i for i, j in enumerate(jobs) if not isinstance(j, Exception)]
+    last, reopened = {}, set()
+    for _attempt in range(2):
+        retry = []
+        for batch in _batches(todo, jobs):
+            sigterm.check()  # a SIGTERM whose SystemExit was swallowed stops the drawing here
+            got, used = _draw_batch([(i, jobs[i]) for i in batch])
+            if used not in reopened and any(isinstance(got[i], browserlib.TargetCrashed) for i in batch):
+                reopened.add(used)  # a page crashed: its browser starts afresh once for the second attempts
+                _reopen(used)
+            for i in batch:
+                r = got[i]
+                if not isinstance(r, Exception):
+                    results[i] = r
+                elif not isinstance(r, (RuntimeError, OSError, ValueError, KeyError)) or _fatal(r):
+                    results[i] = r
+                else:
+                    last[i] = (r, used)
+                    retry.append(i)
+        todo = retry
+    for i in todo:
+        exc, used = last[i]
+        results[i] = RuntimeError(f"could not {jobs[i].verb} {jobs[i].label}" + (f" with {used}" if used else "")
+                                  + f": {exc}")
+    return results
+
+
+def _job_or_error(make, kwargs):
+    try:
+        return make(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - a bad job (no file, no browser) is that job's result
+        return exc
+
+
+# ----------------------------------------------------------------------------- screenshot
+
+def _shot_job(html_path, png_path, width=1440, height=900, scale=1.0, full_page=False, browser=None, timeout=60,
+              mobile=False, color_scheme=None):
+    if not os.path.isfile(html_path):
+        raise FileNotFoundError(f"HTML file not found: {html_path}")
+    if not (browser or browserlib.candidates()):
+        raise RuntimeError(browserlib.no_browser())  # names BRAND_IDENTITY_BROWSER when it lists no existing file
+    png_path = os.path.abspath(png_path)
+    os.makedirs(os.path.dirname(png_path), exist_ok=True)
+
+    def steps(used):
+        yield from _navigate(_file_url(html_path), timeout)
+        doc_h = (yield from _eval(SETTLE_JS, timeout)) or height
+        h = height
+        if full_page:
+            h = max(16, min(MAX_HEIGHT, int(doc_h)))
+            yield ("call", "Emulation.setDeviceMetricsOverride",
+                   {"width": width, "height": h, "deviceScaleFactor": scale, "mobile": bool(mobile)}, timeout)
+            yield from _eval(RAF_JS, timeout)
+        _write_png(png_path, (yield ("call", "Page.captureScreenshot", {"format": "png", "fromSurface": True},
+                                     timeout)))
+        return width, h, used
+    return _Job("screenshot", html_path, browser, timeout, (width, height, scale, mobile, color_scheme), steps)
+
+
 def screenshot_html(html_path, png_path, width=1440, height=900, scale=1.0, full_page=False, browser=None,
                     timeout=60, mobile=False, color_scheme=None):
     """Screenshot `html_path` at a width x height CSS-px viewport (x scale). `full_page` grows the viewport
-    to the document height (max MAX_HEIGHT). Returns (width, height_css, browser)."""
-    if not os.path.isfile(html_path):
-        raise FileNotFoundError(f"HTML file not found: {html_path}")
-    browser = browser or find_browser()
-    if not browser:
-        raise RuntimeError(NO_BROWSER)
-    png_path = os.path.abspath(png_path)
-    os.makedirs(os.path.dirname(png_path), exist_ok=True)
-    last_err = None
-    for _attempt in range(2):  # a browser can fail once on a busy machine
-        with _tempdir() as tmp:
-            proc = None
-            page = None
-            try:
-                proc, port, _ = _launch(browser, os.path.join(tmp, "profile"), timeout)
-                page = _Page(_page_ws(port, timeout), timeout)
-                metrics = {"width": width, "height": height, "deviceScaleFactor": scale, "mobile": bool(mobile)}
-                page.call("Emulation.setDeviceMetricsOverride", metrics)
-                if color_scheme:
-                    page.call("Emulation.setEmulatedMedia",
-                              {"features": [{"name": "prefers-color-scheme", "value": color_scheme}]})
-                page.call("Page.enable")
-                page.call("Page.navigate", {"url": _file_url(html_path)}, timeout)
-                page.wait_event("Page.loadEventFired", timeout)
-                doc_h = page.eval(SETTLE_JS, timeout) or height
-                if full_page:
-                    height = max(16, min(MAX_HEIGHT, int(doc_h)))
-                    metrics["height"] = height
-                    page.call("Emulation.setDeviceMetricsOverride", metrics)
-                    page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
-                shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
-                data = base64.b64decode(shot["data"])
-                tmp_png = png_path + ".part"
-                with open(tmp_png, "wb") as fh:
-                    fh.write(data)
-                os.replace(tmp_png, png_path)
-                with contextlib.suppress(Exception):
-                    page.call("Browser.close", timeout=5)
-                return width, height, browser
-            except (RuntimeError, OSError, ValueError, KeyError) as exc:
-                last_err = exc
-            finally:
-                if page:
-                    page.ws.close()
-                if proc:
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    _stop(proc)
-    raise RuntimeError(f"could not screenshot {html_path} with {browser}: {last_err}")
+    to the document height (max MAX_HEIGHT). `browser` alone, else the first candidate that starts. Returns
+    (width, height_css, the browser that drew)."""
+    return _one(_shot_job(html_path, png_path, width, height, scale, full_page, browser, timeout, mobile,
+                          color_scheme))
+
+
+def screenshot_many(jobs):
+    """screenshot_html for each job (a dict of its keyword arguments), BATCH pages at a time drawn together in the
+    render session. Returns [(width, height_css, browser) or the job's exception] in job order."""
+    return _many([_job_or_error(_shot_job, j) for j in jobs])
 
 
 # ----------------------------------------------------------------------------- render + probe (docs/architecture.md section 4.7)
@@ -785,90 +659,83 @@ def pdf_font_findings(report, families):
     return out
 
 
+PDF_PARAMS = {"printBackground": True, "preferCSSPageSize": True, "marginTop": 0, "marginBottom": 0, "marginLeft": 0,
+              "marginRight": 0}
+
+
+def _render_job(html, out, width, height, pdf=False, pages=False, probe=True, scale=2.0, browser=None, timeout=90):
+    if not os.path.isfile(html):
+        raise FileNotFoundError(f"HTML file not found: {html}")
+    if not (browser or browserlib.candidates()):
+        raise RuntimeError(browserlib.no_browser())  # names BRAND_IDENTITY_BROWSER when it lists no existing file
+    out = os.path.abspath(out)
+    if pdf is True:
+        pdf = (out.rstrip("/\\") if pages else os.path.splitext(out)[0]) + ".pdf"
+    os.makedirs(out if pages else os.path.dirname(out), exist_ok=True)
+
+    def steps(used):
+        result = {"browser": used}
+        yield from _navigate(_file_url(html), timeout)
+        doc_h = (yield from _eval(SETTLE_JS, timeout)) or height
+        if probe:
+            result.update((yield from _eval(PROBE_JS, timeout)) or {})
+        if pages:
+            yield ("call", "Emulation.setDeviceMetricsOverride",
+                   {"width": width, "height": max(height, min(MAX_HEIGHT, int(doc_h))), "deviceScaleFactor": scale,
+                    "mobile": False}, timeout)
+            yield from _eval(RAF_JS, timeout)
+            rects = (yield from _eval(PAGES_JS, timeout)) or []
+            for i, r in enumerate(rects, 1):
+                if r["h"] > MAX_HEIGHT:
+                    raise PageTooTall(f"{html}: page {i} ({r['name']}) is {round(r['h'])} px tall, over the "
+                                      f"{MAX_HEIGHT} px limit")
+            written = []
+            for i, r in enumerate(rects, 1):
+                clip = {"x": r["x"], "y": r["y"], "width": r["w"], "height": r["h"], "scale": 1}
+                shot = yield ("call", "Page.captureScreenshot", {"format": "png", "clip": clip,
+                                                                 "captureBeyondViewport": True}, timeout)
+                name = re.sub(r"[^a-z0-9-]+", "-", str(r["name"]).lower()).strip("-") or "page"
+                path = os.path.join(out, f"{i:02d}-{name}.png")
+                with open(path, "wb") as fh:
+                    fh.write(base64.b64decode(shot["data"]))
+                written.append(path)
+            result["pages"] = written
+        else:
+            _write_png(out, (yield ("call", "Page.captureScreenshot", {"format": "png", "fromSurface": True},
+                                    timeout)))
+            result["png"] = out
+        if pdf:
+            path = os.path.abspath(pdf)
+            result["pdf"] = path
+            data = base64.b64decode((yield ("call", "Page.printToPDF", PDF_PARAMS, max(timeout, 120)))["data"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            result["pdf_fonts"] = pdf_font_report(data)
+        return result
+    return _Job("render", html, browser, timeout, (width, height, scale, False, None), steps)
+
+
 def render(html, out, width, height, pdf=False, pages=False, probe=True, scale=2.0, browser=None, timeout=90):
     """Render a local HTML file in one CDP session and measure it.
 
     out:   PNG path (viewport screenshot), or a directory when `pages` is set (one PNG per `.page` element,
            named NN-<data-name>.png).
     pdf:   False, True (PDF next to `out`, same stem) or a PDF path. Uses CSS @page size.
-    pages: clip-screenshot each `.page` element (the viewport grows to the document height).
+    pages: clip-screenshot each `.page` element (the viewport grows to the document height); a `.page` taller than
+           MAX_HEIGHT px raises PageTooTall.
     probe: return FontFace states, each [data-role]'s computed family, overflowing text, text contrast and
            [data-logo] heights.
     Returns {png|pages, pdf, pdf_fonts, fonts, roles, overflow, text_contrast, logo_px, logo_px_detail, browser}.
     """
-    if not os.path.isfile(html):
-        raise FileNotFoundError(f"HTML file not found: {html}")
-    browser = browser or find_browser()
-    if not browser:
-        raise RuntimeError(NO_BROWSER)
-    out = os.path.abspath(out)
-    if pdf is True:
-        pdf = (out.rstrip("/\\") if pages else os.path.splitext(out)[0]) + ".pdf"
-    os.makedirs(out if pages else os.path.dirname(out), exist_ok=True)
-    result = {"browser": browser}
-    last_err = None
-    for _attempt in range(2):
-        with _tempdir() as tmp:
-            proc = page = None
-            try:
-                proc, port, _ = _launch(browser, os.path.join(tmp, "profile"), timeout)
-                page = _Page(_page_ws(port, timeout), timeout)
-                metrics = {"width": width, "height": height, "deviceScaleFactor": scale, "mobile": False}
-                page.call("Emulation.setDeviceMetricsOverride", metrics)
-                page.call("Page.enable")
-                page.call("Page.navigate", {"url": _file_url(html)}, timeout)
-                page.wait_event("Page.loadEventFired", timeout)
-                doc_h = page.eval(SETTLE_JS, timeout) or height
-                if probe:
-                    result.update(page.eval(PROBE_JS, timeout) or {})
-                if pages:
-                    metrics["height"] = max(height, min(MAX_HEIGHT, int(doc_h)))
-                    page.call("Emulation.setDeviceMetricsOverride", metrics)
-                    page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", timeout)
-                    rects = page.eval(PAGES_JS, timeout) or []
-                    written = []
-                    for i, r in enumerate(rects, 1):
-                        clip = {"x": r["x"], "y": r["y"], "width": r["w"], "height": r["h"], "scale": 1}
-                        shot = page.call("Page.captureScreenshot", {"format": "png", "clip": clip,
-                                                                     "captureBeyondViewport": True}, timeout)
-                        name = re.sub(r"[^a-z0-9-]+", "-", str(r["name"]).lower()).strip("-") or "page"
-                        path = os.path.join(out, f"{i:02d}-{name}.png")
-                        with open(path, "wb") as fh:
-                            fh.write(base64.b64decode(shot["data"]))
-                        written.append(path)
-                    result["pages"] = written
-                else:
-                    shot = page.call("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout)
-                    with open(out + ".part", "wb") as fh:
-                        fh.write(base64.b64decode(shot["data"]))
-                    os.replace(out + ".part", out)
-                    result["png"] = out
-                if pdf:
-                    pdf = os.path.abspath(pdf)
-                    os.makedirs(os.path.dirname(pdf), exist_ok=True)
-                    r = page.call("Page.printToPDF", {"printBackground": True, "preferCSSPageSize": True,
-                                                      "marginTop": 0, "marginBottom": 0, "marginLeft": 0,
-                                                      "marginRight": 0}, max(timeout, 120))
-                    data = base64.b64decode(r["data"])
-                    with open(pdf, "wb") as fh:
-                        fh.write(data)
-                    result["pdf"] = pdf
-                    result["pdf_fonts"] = pdf_font_report(data)
-                with contextlib.suppress(Exception):
-                    page.call("Browser.close", timeout=5)
-                return result
-            except (RuntimeError, OSError, ValueError, KeyError) as exc:
-                last_err = exc
-            finally:
-                if page:
-                    page.ws.close()
-                if proc:
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    _stop(proc)
-    raise RuntimeError(f"could not render {html} with {browser}: {last_err}")
+    return _one(_render_job(html, out, width, height, pdf, pages, probe, scale, browser, timeout))
+
+
+def render_many(jobs):
+    """render for each job (a dict of its keyword arguments), BATCH pages at a time drawn together in the render
+    session, each in its own window and browser context. Returns [render's dict or the job's exception] in job order:
+    one job's error (no HTML file, a page too tall, a failed draw) is only its own result."""
+    return _many([_job_or_error(_render_job, j) for j in jobs])
 
 
 def probe_findings(result, expected_fonts=(), roles=None, min_logo_px=None, component="card"):
@@ -979,7 +846,7 @@ def main(argv=None):
     ap.add_argument("--mobile", action="store_true", help="emulate a mobile viewport (meta viewport honoured)")
     ap.add_argument("--color-scheme", choices=["light", "dark"], help="emulate prefers-color-scheme")
     ap.add_argument("--timeout", type=int, default=60)
-    ap.add_argument("--which", action="store_true", help="print the browser that would be used and exit")
+    ap.add_argument("--which", action="store_true", help="print the browser candidates in order and exit (the first that starts is used)")
     ap.add_argument("--probe", action="store_true", help="measure fonts, overflow, contrast, logo px (JSON on stdout)")
     ap.add_argument("--pages", metavar="DIR", help="one PNG per .page element into DIR")
     ap.add_argument("--pdf", metavar="PDF", help="also print a PDF (CSS @page size) and check its fonts")
@@ -987,7 +854,7 @@ def main(argv=None):
     if a.which:
         cands = browser_candidates()
         if not cands:
-            print(NO_BROWSER, file=sys.stderr)
+            print(browserlib.no_browser(), file=sys.stderr)
             return 3
         print(cands[0])
         for c in cands[1:]:
@@ -1010,7 +877,7 @@ def main(argv=None):
             return 2
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
-            return 3 if str(exc) == NO_BROWSER else 1
+            return 3 if str(exc) == browserlib.no_browser() else 1
         summary = {k: r[k] for k in ("png", "pages", "pdf", "pdf_fonts", "fonts", "overflow", "logo_px") if k in r}
         if "text_contrast" in r:
             summary["text_contrast_failures"] = [t for t in r["text_contrast"] if not t["ok"]]
@@ -1024,11 +891,11 @@ def main(argv=None):
         return 2
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 3 if str(exc) == NO_BROWSER else 1
+        return 3 if str(exc) == browserlib.no_browser() else 1
     print(out)
     print(f"wrote {out} ({w}x{h} css px @{a.scale:g}x) via {browser}", file=sys.stderr)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

@@ -41,6 +41,7 @@ if __name__ == "__main__" and pydeps.needs_packages(sys.argv[1:]):
 
 import components  # noqa: E402
 import identitylib  # noqa: E402
+import sigterm  # noqa: E402
 import targets  # noqa: E402
 import workflow  # noqa: E402
 
@@ -102,7 +103,7 @@ def slugify(name):
 # ---------------------------------------------------------------- check
 
 def cmd_check(args):
-    """Python packages and a real browser start; --json: {ok, python: {module: bool}, browser: launch_check's dict}."""
+    """Python packages and a real browser start; --json: {ok, python: {module: bool}, browser: browserlib.check's dict}."""
     out = _human_out(args)
     python, lines = {}, []
     for mod, _req, feature in pydeps.MODULES:
@@ -124,23 +125,34 @@ def cmd_check(args):
 
 
 def _browser_line():
-    """(line, result) after starting the browser for real (about:blank over DevTools, then close): finding it is
-    not enough, a container can have Chromium that cannot start. result is render_png.launch_check's dict."""
+    """(lines, result) after starting the browser for real (about:blank over DevTools, then close): finding it is
+    not enough, a container can have Chromium that cannot start. Every candidate tried before the one that starts
+    gets a [--] line with its reason (at most four). result is browserlib.check's dict."""
     try:
-        import render_png
-        r = render_png.launch_check(timeout=20)
+        import browserlib
+        r = browserlib.check(timeout=20)
+        no_base = browserlib.no_socket_base()
     except Exception as exc:  # noqa: BLE001 - report, do not crash the health check
         return (f"[--] browser: the start-up check failed ({exc})",
-                {"browser": None, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": str(exc)})
+                {"browser": None, "ok": False, "no_sandbox": False, "seconds": 0.0, "error": str(exc), "tried": []})
     if not r["browser"]:
-        return "[--] browser  (Chrome, Chromium, Edge or Brave; needed for every render)", r
+        line = "[--] browser  (Chrome, Chromium, Edge or Brave; needed for every render)"
+        return line + ("" if r["error"] == browserlib.NO_BROWSER else f"\n     {r['error']}"), r
+    lines = [f"[--] browser: {t['browser']} does not start: {t['error']}" for t in r["tried"] if not t["ok"]][:4]
     if r["ok"]:
         how = ("; started only with --no-sandbox: this system has no usable Chrome sandbox (typical in a container), "
                "so the skill runs the browser without it" if r["no_sandbox"] else "")
-        return f"[ok] browser: {r['browser']} (started in {r['seconds']:g} s{how})", r
-    return (f"[--] browser: {r['browser']} does not start: {r['error']}\n"
-            "     Install Google Chrome or Chromium (in a container: the distribution's chromium package and its "
-            "libraries), or point BRAND_IDENTITY_BROWSER at a browser that starts."), r
+        lines.append(f"[ok] browser: {r['browser']} (started in {r['seconds']:g} s{how})")
+    else:
+        lines.append("     Install Google Chrome or Chromium (in a container: the distribution's chromium package and its "
+                     "libraries), or point BRAND_IDENTITY_BROWSER at a browser that starts.")
+        if any("socket() failed" in t["error"] or "Operation not permitted" in t["error"] for t in r["tried"]):
+            lines.append("     This environment forbids the Unix socket Chrome needs. A Chromium headless shell starts "
+                         "without it: set BRAND_IDENTITY_BROWSER to one (Playwright installs it as "
+                         "chromium_headless_shell).")
+    if no_base:  # an error when nothing started, else a warning (the browser found a way)
+        lines.append(f"[warn] {no_base}" if r["ok"] else f"     {no_base}")
+    return "\n".join(lines), r
 
 
 def _human_out(args):
@@ -574,8 +586,12 @@ def _main(argv):
     except subprocess.CalledProcessError as e:
         _fail(f"{' '.join(map(str, e.cmd))} exited with {e.returncode}")
     finally:  # also after an error exit (_fail, SystemExit)
-        _print_next(args)
+        try:
+            if "browserlib" in sys.modules:  # a light command never loads it
+                sys.modules["browserlib"].close_sessions()
+        finally:
+            _print_next(args)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

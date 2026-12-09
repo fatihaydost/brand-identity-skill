@@ -2,6 +2,7 @@
 
 Browser-dependent tests are skipped when no Chromium-based browser is found.
 """
+import argparse
 import contextlib
 import functools
 import http.server
@@ -393,6 +394,38 @@ class TestIdentityInputs(unittest.TestCase):
         self.assertIn("no sets found", r.stderr)
 
 
+@unittest.skipUnless(BROWSER, "no Chromium-based browser")
+class TestMockApply(unittest.TestCase):
+    """`site apply WORK mock` in process: every mock screen of every set is drawn, in one browser (the render session;
+    render_png.screenshot_many)."""
+
+    def test_mock_apply_writes_every_screen_with_one_browser(self):
+        import browserlib
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        for sid in "AB":
+            make_set(work, sid)
+        browserlib.close_sessions()
+        self.addCleanup(browserlib.close_sessions)
+        n = len(browserlib.LAUNCHES)
+        args = argparse.Namespace(action="apply", targets=[work, "mock"], sets=None, full=False, board=False)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = sp.cli_site(args)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(browserlib.LAUNCHES) - n, 1)
+        slugs = {sid: sp._set_slug(read(os.path.join(work, "sets", sid, "identity.json"), True), sid) for sid in "AB"}
+        want = sorted([f"site/{slugs[sid]}/{t}{ext}" for sid in "AB" for t in sp.MOCK_DEFAULT
+                       for ext in (".html", "-desktop.png", "-mobile.png")] + ["site/apply.json"])
+        got = sorted(os.path.relpath(os.path.join(d, f), work).replace(os.sep, "/")
+                     for d, _dirs, files in os.walk(os.path.join(work, "site")) for f in files)
+        self.assertEqual(got, want)
+        for rel in want:
+            if rel.endswith("-desktop.png"):
+                self.assertEqual(rp.png_size(os.path.join(work, rel)), (1440, 900), rel)
+            elif rel.endswith("-mobile.png"):
+                self.assertEqual(rp.png_size(os.path.join(work, rel)), (780, 1688), rel)
+
+
 class TestSiteToolChecks(unittest.TestCase):
     def test_missing_tool_names_the_mock_fallback(self):
         saved = sp.SITE_TOOL
@@ -486,6 +519,28 @@ class TestSiteToolChecks(unittest.TestCase):
             self.assertTrue(info["siteCheck"]["selfTest"]["ok"])
         finally:
             shutil.rmtree(tmp)
+
+    def test_a_pinned_list_naming_no_file_is_said_as_such(self):
+        import browserlib
+        missing = os.path.join(tempfile.gettempdir(), "bi-no-such-browser")
+        with unittest.mock.patch.dict(os.environ, {"BRAND_IDENTITY_BROWSER": missing}):
+            self.assertIn(browserlib.no_browser(), sp.site_problems())
+            self.assertIn("BRAND_IDENTITY_BROWSER names no existing file", browserlib.no_browser())
+
+    @unittest.skipUnless(BROWSER and os.name != "nt", "needs a browser; the dead candidate is a shell script")
+    def test_check_reports_the_browser_that_starts(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        dead = os.path.join(tmp, "dead-browser")
+        with open(dead, "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(dead, 0o755)
+        env = dict(os.environ, BRAND_IDENTITY_BROWSER=os.pathsep.join([dead, BROWSER]))
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "site_preview.py"), "--check"], env=env,
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        info = json.loads(r.stdout)
+        self.assertEqual(info["browserForMocks"], BROWSER, r.stderr)
+        self.assertTrue(info["mockPreviewReady"])
 
     def test_bad_input_exit_codes(self):
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "site_preview.py"), "--mock", "nosuch",
@@ -1498,6 +1553,31 @@ class TestKitLeavesSiteFontsOut(unittest.TestCase):
         shipped = [os.path.join(d, f) for d, _s, files in os.walk(kit) for f in files]
         self.assertTrue(shipped)
         self.assertEqual([f for f in shipped if sha256(f) == digest], [])
+
+
+class TestDrawAll(unittest.TestCase):
+    """site_preview._draw_all: every job's screenshot_html arguments go to one render_png.screenshot_many call; the
+    results come back in job order, a failed job as its own exception; an interrupt is not caught."""
+
+    def test_results_in_job_order_with_failures_apart(self):
+        seen = []
+
+        def many(args):
+            seen.append(list(args))
+            return [(10, 20, "chrome"), RuntimeError("could not render b"), (30, 40, "chrome")]
+        with unittest.mock.patch.object(sp.render_png, "screenshot_many", many):
+            out = sp._draw_all(lambda j: ("args", j), ["a", "b", "c"])
+        self.assertEqual(seen, [[("args", "a"), ("args", "b"), ("args", "c")]])
+        self.assertEqual([(j, r) for j, r, _e in out],
+                         [("a", (10, 20, "chrome")), ("b", None), ("c", (30, 40, "chrome"))])
+        self.assertEqual([type(e).__name__ if e else None for _j, _r, e in out], [None, "RuntimeError", None])
+
+    def test_an_interrupt_is_not_caught(self):
+        def many(_args):
+            raise KeyboardInterrupt  # as a Ctrl+C between two batches of screenshot_many
+        with unittest.mock.patch.object(sp.render_png, "screenshot_many", many):
+            with self.assertRaises(KeyboardInterrupt):
+                sp._draw_all(lambda j: j, list(range(5)))
 
 
 if __name__ == "__main__":

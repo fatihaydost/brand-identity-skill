@@ -17,6 +17,12 @@ import colorlib as cl  # noqa: E402
 import palette_audit as pa  # noqa: E402
 import palette_build as pb  # noqa: E402
 
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 SEEDS = ("#1f5f7a", "#c2410c", "#f5c518", "#6d28d9", "#0f766e")
 EDGE_SEEDS = ("#e50914", "#0000ff", "#00ff00", "#fafafa", "#0a0a0a", "#808080", "#ffeb3b", "#9146ff")
 _CACHE = {}
@@ -713,7 +719,7 @@ class TestCLI(unittest.TestCase):
             out = os.path.join(d, "p.json")
             r = self.run_cli("#0f766e", "--accent", "#f97316", "-o", out, "--json")
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(json.loads(r.stdout), json.load(open(out, encoding="utf-8")))
+            self.assertEqual(json.loads(r.stdout), _read_json(out))
             cl.load_palette(out)
 
     def test_default_stdout_is_a_short_summary(self):

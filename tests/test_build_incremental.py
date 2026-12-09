@@ -1,8 +1,11 @@
 """`brand.py build --json` render lists over a cold, a no-op and a one-set (`--sets B`) build; per-set failure
-isolation (one broken set, a broken browser).
+isolation (one broken set, a broken browser); one browser per build process (browserlib.LAUNCHES), and two builds at
+once in separate processes.
 
 Needs a Chromium-based browser for the card render; skipped when none is installed.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -18,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "brand-identity", "scripts")
 sys.path.insert(0, SCRIPTS)
 sys.path.append(os.path.join(ROOT, "tools"))
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import bench_build  # noqa: E402
 import identity_board  # noqa: E402
@@ -286,15 +290,15 @@ class BoardCache(unittest.TestCase):
             json.dump({"schema": "brand-identity/site-apply@1", "source": "mock",
                        "sets": {"A": {"dir": "site/a", "shots": {"landing-desktop": "site/a/landing-desktop.png"}}}},
                       fh)
-        real = identity_board._render_page
+        real = identity_board._render_pages
 
-        def review_fails(html, png, *a, **kw):
-            if png.endswith("review.png"):
-                raise RuntimeError("review render failed")
-            return real(html, png, *a, **kw)
+        def review_fails(jobs):  # the board and the review come in one call: only the review's job fails
+            drawn = iter(real([j for j in jobs if not j["png"].endswith("review.png")]))
+            return [RuntimeError("review render failed") if j["png"].endswith("review.png") else next(drawn)
+                    for j in jobs]
 
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": env["XDG_CACHE_HOME"]}):
-            with mock.patch.object(identity_board, "_render_page", review_fails):
+            with mock.patch.object(identity_board, "_render_pages", review_fails):
                 with self.assertRaises(RuntimeError):
                     identity_board.render(work)  # board.png now shows the shot; review.png does not
             os.remove(shot)  # back to the inputs of the last finished board
@@ -618,6 +622,164 @@ class Revert(unittest.TestCase):
         full = run_brand("build", work, "--json", env=env)
         self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
         self.assertEqual(card_renders(full)["sets/A/card.png"], 1, full.stdout)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class OneBrowserPerBuild(unittest.TestCase):
+    """An in-process build draws every card, the board and the review in one browser session."""
+
+    def setUp(self):
+        import fake_components
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work, _env, _draft = make_work(self.tmp, 3)
+        fake_components.offline()
+        self.addCleanup(fake_components.restore)
+        import browserlib
+        browserlib.close_sessions()  # a session left by an earlier in-process render: the build starts cold
+
+    def build(self):
+        """(exit code, `_build` of the JSON, browser launches) of one in-process `brand.py build WORK --json`."""
+        import brand
+        import browserlib
+        before = len(browserlib.LAUNCHES)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(browserlib, "prestart",
+                                                                wraps=browserlib.prestart) as prestart:
+            code = brand.main(["build", self.work, "--json"])
+        self.assertIsNone(browserlib._SESSION, "brand._main did not close the render session")
+        return code, json.loads(buf.getvalue())["_build"], len(browserlib.LAUNCHES) - before, prestart.call_count
+
+    def test_cold_build_starts_one_browser_and_a_noop_build_none(self):
+        code, info, launches, prestarts = self.build()
+        self.assertEqual(code, 0, info)
+        self.assertEqual(sorted(info["rendered"]), ["board.png", "review.png", "sets/A/card.png", "sets/B/card.png",
+                                                    "sets/C/card.png"])
+        self.assertEqual(launches, 1)
+        self.assertEqual(prestarts, 1)
+        code, info, launches, prestarts = self.build()
+        self.assertEqual(code, 0, info)
+        self.assertEqual(info["rendered"], [])
+        self.assertEqual(launches, 0)
+        self.assertEqual(prestarts, 0)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class CardsTogether(unittest.TestCase):
+    """An in-process build draws its stale cards with one render_png.render_many call (one job per set). A card that
+    cannot be drawn is that set's card.render-error gate only; a card whose probe gives a gate is drawn a second time
+    (to show its failure), after the first round, in a call of its own."""
+
+    def setUp(self):
+        import fake_components
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work, _env, _draft = make_work(self.tmp, 3)
+        fake_components.offline()
+        self.addCleanup(fake_components.restore)
+        import browserlib
+        browserlib.close_sessions()
+        self.addCleanup(browserlib.close_sessions)
+
+    def build(self, change):
+        """(exit code, `build --json` output, [set ids of the card jobs of each render_many call]) of one in-process
+        build whose render_png.render_many results pass through change(set id, round, result)."""
+        import brand
+        real, calls = render_png.render_many, []
+
+        def wrapped(jobs):
+            cards = [os.path.basename(os.path.dirname(j["html"])) if j["html"].endswith("card.html") else None
+                     for j in jobs]
+            if any(cards):
+                calls.append([c for c in cards if c])
+            return [r if sid is None else change(sid, len(calls), r) for sid, r in zip(cards, real(jobs))]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(render_png, "render_many", wrapped):
+            code = brand.main(["build", self.work, "--json"])
+        return code, json.loads(buf.getvalue()), calls
+
+    def test_a_card_that_cannot_be_drawn_does_not_stop_the_others(self):
+        def b_fails(sid, _round, r):
+            return RuntimeError("could not render the card of set B") if sid == "B" else r
+        code, out, calls = self.build(b_fails)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(calls, [["A", "B", "C"]])  # one call, one card job per set
+        renders = Counter(p for p in out["_build"]["rendered"] if p.endswith("card.png"))
+        self.assertEqual(renders, {"sets/A/card.png": 1, "sets/C/card.png": 1})  # B's card was not drawn
+        for sid in "AC":
+            self.assertTrue(os.path.isfile(os.path.join(self.work, "sets", sid, "card.png")), sid)
+            self.assertTrue(identity(self.work, sid)["audit"]["passed"], sid)
+        ids = {f["id"] for f in identity(self.work, "B")["audit"]["findings"]}
+        self.assertIn("card.render-error", ids)
+        self.assertIn("could not render the card of set B", json.dumps(identity(self.work, "B")["audit"]))
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "board.png")))
+
+    def test_a_card_whose_probe_fails_is_drawn_again(self):
+        def b_overflows(sid, rnd, r):
+            if sid == "B" and rnd == 1 and isinstance(r, dict):
+                return {**r, "overflow": ["p.mech: fake overflow"]}
+            return r
+        code, out, calls = self.build(b_overflows)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(calls, [["A", "B", "C"], ["B"]])
+        renders = Counter(p for p in out["_build"]["rendered"] if p.endswith("card.png"))
+        self.assertEqual(renders, {"sets/A/card.png": 1, "sets/B/card.png": 2, "sets/C/card.png": 1})
+        ids = {f["id"] for f in identity(self.work, "B")["audit"]["findings"]}
+        self.assertIn("text-overflow", ids)
+        with open(os.path.join(self.work, "sets", "B", "card.html"), encoding="utf-8") as fh:
+            self.assertIn("fake overflow", fh.read())  # the second drawing shows the card's own failure
+
+    def test_a_drawing_call_that_raises_is_every_card_s_own_gate(self):
+        # an exception from render_many as a whole (a bug, not one job's error) is each card's card.render-error,
+        # as one card's error was before the cards were drawn together: the build still ends with its summary
+        import brand
+        real = render_png.render_many
+
+        def broken(jobs):
+            if any(j["html"].endswith("card.html") for j in jobs):
+                raise TypeError("the batch machinery broke")
+            return real(jobs)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(render_png, "render_many", broken):
+            code = brand.main(["build", self.work, "--json"])
+        self.assertEqual(code, 1)
+        out = json.loads(buf.getvalue())
+        self.assertIn("_build", out)
+        for sid in "ABC":
+            audit = identity(self.work, sid)["audit"]
+            self.assertIn("card.render-error", {f["id"] for f in audit["findings"]}, sid)
+            self.assertIn("the batch machinery broke", json.dumps(audit), sid)
+
+    def test_cards_call_that_raises_is_every_stale_card_s_own_gate(self):
+        # pipeline's own guard around identity_card.render_many (which catches render_many's errors itself)
+        import brand
+        import identity_card
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(identity_card, "render_many",
+                                                                side_effect=TypeError("the cards call broke")):
+            code = brand.main(["build", self.work, "--json"])
+        self.assertEqual(code, 1)
+        out = json.loads(buf.getvalue())
+        self.assertIn("_build", out)
+        for sid in "ABC":
+            audit = identity(self.work, sid)["audit"]
+            self.assertIn("card.render-error", {f["id"] for f in audit["findings"]}, sid)
+            self.assertIn("the cards call broke", json.dumps(audit), sid)
+
+
+@unittest.skipUnless(HAS_BROWSER, "no Chromium-based browser")
+class TwoBuildsAtOnce(unittest.TestCase):
+    def test_two_processes_build_at_the_same_time(self):
+        procs = []
+        for _ in range(2):
+            tmp = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, tmp, True)
+            work, env, _draft = make_work(tmp, 1)
+            procs.append(subprocess.Popen([sys.executable, BRAND, "build", work], env=env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True))
+        for p in procs:
+            out, err = p.communicate(timeout=300)
+            self.assertEqual(p.returncode, 0, out + err)
 
 
 if __name__ == "__main__":

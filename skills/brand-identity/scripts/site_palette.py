@@ -37,9 +37,10 @@ Output layout (DIR): extract.json, logo.png, current/{desktop,mobile,full}.png,
   <palette-slug>/{desktop,mobile,full}.png + apply.json; identity sets: <id-name>/{desktop,mobile,full,header}.png
   + apply.json; current/header.png is the site's header close-up (@2x); dark mode adds a "-dark" suffix.
 
-Needs only Python (standard library) and a Chromium-based browser: BRAND_IDENTITY_BROWSER / CHROMIUM_PATH, the
-Playwright cache, or an installed Chrome / Chromium / Edge / Brave. The browser is driven over the DevTools protocol
-(cdplib.py); the measuring code runs as JavaScript in the page and in a blank engine page (site/site_engine.js).
+Needs only Python (standard library) and a Chromium-based browser, the one the cards use: BRAND_IDENTITY_BROWSER
+(only the browsers it names), else CHROMIUM_PATH, an installed Chrome / Chromium / Edge, the Playwright cache, Brave.
+The browser is driven over the DevTools protocol (browserlib.py); the measuring code runs as JavaScript in the page
+and in a blank engine page (site/site_engine.js).
 Read-only: never clicks, types or submits anything.
 """
 import base64
@@ -67,8 +68,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import cdplib  # noqa: E402
-from cdplib import UNDEFINED, js_json, js_number  # noqa: E402
+import browserlib  # noqa: E402
+import sigterm  # noqa: E402
+from browserlib import UNDEFINED, js_json, js_number  # noqa: E402
 from typelib import https_context  # noqa: E402
 
 ENGINE_JS = os.path.join(HERE, "site", "site_engine.js")
@@ -112,7 +114,7 @@ class Blocked(Exception):
 
 class SiteError(RuntimeError):
     """A failure the tool names with a code (navigation-timeout, navigation-interrupted); detail: the page's own
-    words (the URL it ended on), untrusted text. Like cdplib.PageError, which has the same two attributes."""
+    words (the URL it ended on), untrusted text. Like browserlib.PageError, which has the same two attributes."""
 
     def __init__(self, msg, code, detail=None):
         super().__init__(msg)
@@ -142,7 +144,7 @@ def clean_url(v):
 
 def coded(e):
     """(code, detail) of an error that keeps the page's words apart (page-error, navigation-*), else None."""
-    return (e.code, e.detail) if isinstance(e, (cdplib.PageError, SiteError)) else None
+    return (e.code, e.detail) if isinstance(e, (browserlib.PageError, SiteError)) else None
 
 
 def tool_line(text):
@@ -295,7 +297,7 @@ class Engine:
     def __init__(self, client):
         self.page = client.new_page()
         with open(ENGINE_JS, encoding="utf-8") as fh:
-            code = fh.read().replace("BRIDGE_SER", cdplib.BRIDGE_SER).replace("BRIDGE_REV", cdplib.BRIDGE_REV)
+            code = fh.read().replace("BRIDGE_SER", browserlib.BRIDGE_SER).replace("BRIDGE_REV", browserlib.BRIDGE_REV)
         r = self.page.conn.call("Runtime.evaluate", {"expression": code}, self.page.session, 60)
         if r.get("exceptionDetails"):
             raise RuntimeError(f"site_engine.js failed to load: {r['exceptionDetails'].get('text')}")
@@ -303,12 +305,12 @@ class Engine:
                                        self.page.session, 60)["result"]["value"]
 
     def call(self, name, *args):
-        expr = f"SiteEngine.call({json.dumps(name)}, {json.dumps(cdplib.to_tree(list(args)))})"
+        expr = f"SiteEngine.call({json.dumps(name)}, {json.dumps(browserlib.to_tree(list(args)))})"
         r = self.page.conn.call("Runtime.evaluate", {"expression": expr, "returnByValue": True}, self.page.session, 300)
         if r.get("exceptionDetails"):
             d = r["exceptionDetails"]
             raise RuntimeError(((d.get("exception") or {}).get("description") or d.get("text") or "error").splitlines()[0])
-        return cdplib.from_tree((r.get("result") or {}).get("value"))
+        return browserlib.from_tree((r.get("result") or {}).get("value"))
 
     def page_call(self, name, arg=None):
         """A page function run in the engine page itself (imagePalette's canvas work)."""
@@ -371,7 +373,7 @@ HTTP_RETRY_RE = re.compile(r"ERR_(CONNECTION_REFUSED|CONNECTION_CLOSED|CONNECTIO
 def open_page(S, page, url, check_block=True):
     try:
         resp = page.goto(url, NAV_TIMEOUT)
-    except cdplib.NavigationError as e:
+    except browserlib.NavigationError as e:
         if e.detail:  # where a timed-out load stopped (stderr only; the error line stays as it was)
             log(f"note: {url}: {e.detail}")
         first = str(e).splitlines()[0].rstrip(".")
@@ -612,17 +614,23 @@ def read_scheme(S, url, out, scheme, shots=True, logo=False):
             try:
                 page.screenshot_element("[data-bi-site-logo]", os.path.join(out, "logo.png"))
                 raw["logo"]["file"] = "logo.png"
+            except browserlib.TargetCrashed:  # a crash is the command's retry, not a missing logo shot
+                raise
             except Exception:  # noqa: BLE001
                 pass
         if logo and truthy(raw.get("logo")):
             save_logo_source(S, page, raw, out)
         try:
             raw["textChars"] = page.evaluate(S.src["pageTextChars"])
+        except browserlib.TargetCrashed:
+            raise
         except Exception:  # noqa: BLE001
             raw["textChars"] = 0
         if logo and shots:
             try:
                 shoot_header(S, page, os.path.join(cur, f"header{sx}.png"))
+            except browserlib.TargetCrashed:
+                raise
             except Exception as e:  # noqa: BLE001
                 log(f"header shot failed: {e}")
         return raw, S.eng.call("buildRoles", raw, css_texts)
@@ -1154,6 +1162,8 @@ def cmd_apply_identity(S, url, out, identities, roles_file, mode):
                     shoot(S, page, os.path.join(d, f"full{sx}.png"), True)
                     try:
                         shoot_header(S, page, os.path.join(d, f"header{sx}.png"))
+                    except browserlib.TargetCrashed:
+                        raise
                     except Exception as e:  # noqa: BLE001
                         log(f"header shot failed: {e}")
                 per[kind] = {"contrastGuard": guard, "fonts": fonts, "logo": logo, "layoutStress": stress}
@@ -1295,7 +1305,7 @@ def cmd_competitors(S, urls, out, concurrency=3):
                 results[i] = _one_competitor(sess, urls[i], out)
 
         # one browser per extra worker over the pipe (one client each), else one more client per worker
-        extra = [cdplib.Browser(S.browser.executable) for _ in range(workers - 1)] if S.browser.pipe else []
+        extra = [browserlib.Browser(S.browser.executable) for _ in range(workers - 1)] if S.browser.pipe else []
         shared = not extra   # websocket: all workers are clients of one browser
         sessions, running = [S], [workers]
 
@@ -1354,8 +1364,8 @@ def _guard(errors, fn, *args):
 def cmd_check():
     info = {"python": sys.version.split()[0], "pythonOk": sys.version_info >= (3, 10),
             "engine": ENGINE_JS, "engineOk": os.path.isfile(ENGINE_JS),
-            "browsers": cdplib.browser_candidates()}
-    browser, errors = cdplib.launch()
+            "browsers": browserlib.candidates()}
+    browser, errors = browserlib.launch()
     if browser:
         info["browser"] = browser.executable
         info["browserVersion"] = browser.version
@@ -1380,14 +1390,9 @@ def cmd_check():
             import shutil
             shutil.rmtree(out, ignore_errors=True)
     else:
-        info["browserError"] = "; ".join(errors) or render_png_no_browser()
+        info["browserError"] = "; ".join(errors) or browserlib.no_browser()
     info["ok"] = bool(info["pythonOk"] and info["engineOk"] and info.get("browser") and (info.get("selfTest") or {}).get("ok"))
     return info
-
-
-def render_png_no_browser():
-    import render_png
-    return render_png.NO_BROWSER
 
 
 # ----------------------------------------------------------------------------- compact summaries (what the agent reads)
@@ -1530,6 +1535,75 @@ def _valid_url_shape(u):
     return x.scheme.lower() in ("http", "https", "file") and (x.scheme.lower() == "file" or bool(x.netloc))
 
 
+CRASHED = ("the browser crashed on this page. Set BRAND_IDENTITY_BROWSER to another Chromium-based browser (on "
+           "Windows, Microsoft Edge), or preview on mock pages: brand.py site apply WORK mock")
+
+
+def crash_warning(crashed, retry, platform=sys.platform):
+    """The line a site command logs when it tries again with the next browser after a page crash (issue #8 is the
+    known case on Windows; elsewhere the crash is named without it)."""
+    known = " (known on Windows with Chrome 157/158, issue #8)" if platform == "win32" else ""
+    return f"warning: {crashed} crashed while loading or capturing the page{known}; trying again with {retry}"
+
+
+def _next_browser(crashed):
+    """issue #8: the first candidate after the crashed browser that starts and reports another Browser.version (a
+    second install of the same product would crash the same way), else None."""
+    exe = crashed.executable
+    while True:
+        exe = browserlib.next_candidate(exe)
+        if exe is None:
+            return None
+        b, _errors = browserlib.launch(exe)
+        if b is None:
+            continue
+        if b.version != crashed.version:
+            return b
+        b.close()
+
+
+def _command(cmd, a, rest, browser, ignore, mode):
+    """Run `cmd` with `browser` from the start; returns (the JSON summary, the text summary)."""
+    S = Session(browser, ignore_cert_errors=ignore)
+    if a.get("verbose"):
+        log(f"browser: {browser.executable} ({browser.version}), DevTools protocol driver")
+    urls = []
+    for u in rest:
+        href = S.eng.call("checkUrl", u)
+        if href is None:
+            raise Die(f"not a valid http(s) or file URL: {u}")
+        urls.append(href)
+    out = a["out"]
+    if cmd == "extract":
+        r = cmd_extract(S, urls[0], out, mode, dark="only" if a.get("dark-only") else "never" if a.get("no-dark") else "auto")
+        summary = {"command": "extract", "out": os.path.abspath(out), "roles": r["roles"], "confirm": r.get("confirm", UNDEFINED),
+                   "notes": r.get("notes", UNDEFINED), "strategy": r.get("strategy", UNDEFINED)}
+        text = extract_summary(S, r, out)
+    elif cmd == "apply" and a["identity"]:
+        items = cmd_apply_identity(S, urls[0], out, a["identity"], a.get("roles") if a.get("roles") is not True else None, mode)
+        summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "sets": items}
+        text = identity_summary(items, mode)
+    elif cmd == "apply":
+        items = cmd_apply(S, urls[0], out, a["palette"], a.get("roles") if a.get("roles") is not True else None, mode,
+                          not truthy(a.get("recolor-logo")))
+        summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "palettes": items}
+        text = apply_summary(items, mode)
+    else:
+        mx = 8 if "max" not in a else js_number_of(a["max"])
+        if not (mx >= 1):
+            raise Die("--max must be a positive number")
+        take = urls[:int(mx) if mx != float("inf") else len(urls)]
+        conc = js_number_of(a.get("concurrency"))
+        d = cmd_competitors(S, take, out, int(conc) if truthy(conc) and conc != float("inf") else 3)
+        summary = {"command": "competitors", "out": os.path.abspath(out), "ok": len(d["sites"]),
+                   "failed": [s["url"] for s in d["errors"]],
+                   "blocked": [s["url"] for s in d["errors"] if s["status"] == "blocked"],
+                   "parked": [s["url"] for s in d["errors"] if s["status"] == "parked"],
+                   "skipped": urls[len(take):]}
+        text = competitors_summary(S, d, out, len(urls) - len(take))
+    return summary, text
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -1577,47 +1651,27 @@ def main(argv=None):
         if ignore:
             log("warning: --ignore-cert-errors: the headless browser accepts any TLS certificate in this run; "
                 "logo downloads are still verified")
-        browser, errors = cdplib.launch()
+        browser, errors = browserlib.launch()
         if not browser:
-            raise Die("no usable Chromium-based browser.\nTried:\n  " + ("\n  ".join(errors) or "(none found)") +
-                      "\nInstall Chrome or Chromium, or set BRAND_IDENTITY_BROWSER=/path/to/chrome.\n" + NO_SITE_FALLBACK, 4)
-        S = Session(browser, ignore_cert_errors=ignore)
-        if a.get("verbose"):
-            log(f"browser: {browser.executable} ({browser.version}), DevTools protocol driver")
-        urls = []
-        for u in rest:
-            href = S.eng.call("checkUrl", u)
-            if href is None:
-                raise Die(f"not a valid http(s) or file URL: {u}")
-            urls.append(href)
-        out = a["out"]
-        if cmd == "extract":
-            r = cmd_extract(S, urls[0], out, mode, dark="only" if a.get("dark-only") else "never" if a.get("no-dark") else "auto")
-            summary = {"command": "extract", "out": os.path.abspath(out), "roles": r["roles"], "confirm": r.get("confirm", UNDEFINED),
-                       "notes": r.get("notes", UNDEFINED), "strategy": r.get("strategy", UNDEFINED)}
-            text = extract_summary(S, r, out)
-        elif cmd == "apply" and a["identity"]:
-            items = cmd_apply_identity(S, urls[0], out, a["identity"], a.get("roles") if a.get("roles") is not True else None, mode)
-            summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "sets": items}
-            text = identity_summary(items, mode)
-        elif cmd == "apply":
-            items = cmd_apply(S, urls[0], out, a["palette"], a.get("roles") if a.get("roles") is not True else None, mode,
-                              not truthy(a.get("recolor-logo")))
-            summary = {"command": "apply", "out": os.path.abspath(out), "mode": mode, "palettes": items}
-            text = apply_summary(items, mode)
-        else:
-            mx = 8 if "max" not in a else js_number_of(a["max"])
-            if not (mx >= 1):
-                raise Die("--max must be a positive number")
-            take = urls[:int(mx) if mx != float("inf") else len(urls)]
-            conc = js_number_of(a.get("concurrency"))
-            d = cmd_competitors(S, take, out, int(conc) if truthy(conc) and conc != float("inf") else 3)
-            summary = {"command": "competitors", "out": os.path.abspath(out), "ok": len(d["sites"]),
-                       "failed": [s["url"] for s in d["errors"]],
-                       "blocked": [s["url"] for s in d["errors"] if s["status"] == "blocked"],
-                       "parked": [s["url"] for s in d["errors"] if s["status"] == "parked"],
-                       "skipped": urls[len(take):]}
-            text = competitors_summary(S, d, out, len(urls) - len(take))
+            if not errors:
+                raise Die(browserlib.no_browser() + "\n" + NO_SITE_FALLBACK, 4)
+            fix = ("point BRAND_IDENTITY_BROWSER at a browser that starts" if browserlib.pinned()
+                   else "set BRAND_IDENTITY_BROWSER=/path/to/chrome")
+            raise Die("no usable Chromium-based browser.\nTried:\n  " + "\n  ".join(errors) +
+                      f"\nInstall Chrome or Chromium, or {fix}.\n" + NO_SITE_FALLBACK, 4)
+        try:
+            summary, text = _command(cmd, a, rest, browser, ignore, mode)
+        except browserlib.TargetCrashed:
+            browser.close()
+            crashed, browser = browser, None
+            browser = _next_browser(crashed)
+            if browser is None:
+                raise Die(CRASHED, 1) from None
+            log(crash_warning(crashed.executable, browser.executable))
+            try:
+                summary, text = _command(cmd, a, rest, browser, ignore, mode)
+            except browserlib.TargetCrashed:
+                raise Die(CRASHED, 1) from None
     except Blocked as e:
         try:
             os.makedirs(a["out"], exist_ok=True)
@@ -1648,4 +1702,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(sigterm.run(main))

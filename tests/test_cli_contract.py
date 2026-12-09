@@ -130,6 +130,10 @@ class JsonWithBrowser(JsonRows, unittest.TestCase):
             (["site", "apply", self.work, "mock:landing"], ("action", "path", "gates")),
             (["critique", "--palette", os.path.join(self.work, "sets", "A", "palette.json")], ("findings",)),
         ])
+        code, out, _err = in_process("check", "--json")
+        browser = json.loads(out)["browser"]
+        self.assertIn("tried", browser)
+        self.assertEqual(browser["tried"][-1], {"browser": browser["browser"], "ok": True, "error": None})
         code, out, _err = in_process("logos", self.work, "--json")
         sets = json.loads(out)["sets"]
         self.assertEqual(sorted(sets), ["A", "B"])
@@ -177,6 +181,25 @@ class ExitCodes(unittest.TestCase):
         code, out, _err = in_process("init", "X", "--sets", "9", "--root", self.tmp, "--json")
         self.assertEqual(json.loads(out), {"ok": False, "error": "--sets must be 1..4 (3 is the default; 4 is outside "
                                                                  "the token budget)"})
+
+
+class NoBytecode(unittest.TestCase):
+    def test_a_run_leaves_no_pycache_under_the_skill(self):
+        # brand.py sets sys.dont_write_bytecode before it imports a module of the skill; check imports the browser
+        # layer, init the drafting modules
+        import subprocess
+        tmp = tempfile.mkdtemp(prefix="bi-pyc-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        skill = os.path.join(tmp, "brand-identity")
+        shutil.copytree(os.path.dirname(SCRIPTS), skill, ignore=shutil.ignore_patterns("__pycache__", "evals"))
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+        env.update(BRAND_IDENTITY_BROWSER="none", XDG_CACHE_HOME=os.path.join(tmp, "cache"))
+        for argv in (["check"], ["init", "Ferrow", "--sets", "1", "--langs", "en", "--root", tmp]):
+            r = subprocess.run([sys.executable, os.path.join(skill, "scripts", "brand.py"), *argv], cwd=tmp, env=env,
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+            self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)  # check: 1 with the browser hidden
+        left = [d for d, dirs, _f in os.walk(skill) if "__pycache__" in dirs]
+        self.assertEqual(left, [])
 
 
 if __name__ == "__main__":

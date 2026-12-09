@@ -500,7 +500,8 @@ class TestKitPages(unittest.TestCase):
 
     def test_code_sample_uses_a_brand_face(self):
         # a system mono (Consolas on Windows) embeds as Type3 and fails the kit PDF gate
-        css = open(os.path.join(SKILL, "templates", "kit", "kit.css"), encoding="utf-8").read()
+        with open(os.path.join(SKILL, "templates", "kit", "kit.css"), encoding="utf-8") as fh:
+            css = fh.read()
         self.assertIn(".typo pre{font-family:var(--font-mono);font-weight:var(--mono-weight);", css)
         body = css[css.index("\nbody{"):]
         self.assertIn("font-synthesis:none;", body[:body.index("}")])  # a bare <b> on a 400-only face is faux bold
@@ -969,6 +970,45 @@ class TestKitManifest(unittest.TestCase):
             json.dump(m, fh)
         self.assertFalse(kb.build(self._set("A"))["skipped"])
         self.assertTrue(kb.build(self._set("A"))["skipped"])
+
+
+@unittest.skipUnless(BROWSER, "no Chromium-based browser found")
+class TestRenderMany(unittest.TestCase):
+    """identity_card.render_many: a set whose card cannot be set up (no identity.json) is that set's own result while
+    the others are drawn; a second drawing (of a card gated by its first) that fails is that card's result only."""
+
+    def setUp(self):
+        _offline()
+        self.addCleanup(_restore)
+        self.tmp = tempfile.mkdtemp(prefix="bi-cards-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = _copy_demo(self.tmp)
+        self.dirs = [os.path.join(self.work, "sets", s) for s in "ABC"]
+
+    def test_a_set_that_cannot_be_set_up_does_not_stop_the_others(self):
+        os.remove(os.path.join(self.dirs[1], "identity.json"))
+        out = ic.render_many(self.dirs, scale=1.0, date_str="03 OCT 2026")
+        self.assertEqual(list(out), self.dirs)
+        self.assertIsInstance(out[self.dirs[1]], Exception)
+        for d in (self.dirs[0], self.dirs[2]):
+            self.assertIsInstance(out[d], dict, d)
+            self.assertTrue(os.path.isfile(os.path.join(d, "card.png")), d)
+
+    def test_a_second_drawing_that_fails_is_that_card_s_result_only(self):
+        real, rounds = rp.render_many, []
+
+        def wrapped(jobs):
+            rounds.append([os.path.basename(os.path.dirname(j["html"])) for j in jobs])
+            if len(rounds) == 2:
+                return [RuntimeError("the second drawing failed")] * len(jobs)
+            return [{**r, "overflow": ["p.mech: fake overflow"]} if sid == "B" else r
+                    for sid, r in zip(rounds[0], real(jobs))]
+        with mock.patch.object(rp, "render_many", wrapped):
+            out = ic.render_many(self.dirs, scale=1.0, date_str="03 OCT 2026")
+        self.assertEqual(rounds, [["A", "B", "C"], ["B"]])
+        self.assertEqual(str(out[self.dirs[1]]), "the second drawing failed")
+        self.assertIsInstance(out[self.dirs[0]], dict)
+        self.assertIsInstance(out[self.dirs[2]], dict)
 
 
 if __name__ == "__main__":

@@ -53,15 +53,8 @@ def child(work, rest):
     """In-process `brand.py build WORK --json *rest` with browser launches counted; one JSON line on stdout."""
     sys.path.insert(0, SCRIPTS)
     import brand
-    import render_png
-    launches = [0]
-    real = render_png._launch
-
-    def counted(*a, **kw):
-        launches[0] += 1
-        return real(*a, **kw)
-
-    render_png._launch = counted
+    import browserlib
+    before = len(browserlib.LAUNCHES)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         try:
@@ -72,7 +65,7 @@ def child(work, rest):
         build = json.loads(buf.getvalue())
     except ValueError:
         build = None
-    print(json.dumps({"exit": code, "build": build, "launches": launches[0]}))
+    print(json.dumps({"exit": code, "build": build, "launches": len(browserlib.LAUNCHES) - before}))
     return 0
 
 

@@ -1,7 +1,8 @@
-"""The site tool (scripts/site_palette.py) against golden JSON captured from the af7ba40 code on the fixture pages.
+"""The site tool (scripts/site_palette.py) against golden JSON captured on the fixture pages from a committed code ref
+(_meta.code: b964bbe, P6, under Chrome 159; first af7ba40 under Chrome 158).
 
-Re-capture (always from the af7ba40 code, never from the working tree): python tools/capture_site_golden.py
-Runs when the browser has the same major version as the one the golden was captured with (158 == 158) and compares
+Re-capture (from a committed ref, never from the working tree): python tools/capture_site_golden.py --code REF
+Runs when the browser has the same major version as the one the golden was captured with (159 == 159) and compares
 the output exactly; skipped (with the reason) on another platform or another major version.
 """
 import json

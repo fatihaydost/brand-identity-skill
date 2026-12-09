@@ -71,6 +71,11 @@ skills/brand-identity/
     scripts/draft_sync.py   sets.json + brief.json → one merged, checked record per set (§3.4, §4.2 step 1)
     scripts/components.py   the component registry: logo, type, palette and their hooks (§4.8)
     scripts/targets.py      the target registry: the kit's outputs and the paths each one owns (§4.8, §7.3)
+    scripts/browserlib.py   the one browser layer: candidate list, start-up, the site and render profiles, the
+                            render session, the DevTools protocol client (§4.6, §4.7); never imports render_png
+    scripts/render_png.py   the measured render path (render, render_many, screenshot_html, screenshot_many) and
+                            its CLI (`--which`), on browserlib's render session (§4.7)
+    scripts/sigterm.py      SIGTERM → exit 143 for the four CLI entries, so the session closes in `finally`
   templates/{identity.example.json, palette.example.json, sets.example.json, card/, board/, kit/, mock-sites/}
   assets/{fonts/catalog.json, fonts/gf-latin-core.txt, languages.json.gz, ai-defaults.json, library/ (website palettes),
           i18n/{en.json (canonical tool text), tr.json} (§3.6)}
@@ -420,7 +425,7 @@ stdout: one row per set (name · mechanism · gates ✔/✘ · warnings · flags
 `colorlib.py`, `palette_build.py`, `palette_audit.py`, `export_tokens.py`, library tools. Default stdout trimmed to the summary contract (`--full` restores tables); `palette_audit --context identity` skips the
 checks the identity audit owns (card-level text contrast).
 
-### 4.6 Site: `site_palette.py`, `site/site_engine.js`, `cdplib.py`, `site_preview.py`
+### 4.6 Site: `site_palette.py`, `site/site_engine.js`, `browserlib.py`, `site_preview.py`
 
 `apply --identity sets/X/identity.json`: colours as today, plus fonts served to the page as `FontFace`s from the
 font bytes, `font-family` rewritten for the heading/body roles found by `extract` (stylesheets are rewritten in
@@ -435,11 +440,12 @@ JavaScript that runs in the page is unchanged in `site/site_engine.js` (page fun
 as `page.evaluate` did); the pure functions of the old Node side (`buildRoles`, `layoutStress`, `parkedReason`, the
 colour and font libraries) run unchanged in a blank engine page of the same browser, so the arithmetic is the same
 JavaScript. Values cross the protocol as a tree that keeps NaN, ±Infinity, −0 and undefined; JSON files are written
-exactly as `JSON.stringify(v, null, 2)` writes them. What `cdplib.py` does for each playwright-core feature used:
+exactly as `JSON.stringify(v, null, 2)` writes them. What `browserlib.py` does (its `site` profile) for each
+playwright-core feature used:
 
-| Playwright (Node tool) | CDP in `cdplib.py` |
+| Playwright (Node tool) | CDP in `browserlib.py` |
 |---|---|
-| `chromium.launch({headless})` | same executable search; Playwright 1.63's switches except `--no-sandbox` (start-up below); `--remote-debugging-pipe` + `--no-startup-window` on POSIX (over the websocket port Chrome orders custom properties and rasterizes images differently), websocket port on Windows |
+| `chromium.launch({headless})` | the one candidate list of §4.7 (the same browser as the cards); Playwright 1.63's switches except `--no-sandbox` (start-up below); `--remote-debugging-pipe` + `--no-startup-window` on POSIX (over the websocket port Chrome orders custom properties and rasterizes images differently), websocket port on Windows |
 | `browser.newContext({viewport, deviceScaleFactor, isMobile, hasTouch, userAgent, reducedMotion, colorScheme, bypassCSP, locale, ignoreHTTPSErrors})` | `Target.createBrowserContext` + paused `Target.createTarget` (auto-attach, `waitForDebuggerOnStart`); then, in Playwright's order: `Page.enable`, `Log.enable`, lifecycle events, `Runtime.enable`, utility world, `Network.enable`, `Target.setAutoAttach`, `Emulation.setFocusEmulationEnabled`, `Page.setBypassCSP`, `Security.setIgnoreCertificateErrors` (only with --ignore-cert-errors), `Browser.setWindowBounds`, `Emulation.setDeviceMetricsOverride` (+ screen orientation), `Emulation.setTouchEmulationEnabled`, `Emulation.setUserAgentOverride` (+ client hints), `Emulation.setLocaleOverride`, `Page.setFontFamilies` (headless defaults), `Emulation.setEmulatedMedia`, `Runtime.runIfWaitingForDebugger` |
 | `page.goto(url, {waitUntil: 'domcontentloaded', timeout})` | `Page.navigate` → first committed document → `DOMContentLoaded` lifecycle event; response = the main document's final `Network.responseReceived`; error texts as Playwright's (`page.goto: net::… at URL`) |
 | `page.waitForLoadState('networkidle')` | per-frame inflight requests (favicon, EventSource excluded), 500 ms idle timer, page idle when every frame is, sticky until the next commit |
@@ -455,6 +461,7 @@ exactly as `JSON.stringify(v, null, 2)` writes them. What `cdplib.py` does for e
 | `browser.newPage()` for the k-means of the screenshot | the engine page |
 | OOPIFs and workers | `Target.setAutoAttach` on the page; iframes get the same set-up, workers `Runtime`/`Network`; their requests count for network idle |
 | `competitors --concurrency 3` | three browsers over the pipe (one client each), or three websocket clients |
+| a page target that crashes (`Inspector.targetCrashed`) | `TargetCrashed` at once, not a time-out; the site command closes its browser and runs once more with the next candidate that starts and reports another `Browser.version` (issue #8; a second install of the same product is skipped), saying so on stderr; with none, it stops with a message naming `BRAND_IDENTITY_BROWSER` and the mock pages |
 
 Equivalence (2026-10-03, Chrome for Testing 153, Linux): on the 25 fixture/mock cases every output file, stdout and
 exit code is the same as the Node tool's (204 files; PNGs byte for byte, JSON identical apart from timestamps). On
@@ -473,15 +480,44 @@ differences between them are of the same kind.
 - Templates in `templates/{card,board,kit}/`, filled from identity.json; local `@font-face` from the cache instances;
   no external requests in outputs.
 - `BRAND_IDENTITY_BROWSER=none` (any case) hides every browser (for CI's browserless job).
-- Browser start-up (shared by `render_png.py` and `cdplib.py`, `render_png.start_browser`): the browser starts with
-  its sandbox. If it exits during start-up (a container or CI runner without user namespaces: "No usable sandbox!"),
-  it starts once more with `--no-sandbox`, and that browser keeps the flag for the rest of the process; as root the
-  flag is set from the start. The stderr line that explains a failed start goes into the error. `brand.py check`
-  really starts the browser on `about:blank` and says when it needed `--no-sandbox`. DevTools runs on a random
-  local port without `--remote-allow-origins` (our client sends no Origin header; web pages get 403). Localhost
-  DevTools requests bypass any proxy (`HTTP_PROXY`, the Windows registry proxy); `cdplib` takes the browser socket
-  path from `DevToolsActivePort` and makes no HTTP request. `site_palette.py` closes its browser in a `finally`, so
-  an interrupt does not leave Chrome running.
+- **One browser layer** (`browserlib.py`): the site tool and the render path use the same candidate list, the same
+  start-up and the same DevTools client; `render_png` imports `browserlib`, never the other way round.
+- **Candidates** (`browserlib.candidates()`, printed by `render_png.py --which` and `brand.py check`): with
+  `BRAND_IDENTITY_BROWSER` set, that value is the whole list (one path, or several separated by `os.pathsep`; a
+  value naming no existing file is an error that names the variable, not a silent fall-back to discovery); else
+  `CHROMIUM_PATH` as a hint, then Google Chrome, Chromium, Microsoft Edge, Playwright's Chromium, Brave, Playwright's
+  headless shell. A browser that does not start hands over to the next one of the list
+  (`browserlib.first_that_starts`), one error line per candidate; one that exited during start-up is not started
+  again in that process, a time-out is tried again on the next call. Nothing is written to disk about which browser
+  worked.
+- **Start-up** (both profiles): the browser starts with its sandbox. If it exits during start-up (a container or CI
+  runner without user namespaces: "No usable sandbox!"), it starts once more with `--no-sandbox`, and that browser
+  keeps the flag for the rest of the process; as root the flag is set from the start. The stderr line that explains
+  a failed start goes into the error. On POSIX each browser gets a short `TMPDIR` of its own (`bi-sock-*`, 0700, in
+  the temp folder or, when that is too long for the 104-byte socket path of macOS, `/tmp`, `/var/tmp` or the user
+  cache), removed with its profile when the browser closes. DevTools runs over a pipe on Linux and macOS and on a
+  random local port on Windows (`BRAND_IDENTITY_CDP=websocket` takes the port anywhere, for diagnosis); a pipe-driven
+  browser runs in its own process session, so a signal to the skill's process group does not stop it behind the
+  skill's own close, and it still exits when its pipe closes (even when the skill is killed); without
+  `--remote-allow-origins`; localhost DevTools requests bypass any proxy; the socket path comes from
+  `DevToolsActivePort` and no HTTP request is made. `brand.py check` really starts the browser on `about:blank`,
+  reports every candidate it tried with its reason, and says when it needed `--no-sandbox` or when no folder is
+  short enough for the socket.
+- **Two profiles:** `site` (Playwright's command line, an incognito browser context per page) for third-party pages;
+  `render` (software GL through ANGLE, file access from `file://` pages so a card can load fonts outside its folder)
+  for the skill's own pages. A third-party page never opens in the render profile.
+- **One render session per process** (`browserlib.session()`): the first render starts it, every later render of
+  the command uses it, each page in its own window and browser context, closed afterwards. A build starts it in the
+  background while its first set builds (`browserlib.prestart`, warmed with one small screenshot), draws its cards
+  together and then the board and review together (`render_png.render_many` / `screenshot_many`, `BATCH` = 4 pages
+  at a time; one page's error is its own result). A canonical build with a live site starts two browsers: the
+  render session and the `site_palette.py` child's site browser. The session closes when the command returns
+  (`brand._main`'s `finally`), at `atexit`, and on SIGTERM (the four CLI entries exit 143, `sigterm.py`);
+  `site_preview` ends its `site_palette.py` child when it is interrupted. A browser that died is started once more;
+  a crashed page is drawn again once with the same browser, the session reopened (the render path does not change
+  browser in the middle of a build). A screenshot that fails with "Unable to capture screenshot" is tried once more
+  with a note on stderr; one whose page's renderer went away is a crash. `BRAND_IDENTITY_SESSION=off` draws with a
+  browser per call (diagnosis, `docs/testing.md`).
 
 ### 4.8 Registries: `components.py`, `targets.py`
 
