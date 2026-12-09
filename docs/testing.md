@@ -16,14 +16,16 @@
   competitors); all 204 output files, stdout and exit codes were identical (PNGs byte for byte, JSON apart from
   timestamps). Live sites vary run to run with either tool.
 - **Site tool golden** (`tests/test_site_golden.py`): six fixture cases of `site_palette.py` compared exactly with
-  JSON captured from the `af7ba40` code (`tools/capture_site_golden.py`). They run only on the machine that captured them
-  (`_meta.machine`, a salted hash of its machine id: fonts and rasteriser change the measurements, so CI skips) and
-  with the same browser major version (Chrome 158); otherwise they skip with the reason in the message. They also
-  depend on the machine's installed fallback fonts: installing `ttf-ms-fonts` on the capturing Arch machine
-  (2026-12-08) changed two cases (`test_extract_svg_logo`, `test_identity_site`) with no code change; with a
-  fontconfig file that rejects that package's files (`FONTCONFIG_FILE`) they pass again. Pinning or shipping the
-  fixtures' fallback fonts is a portability item for P7. Since Chrome 159 reached that machine (2026-12-09) the
-  cases skip there too, until the golden is captured again on purpose.
+  JSON captured with `tools/capture_site_golden.py` from a committed code ref (`_meta.code`, never the working tree):
+  first from `af7ba40` under Chrome 158, now from `b964bbe` (P6) under Chrome 159. They run only on the machine that
+  captured them (`_meta.machine`, a salted hash of its machine id: fonts and rasteriser change the measurements, so
+  CI skips) and with the same browser major version (Chrome 159); otherwise they skip with the reason in the
+  message. They also depend on the machine's installed fallback fonts: installing `ttf-ms-fonts` on the capturing
+  Arch machine (2026-12-08) changed two cases (`test_extract_svg_logo`, `test_identity_site`) with no code change, so
+  the golden is run and captured with a fontconfig file that rejects that package's files (`FONTCONFIG_FILE`).
+  Pinning or shipping the fixtures' fallback fonts is a portability item for P7. Moving to Chrome 159 (2026-12-09)
+  kept it a regression check: P6's tool matched a capture of `fc48367`'s code under 159 in all six cases before the
+  golden was captured again from P6, and the two captures' results are identical.
 - **Browser layer diagnosis switches** (not for users; not in SKILL.md): `BRAND_IDENTITY_SESSION=off` draws every
   render with a browser of its own (start, draw, close) instead of the process's one render session, the way every
   render worked before P6. Use it to tell whether a failure comes from sharing the session (a page that sees an
@@ -197,8 +199,9 @@ that draws the letter A of its brand name, "each A's crossbar", and a set name "
 The two P6 rows (2026-12-09, Google Chrome 159.0.8154.58, after a reboot, the other project's jobs stopped) were
 measured alternating, three runs each: P6 cold 10.26 / 10.17 / 10.15 s, sets_b 4.71–4.84 s; fc48367 cold 14.66 /
 14.43 / 14.66 s, sets_b 6.42–6.68 s (load average 1.5–2.5 before the runs). Three more P6 runs, each started once
-the load had settled (1.2, 1.2, 1.8): cold 10.28 / 10.04 / 10.23 s. Against the base measured beside it the cold
-build is 30.6 % faster (the plan's gate: ≥ 30 %); the design's ≤ 10.0 s is missed by about 0.2 s. Earlier quiet
+the load had settled (1.8, 1.2, 1.2): cold 10.28 / 10.04 / 10.23 s. Against the base measured beside it the cold
+build is 30.6 % faster (the plan's gate: ≥ 30 %); the design's ≤ 10.0 s is missed by about 0.2 s. Decided
+(2026-12-09, Fatih): the measured 10.2 s is accepted for P6, and the ≤ 10 s goal is revisited with P8. Earlier quiet
 figures of the same build: 13.9 s (cb6459d, 2026-12-03) and 14.3 s (fc48367, 2026-12-07, P6's plan). Where the time
 went: one render browser per command instead of five (cards, board and review, mock screens), started while the
 first set builds and warmed with one small screenshot, and the three cards, then board and review, drawn together;
@@ -208,10 +211,11 @@ Test suite (`python -m pytest -n 6 --dist worksteal -rs tests`, this machine, al
 quiet machine (2026-12-09, load 2.1 and 8.9 before the run): fc48367 316.6 s for 961 tests, P6 288.8 s for 1069
 tests (8.8 % faster with 108 more tests). Loaded machine (2026-12-08, load 10–14 before each run, up to 30 during
 them): fc48367 506.0 / 464.1 / 490.7 s, P6 493.3 / 465.7 s (the third P6 run was lost to a reboot). The P6 plan's
-criterion (≥ 15 % faster than its base, measured side by side) is not met: the browser start-ups the session saves
-are a small share of the suite, whose time is in the tests that build or render. The ≤ 120 s goal moves to P8 (the
-suite split). CI cells at the P6 head: Ubuntu 3.10 CI_UBUNTU310, Ubuntu 3.13 CI_UBUNTU313, Windows CI_WINDOWS,
-macOS CI_MACOS (CI_MACOS_WORKERS workers).
+criterion (≥ 15 % faster than its base, measured side by side) was not met: the browser start-ups the session saves
+are a small share of the suite, whose time is in the tests that build or render. Decided (2026-12-09, Fatih): the
+8.8 % is accepted for P6, and the design's ≤ 120 s goal for the suite moves to P8 (the suite split). CI at 77c6cad
+(run 48125418292, 2026-12-08, the last all-green run of the P6 branch): `fast-gate` 2.5 min; `platform` Ubuntu 3.10
+11.2 min, Ubuntu 3.13 16.5 min, Windows 20.5 min, macOS 28.8 min (3 workers, 1057 tests).
 
 ## Real runs
 
