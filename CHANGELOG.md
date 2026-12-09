@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **One browser layer:** the cards, board, kit, mock screens and the live-site tool now find, start and drive the
+  browser through one module (`browserlib.py`). Behaviour changes:
+  - **The site tool uses the same browser as the cards.** On a machine with a Playwright download as well as Chrome,
+    `site extract` and `site apply` now open the installed Chrome (the order is Chrome, Chromium, Edge, Playwright's
+    Chromium, Brave, Playwright's headless shell); before, they took Playwright's Chromium.
+  - **`BRAND_IDENTITY_BROWSER` pins the list.** When it is set it is the whole list: it may hold several paths
+    separated by the system's path separator (`:` or `;`), and a value that names no existing file is an error that
+    says so instead of a silent fall-back to discovery. `CHROMIUM_PATH` stays a hint ahead of discovery and is not
+    read when `BRAND_IDENTITY_BROWSER` is set.
+  - **A browser that does not start hands over to the next one** of the list, in every command (before, only the
+    site tool did this; the cards and `check` stopped at the first).
+  - **`brand.py check` reports every browser it tried** and why each failed, then the one that works.
+- **Long temp folders:** each browser gets a short temp folder of its own for its socket, removed when it closes, so
+  a long `TMPDIR` (common on macOS and in sandboxes) no longer stops the browser with "Socket path too long", and no
+  `com.google.Chrome.*` folders are left in `/tmp`.
+- **A crashed page is tried again (issue #8 stays open):** a page that crashes is seen at once instead of after a
+  time-out. A site command then runs once more with the next browser of the list that reports another version
+  (a second install of the same Chrome is skipped) and says so; the render path draws the page again once with the
+  same browser. A screenshot that fails with "Unable to capture screenshot" is retried once, with a note.
+- **An interrupt closes the browser:** Ctrl+C or a SIGTERM during `build` (also while its site child runs) leaves no
+  browser, child process or temp folder behind; a SIGTERM ends the command with exit code 143.
+- **Faster builds:** a command starts one render browser and draws every page in it; `build` starts it while the
+  first set builds and draws the cards, then the board and review, together. A cold three-set build takes about
+  10.2 s instead of 14.7 s on the test machine (`docs/testing.md`).
 - **`brand.py next WORK`** and a **`next:` line after every command** (all but `critique`): the one command to run
   next in the work folder, read from its files (no brief → `init`, no draft → `schema sets` with the cards to read,
   draft problems → `validate`, stale logo sheet → `logos`, stale board → `build`, gates → `build --sets`, no pick →

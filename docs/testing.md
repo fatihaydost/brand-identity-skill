@@ -2,7 +2,7 @@
 
 ## Code
 
-- **943 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
+- **1069 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
   the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on the fixture pages in
   `tests/site/fixtures/`, the bundled language data against gflanguages (`tests/test_languages_data.py`, needs
   `requirements-dev.txt`) and the uv re-run of the entry scripts (`tests/test_pydeps.py`).
@@ -18,7 +18,23 @@
 - **Site tool golden** (`tests/test_site_golden.py`): six fixture cases of `site_palette.py` compared exactly with
   JSON captured from the `af7ba40` code (`tools/capture_site_golden.py`). They run only on the machine that captured them
   (`_meta.machine`, a salted hash of its machine id: fonts and rasteriser change the measurements, so CI skips) and
-  with the same browser major version (Chrome 158); otherwise they skip with the reason in the message.
+  with the same browser major version (Chrome 158); otherwise they skip with the reason in the message. They also
+  depend on the machine's installed fallback fonts: installing `ttf-ms-fonts` on the capturing Arch machine
+  (2026-12-08) changed two cases (`test_extract_svg_logo`, `test_identity_site`) with no code change; with a
+  fontconfig file that rejects that package's files (`FONTCONFIG_FILE`) they pass again. Pinning or shipping the
+  fixtures' fallback fonts is a portability item for P7. Since Chrome 159 reached that machine (2026-12-09) the
+  cases skip there too, until the golden is captured again on purpose.
+- **Browser layer diagnosis switches** (not for users; not in SKILL.md): `BRAND_IDENTITY_SESSION=off` draws every
+  render with a browser of its own (start, draw, close) instead of the process's one render session, the way every
+  render worked before P6. Use it to tell whether a failure comes from sharing the session (a page that sees an
+  earlier page's state, a browser left in a bad state) or from the page itself: if a test or a build passes with
+  `off` and fails without it, look at the session. `BRAND_IDENTITY_CDP=websocket` takes the DevTools websocket port
+  instead of the pipe on Linux and macOS, the transport Windows always uses, so the Windows path can be run on
+  Linux.
+- **Plain and site pages on macOS:** `tests/test_browser_launch.py`'s check that a plain (render profile) page does
+  not get the site profile's reduced-motion emulation asserts the plain page's side on Linux and Windows only. On
+  macOS a plain page takes the system's own "Reduce motion" setting (on, on the GitHub runner), so there only the
+  site page's emulation is checked, and a plain page that wrongly got it would pass on macOS.
 - **Smoke test** (`python tools/smoke_test.py`): every script runs end to end the way an agent calls it, every agent
   manifest carries the same version, no shipped script disables TLS or pipes a download into a shell, SKILL.md stays
   under 8 KB with a description under 600 characters, and each reference card stays under its byte cap.
@@ -47,6 +63,11 @@ runner's temp folder, a path with spaces and non-ASCII characters, and points `T
 smoke test and the end-to-end flow run from there. `HOME`, `USERPROFILE` and `LOCALAPPDATA` stay where they are.
 The step after the copy (`python tools/hard_path.py --check`) prints the working, temp and cache folders and fails
 the job if any of them lacks a space or a non-ASCII character.
+To repeat it locally, export the lines `hard_path.py --base DIR` prints and run the tests from `BI_HARD_ROOT`;
+with `uv run`, also set `UV_CACHE_DIR` to uv's usual cache, or uv builds the interpreter under the `cache ğ` folder
+and `tests/test_pydeps.py`'s stand-in uv (whose `#!` line is that interpreter's path) fails on the space. Keep
+`DIR` short, as CI's `RUNNER_TEMP` is: from a base of about 50 characters a `next:` line passes 240 bytes, and the
+code before P6 could not start the browser at all ("Socket path too long").
 
 Measured on PR #10 (three runs, 2026-12-01, six serial cells): `fast-gate` 1–2 min; `platform` Ubuntu 13–18 min,
 Windows 20–25 min, macOS 28–33 min (plus queue time; macOS runners can wait or, under GitHub capacity limits, not
@@ -140,6 +161,8 @@ browser starts. Linux (CachyOS, kernel 7.3), 12 CPUs, Python 3.13, Google Chrome
 | registries and in-process palette (cb6459d) | 13.9 s · 3 cards · 5 launches | 0.2 s · 0 cards · 0 launches | 6.3 s · 1 card · 3 launches |
 | agent interface (P5, d8d4f49), 2026-12-07 | 17.6 s · 3 cards · 5 launches | 0.2 s · 0 cards · 0 launches | 7.9 s · 1 card · 3 launches |
 | cb6459d again, same session | 18.0 s · 3 cards · 5 launches | 0.3 s · 0 cards · 0 launches | 8.2 s · 1 card · 3 launches |
+| one browser layer (P6, ad82b90), 2026-12-09 | 10.2 s · 3 cards · 1 launch | 0.2 s · 0 cards · 0 launches | 4.8 s · 1 card · 1 launch |
+| fc48367 (P6's base) again, same session | 14.7 s · 3 cards · 5 launches | 0.2 s · 0 cards · 0 launches | 6.6 s · 1 card · 3 launches |
 
 The before row was measured in the same session as the after row. The first baseline (2026-11-29, Chrome
 158.0.8127.36, with other builds running on the machine) gave cold 30.7–35.1 s and noop 27.2–27.5 s with the same
@@ -171,7 +194,24 @@ d8d4f49 (P5): 21 pass, 0 fail of 21, no new gate; `validate` on the 21 built cop
 warnings in 7 folders (5 `text.second-person`, 2 `text.other-set`; the two `other-set` ones are false hits: a set
 that draws the letter A of its brand name, "each A's crossbar", and a set name "Close" found inside "closed").
 
-≤ 10 s target: P6, parallel page rendering in one browser session.
+The two P6 rows (2026-12-09, Google Chrome 159.0.8154.58, after a reboot, the other project's jobs stopped) were
+measured alternating, three runs each: P6 cold 10.26 / 10.17 / 10.15 s, sets_b 4.71–4.84 s; fc48367 cold 14.66 /
+14.43 / 14.66 s, sets_b 6.42–6.68 s (load average 1.5–2.5 before the runs). Three more P6 runs, each started once
+the load had settled (1.2, 1.2, 1.8): cold 10.28 / 10.04 / 10.23 s. Against the base measured beside it the cold
+build is 30.6 % faster (the plan's gate: ≥ 30 %); the design's ≤ 10.0 s is missed by about 0.2 s. Earlier quiet
+figures of the same build: 13.9 s (cb6459d, 2026-12-03) and 14.3 s (fc48367, 2026-12-07, P6's plan). Where the time
+went: one render browser per command instead of five (cards, board and review, mock screens), started while the
+first set builds and warmed with one small screenshot, and the three cards, then board and review, drawn together;
+the set building itself (about 4 s) is outside the browser layer and the cards wait for it.
+
+Test suite (`python -m pytest -n 6 --dist worksteal -rs tests`, this machine, alternating with fc48367's copy):
+quiet machine (2026-12-09, load 2.1 and 8.9 before the run): fc48367 316.6 s for 961 tests, P6 288.8 s for 1069
+tests (8.8 % faster with 108 more tests). Loaded machine (2026-12-08, load 10–14 before each run, up to 30 during
+them): fc48367 506.0 / 464.1 / 490.7 s, P6 493.3 / 465.7 s (the third P6 run was lost to a reboot). The P6 plan's
+criterion (≥ 15 % faster than its base, measured side by side) is not met: the browser start-ups the session saves
+are a small share of the suite, whose time is in the tests that build or render. The ≤ 120 s goal moves to P8 (the
+suite split). CI cells at the P6 head: Ubuntu 3.10 CI_UBUNTU310, Ubuntu 3.13 CI_UBUNTU313, Windows CI_WINDOWS,
+macOS CI_MACOS (CI_MACOS_WORKERS workers).
 
 ## Real runs
 
