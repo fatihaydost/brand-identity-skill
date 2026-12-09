@@ -2,7 +2,9 @@
 """SIGTERM for the command-line tools (stdlib only; loaded by brand.py, so it stays light).
 
 POSIX: the handler records the signal in SEEN and raises SystemExit(143), so `finally` blocks (the render session's
-close) and atexit run; Python's default would end the process at once.
+close) and atexit run; Python's default would end the process at once. A second SIGTERM only records itself (it must
+not cut the clean-up the first one began); the command stops at the next check() or at its end. SIGKILL is the
+escalation for a command that does not stop.
 
 Python runs a signal handler between two bytecodes of the main thread. When that point is inside a callback whose
 exceptions Python only prints ("Exception ignored in ..."): a weakref callback such as importlib's module-lock

@@ -21,9 +21,10 @@
   time-out. A site command then runs once more with the next browser of the list that reports another version
   (a second install of the same Chrome is skipped) and says so; the render path draws the page again once with the
   same browser. A screenshot that fails with "Unable to capture screenshot" is retried once, with a note.
-- **An interrupt closes the browser:** Ctrl+C or a SIGTERM during `build` (also while its site child runs, and also
-  when the whole process group gets the signal, as systemd and tree-killing tools send it) leaves no browser, child
-  process or temp folder behind; a SIGTERM ends the command with exit code 143.
+- **An interrupt closes the browser:** Ctrl+C or a SIGTERM during `build` (also while its site child runs) leaves no
+  browser, child process or temp folder behind; a SIGTERM ends the command with exit code 143. When the whole process
+  group gets the signal (as systemd and tree-killing tools send it) the same holds on Linux and macOS, where the
+  browser is driven over its DevTools pipe; over the websocket port (Windows) it is not promised.
 - **Faster builds:** a command starts one render browser and draws every page in it; `build` starts it while the
   first set builds and draws the cards, then the board and review, together. A cold three-set build takes about
   10.2 s instead of 14.7 s on the test machine (`docs/testing.md`).
