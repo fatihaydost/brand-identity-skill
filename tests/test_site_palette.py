@@ -1439,6 +1439,24 @@ class SiteRetry(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.out, "extract.json")))
         self.assertLess(time.monotonic() - t0, 120)  # not the set-up batch's 15 x 30 s
 
+    def test_a_crash_in_a_best_effort_step_is_retried_not_swallowed(self):
+        # the text count is a best-effort step (another error there gives textChars 0); a crash must reach the retry
+        real_eval, crashed = browserlib.Page.evaluate, []
+
+        def evaluate(page, src, *args, **kw):
+            if not crashed and "innerText : '').replace(/\\s+/g, '').length" in str(src):
+                crashed.append(1)
+                raise browserlib.TargetCrashed("Runtime.evaluate: the page crashed")
+            return real_eval(page, src, *args, **kw)
+        with mock.patch.object(browserlib.Page, "evaluate", evaluate):
+            code, err, launched = self.run_main({"chrome": "Chrome/158.0", "edge": "Edg/142.0"},
+                                                lambda n, real, *args, **kw: real(*args, **kw))
+        self.assertEqual(crashed, [1])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launched, ["chrome", "edge"])
+        self.assertIn(M.crash_warning(os.path.join(self.tmp, "chrome"), os.path.join(self.tmp, "edge")), err)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "extract.json")))
+
     def test_the_crash_warning_names_issue_8_only_on_windows(self):
         self.assertEqual(M.crash_warning("/x/chrome", "/x/edge", "linux"),
                          "warning: /x/chrome crashed while loading or capturing the page; trying again with /x/edge")

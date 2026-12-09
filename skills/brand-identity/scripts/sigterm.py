@@ -20,14 +20,16 @@ SEEN = []  # the signals seen by the handler (SIGTERM), in order
 
 
 def install():
-    """POSIX: SIGTERM records itself in SEEN and raises SystemExit(143). For a script's entry only (run)."""
+    """POSIX: SIGTERM records itself in SEEN; the first one raises SystemExit(143), later ones only record (the first
+    one's `finally` blocks are running). For a script's entry only (run)."""
     if os.name != "posix":
         return
     import signal
 
     def _exit(signum, _frame):
         SEEN.append(signum)
-        raise SystemExit(EXIT)
+        if len(SEEN) == 1:  # a later SIGTERM (the group's, then a parent's) must not cut the clean-up the first began
+            raise SystemExit(EXIT)
     signal.signal(signal.SIGTERM, _exit)
 
 

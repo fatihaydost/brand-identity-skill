@@ -221,6 +221,9 @@ class Session(unittest.TestCase):
     def setUp(self):
         import render_png
         self.rp = render_png
+        patcher = mock.patch.object(browserlib, "_DEAD", {})  # a start-up exit seen by an earlier test of this worker
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.mkdtemp(prefix="bi-session-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         browserlib.close_sessions()
@@ -419,6 +422,9 @@ class Many(unittest.TestCase):
     def setUp(self):
         import render_png
         self.rp = render_png
+        patcher = mock.patch.object(browserlib, "_DEAD", {})  # a start-up exit seen by an earlier test of this worker
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.mkdtemp(prefix="bi-many-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         browserlib.close_sessions()
@@ -600,6 +606,9 @@ class Prestart(unittest.TestCase):
     def setUp(self):
         import render_png
         self.rp = render_png
+        patcher = mock.patch.object(browserlib, "_DEAD", {})  # a start-up exit seen by an earlier test of this worker
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.mkdtemp(prefix="bi-prestart-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         browserlib.close_sessions()
@@ -683,6 +692,32 @@ def main():
 
 sys.exit(sigterm.run(main))
 """
+
+
+SECOND = """import os, signal, sys, time
+sys.path.insert(0, {scripts!r})
+import sigterm
+
+def main():
+    try:
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)
+    finally:
+        os.kill(os.getpid(), signal.SIGTERM)  # the group's SIGTERM, then the parent's: during the clean-up
+        time.sleep(0.2)
+        print("clean-up finished", flush=True)
+
+sys.exit(sigterm.run(main))
+"""
+
+
+@posix_signals
+class SecondSigterm(unittest.TestCase):
+    def test_a_second_sigterm_does_not_cut_the_clean_up(self):
+        r = subprocess.run([sys.executable, "-c", SECOND.format(scripts=SCRIPTS)], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.returncode, 143, r.stderr)
+        self.assertIn("clean-up finished", r.stdout)
 
 
 @posix_signals
@@ -862,10 +897,12 @@ class Interrupt(unittest.TestCase):
         """Processes whose command line names our TMPDIR (the browsers: --user-data-dir=<TMPDIR>/bi-...)."""
         return {pid: cmd for pid, (_pp, cmd) in processes().items() if self.tmpdir in cmd}
 
-    def interrupt(self, sig, wait_for_site=False, before_cards=False):
+    def interrupt(self, sig, wait_for_site=False, before_cards=False, group=False, env=None):
+        """Signal `brand.py build` (with group=True: the build runs in its own session and the whole process group
+        gets the signal, as systemd and tree-killing harnesses send it). (exit code, stderr)."""
         proc = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "brand.py"), "build", self.work],
-                                env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE)
+                                env=dict(self.env, **(env or {})), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=group)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         seen = []
         if wait_for_site:
@@ -882,7 +919,10 @@ class Interrupt(unittest.TestCase):
             # card.html is written just before the card is drawn
             self.assertFalse(os.path.exists(os.path.join(self.work, "sets", "A", "card.html")),
                              "the browser started only when the cards were drawn")
-        proc.send_signal(sig)
+        if group:
+            os.killpg(proc.pid, sig)
+        else:
+            proc.send_signal(sig)
         try:
             _out, err = proc.communicate(timeout=60)
         except subprocess.TimeoutExpired:
@@ -915,6 +955,23 @@ class Interrupt(unittest.TestCase):
         code, err = self.interrupt(signal.SIGTERM, wait_for_site=True)
         self.assertEqual(code, 143, err)
 
+    def test_sigterm_to_the_group_during_the_site_tool_leaves_nothing(self):
+        # the site child gets the group's SIGTERM and then its parent's: the second one must not cut its close
+        self.with_site()
+        code, err = self.interrupt(signal.SIGTERM, wait_for_site=True, group=True)
+        self.assertEqual(code, 143, err)
+
+    def test_sigint_to_the_group_during_the_site_tool_leaves_nothing(self):
+        self.with_site()
+        self.interrupt(signal.SIGINT, wait_for_site=True, group=True)
+
+    def test_sigterm_to_the_group_over_the_websocket_leaves_no_browser(self):
+        # the websocket transport: a cut close would leave the browser itself running, not only its folders
+        self.with_site()
+        code, err = self.interrupt(signal.SIGTERM, wait_for_site=True, group=True,
+                                   env={"BRAND_IDENTITY_CDP": "websocket"})
+        self.assertEqual(code, 143, err)
+
 
 @needs_browser
 class Crash(unittest.TestCase):
@@ -926,6 +983,9 @@ class Crash(unittest.TestCase):
     def setUp(self):
         import render_png
         self.rp = render_png
+        patcher = mock.patch.object(browserlib, "_DEAD", {})  # a start-up exit seen by an earlier test of this worker
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.mkdtemp(prefix="bi-crash-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         browserlib.close_sessions()
@@ -1016,34 +1076,61 @@ class Crash(unittest.TestCase):
         self.assertEqual(conn.crashed, set())
 
     def test_a_crash_event_that_comes_while_the_set_up_waits_stops_it(self):
-        # the crash event is pumped by the set-up batch's own wait (one poll after the first reply of the page's
-        # session), not already in before it starts; only the calls not answered yet are given up
+        # the crash event is pumped by the set-up batch's own wait: once Page.enable's reply is in, the replies of the
+        # page's later set-up calls are held back, the next poll brings the crash event alone (so later set-up calls
+        # are still unanswered when it comes), and the held replies arrive after it; only the calls not answered yet
+        # are given up
         b = self.site_browser()
         conn = b.main.conn
-        real_send, real_poll, sent = conn.send, conn.ws.poll, []
+        real_send, real_poll, sent, later, held = conn.send, conn.ws.poll, [], set(), []
 
         def send(m, params=None, session=None):
             mid = real_send(m, params, session)
             if m == "Page.enable" and session and not sent:
                 sent.append((mid, session))
+            elif sent and session == sent[0][1]:
+                later.add(mid)
             return mid
 
         def poll(timeout):
+            if getattr(poll, "done", False):
+                out, held[:] = held + list(real_poll(timeout)), []
+                return out
             out = list(real_poll(timeout))
-            if sent and not getattr(poll, "done", False):
-                if getattr(poll, "answered", False):
-                    poll.done = True
-                    out.append(json.dumps({"method": "Inspector.targetCrashed", "params": {},
-                                           "sessionId": sent[0][1]}))
-                elif any(json.loads(raw).get("id") == sent[0][0] for raw in out):
-                    poll.answered = True
+            if getattr(poll, "answered", False):
+                held.extend(out)
+                poll.done = True
+                poll.unanswered = later - set(conn.replies)  # sent, no reply in yet
+                return [json.dumps({"method": "Inspector.targetCrashed", "params": {}, "sessionId": sent[0][1]})]
+            if sent and any(json.loads(raw).get("id") == sent[0][0] for raw in out):
+                poll.answered = True
+                held.extend(raw for raw in out if json.loads(raw).get("id") in later)
+                out = [raw for raw in out if json.loads(raw).get("id") not in later]
             return out
         with mock.patch.object(conn, "send", send), mock.patch.object(conn.ws, "poll", poll):
             with self.assertRaises(browserlib.TargetCrashed):
                 b.new_page()
         self.assertTrue(poll.done)
+        self.assertTrue(poll.unanswered, "no set-up call after Page.enable was unanswered when the crash came")
         self.assertNotIn(sent[0][0], conn.abandoned)  # its reply was taken: nothing to give up
         self.assertEqual(b.new_page().evaluate("() => 1"), 1)
+
+    def test_a_page_whose_set_up_fails_otherwise_is_closed(self):
+        # not a crash: an error reply or a time-out in the set-up leaves no window and context behind either
+        b = self.site_browser()
+        conn = b.main.conn
+
+        def pages():
+            return {t["targetId"] for t in conn.call("Target.getTargets")["targetInfos"] if t["type"] == "page"}
+        before, mine, created = pages(), set(b.main.mine), set(b.created)
+        contexts = set(conn.call("Target.getBrowserContexts")["browserContextIds"])
+        with mock.patch.object(browserlib.Page, "_initialize", side_effect=browserlib.CDPError("Page.enable: boom")):
+            with self.assertRaises(browserlib.CDPError):
+                b.new_page()
+        self.assertEqual(pages(), before)
+        self.assertEqual(set(conn.call("Target.getBrowserContexts")["browserContextIds"]), contexts)
+        self.assertEqual(b.main.mine, mine)
+        self.assertEqual(set(b.created), created)
 
     @contextlib.contextmanager
     def crash_event(self, page, method, with_reply=True):
@@ -1344,6 +1431,19 @@ class Teardown(unittest.TestCase):
             with self.assertRaises(browserlib.CDPError):
                 t.poll(1)
         self.assertTrue(t.closed)
+
+    def test_a_closed_pipe_is_a_cdp_error_on_send_and_poll(self):
+        # a RenderSession closed after its lock wait ran out while another thread still draws
+        r, w = os.pipe()
+        r2, w2 = os.pipe()
+        self.addCleanup(os.close, w)
+        self.addCleanup(os.close, r2)
+        t = browserlib.PipeTransport(r, w2)
+        t.close()
+        for call in (lambda: t.send("{}"), lambda: t.poll(0.1)):
+            with self.assertRaises(browserlib.CDPError) as cm:
+                call()
+            self.assertIn("DevTools pipe closed", str(cm.exception))
 
     def test_an_interrupted_shutdown_keeps_the_process_for_the_next_close(self):
         proc = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL)

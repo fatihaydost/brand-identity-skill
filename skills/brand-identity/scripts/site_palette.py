@@ -614,17 +614,23 @@ def read_scheme(S, url, out, scheme, shots=True, logo=False):
             try:
                 page.screenshot_element("[data-bi-site-logo]", os.path.join(out, "logo.png"))
                 raw["logo"]["file"] = "logo.png"
+            except browserlib.TargetCrashed:  # a crash is the command's retry, not a missing logo shot
+                raise
             except Exception:  # noqa: BLE001
                 pass
         if logo and truthy(raw.get("logo")):
             save_logo_source(S, page, raw, out)
         try:
             raw["textChars"] = page.evaluate(S.src["pageTextChars"])
+        except browserlib.TargetCrashed:
+            raise
         except Exception:  # noqa: BLE001
             raw["textChars"] = 0
         if logo and shots:
             try:
                 shoot_header(S, page, os.path.join(cur, f"header{sx}.png"))
+            except browserlib.TargetCrashed:
+                raise
             except Exception as e:  # noqa: BLE001
                 log(f"header shot failed: {e}")
         return raw, S.eng.call("buildRoles", raw, css_texts)
@@ -1156,6 +1162,8 @@ def cmd_apply_identity(S, url, out, identities, roles_file, mode):
                     shoot(S, page, os.path.join(d, f"full{sx}.png"), True)
                     try:
                         shoot_header(S, page, os.path.join(d, f"header{sx}.png"))
+                    except browserlib.TargetCrashed:
+                        raise
                     except Exception as e:  # noqa: BLE001
                         log(f"header shot failed: {e}")
                 per[kind] = {"contrastGuard": guard, "fonts": fonts, "logo": logo, "layoutStress": stress}

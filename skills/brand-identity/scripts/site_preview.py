@@ -45,6 +45,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import sigterm  # noqa: E402
+import browserlib  # noqa: E402
 import render_png  # noqa: E402
 
 try:
@@ -158,7 +159,7 @@ def site_problems():
     if not os.path.isfile(SITE_TOOL) or not os.path.isfile(os.path.join(SITE_DIR, "site_engine.js")):
         probs.append(f"the live-site tool is missing ({SITE_TOOL}); reinstall the skill")
     if not render_png.find_browser():
-        probs.append(render_png.NO_BROWSER)
+        probs.append(browserlib.no_browser())
     return probs
 
 
@@ -189,10 +190,19 @@ def run_site(args, timeout=1800, expect=(), ignore_cert_errors=False):
         fail(f"site_palette.py {args[0]} printed something that is not JSON: {out[:200]}")
 
 
-def _end(proc):
-    """Stop a child: terminate (its SIGTERM handler closes its browser), after 5 s kill."""
+END_GRACE = 5  # seconds a child interrupted with its parent (Ctrl+C) gets to end by itself
+
+
+def _end(proc, grace=0):
+    """Stop a child: after `grace` seconds for it to end by itself, terminate (its SIGTERM handler closes its
+    browser; on Windows terminate is a hard kill), after 5 s more kill."""
     if proc.poll() is not None:
         return
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
     proc.terminate()
     try:
         proc.wait(timeout=5)
@@ -220,8 +230,9 @@ def _relay(args, timeout):
             sigterm.check()  # a SIGTERM whose SystemExit was swallowed ends the child here, not when it is done
         proc.wait()
         reader.join()
-    except BaseException:  # Ctrl+C, SIGTERM (SystemExit), a broken stream: the child and its browser go too
-        _end(proc)
+    except BaseException as exc:  # Ctrl+C, SIGTERM (SystemExit), a broken stream: the child and its browser go too
+        # Ctrl+C reached the child too: give it time to close its browser before terminate (a hard kill on Windows)
+        _end(proc, END_GRACE if isinstance(exc, KeyboardInterrupt) else 0)
         raise
     finally:
         timer.cancel()
@@ -377,7 +388,7 @@ def mock_preview(a):
         have = sorted(f[:-5] for f in os.listdir(TEMPLATE_DIR) if f.endswith(".html")) if os.path.isdir(TEMPLATE_DIR) else []
         fail(f"mock template(s) not found: {', '.join(missing)} in {TEMPLATE_DIR} (available: {', '.join(have) or 'none'})", 2)
     if not render_png.find_browser():
-        fail(render_png.NO_BROWSER, 3)
+        fail(browserlib.no_browser(), 3)
     logo = read_logo(a.logo)
     copy = load_copy(a.copy)
     kraft = next((g["hex"] for g in a.grounds if g["name"].lower() == "kraft"), None)
@@ -1156,7 +1167,7 @@ def _apply_live(args, work, url, dirs):
 def _apply_mock(args, work, templates, dirs):
     out = os.path.join(work, "site")
     if not render_png.find_browser():
-        fail(render_png.NO_BROWSER, 3)
+        fail(browserlib.no_browser(), 3)
     missing = [t for t in templates if not os.path.isfile(os.path.join(TEMPLATE_DIR, f"{t}.html"))]
     if missing:
         fail(f"mock template(s) not found: {', '.join(missing)} (available: {', '.join(TEMPLATES)})", 2)
@@ -1334,7 +1345,11 @@ def site_check():
 
 def check():
     probs = site_problems()
-    browser = render_png.find_browser()
+    started = browserlib.check() if render_png.find_browser() else None  # the candidate that really starts
+    browser = started["browser"] if started and started["ok"] else None
+    if started and not started["ok"]:
+        probs.append("no candidate browser starts: " + "; ".join(f"{t['browser']}: {t['error']}"
+                                                                  for t in started["tried"]))
     sc = site_check() if not probs else None
     if sc is not None and not sc.get("ok"):
         st = sc.get("selfTest") or {}

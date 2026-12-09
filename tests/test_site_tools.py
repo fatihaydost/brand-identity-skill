@@ -520,6 +520,28 @@ class TestSiteToolChecks(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_a_pinned_list_naming_no_file_is_said_as_such(self):
+        import browserlib
+        missing = os.path.join(tempfile.gettempdir(), "bi-no-such-browser")
+        with unittest.mock.patch.dict(os.environ, {"BRAND_IDENTITY_BROWSER": missing}):
+            self.assertIn(browserlib.no_browser(), sp.site_problems())
+            self.assertIn("BRAND_IDENTITY_BROWSER names no existing file", browserlib.no_browser())
+
+    @unittest.skipUnless(BROWSER and os.name != "nt", "needs a browser; the dead candidate is a shell script")
+    def test_check_reports_the_browser_that_starts(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        dead = os.path.join(tmp, "dead-browser")
+        with open(dead, "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(dead, 0o755)
+        env = dict(os.environ, BRAND_IDENTITY_BROWSER=os.pathsep.join([dead, BROWSER]))
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "site_preview.py"), "--check"], env=env,
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        info = json.loads(r.stdout)
+        self.assertEqual(info["browserForMocks"], BROWSER, r.stderr)
+        self.assertTrue(info["mockPreviewReady"])
+
     def test_bad_input_exit_codes(self):
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "site_preview.py"), "--mock", "nosuch",
                             "--palettes", EXAMPLE, "--out", tempfile.gettempdir()],

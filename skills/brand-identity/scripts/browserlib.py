@@ -454,6 +454,8 @@ def spawn(cmd, profile, **kw):
         then = kw.pop("preexec_fn", None)
         hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
 
+        # preexec_fn runs in the forked child, and prestart() starts browsers from a background thread, where CPython
+        # calls preexec_fn unsafe: keep this hook (and _start_pipe's fds) to setrlimit/dup/dup2, nothing more
         def preexec():
             resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
             if then:
@@ -832,6 +834,8 @@ class PipeTransport:
         os.set_blocking(self.w, False)
 
     def send(self, text):
+        if self.closed:
+            raise CDPError("DevTools pipe closed")
         view = memoryview(text.encode("utf-8") + b"\0")
         while view:
             try:
@@ -848,6 +852,8 @@ class PipeTransport:
         out = self._parse()
         if out:
             return out
+        if self.closed:
+            raise CDPError("DevTools pipe closed")
         r, _, _ = select.select([self.r], [], [], max(0.0, timeout))
         if not r:
             return []
@@ -1116,6 +1122,8 @@ class Browser:
         self._transport = None
         self.proc = self.main = None
         self._attempt = 0
+        with _OPEN_LOCK:
+            _OPEN.add(self)  # until close() is done: a close cut short (a second signal) is finished at atexit
         try:
             self.socket_dir = new_socket_dir()  # the browser's TMPDIR, removed by close()
             _, self.no_sandbox = start_browser(executable, lambda ns: self._start(ns, timeout))
@@ -1167,7 +1175,7 @@ class Browser:
         to_chrome_r, to_chrome_w = os.pipe()
         from_chrome_r, from_chrome_w = os.pipe()
 
-        def fds():  # in the child: our pipe ends become fds 3 (commands in) and 4 (replies out)
+        def fds():  # in the child: our pipe ends become fds 3 and 4 (thread context: dup/dup2 only, see spawn)
             a, b = os.dup(to_chrome_r), os.dup(from_chrome_w)
             os.dup2(a, 3)
             os.dup2(b, 4)
@@ -1252,6 +1260,8 @@ class Browser:
         self.proc = None
 
     def close(self):
+        """Stop the browser and remove its profile and socket folders. The browser stays in the process's open list
+        until this is done, so a close cut short is done again by the atexit hook (close_open)."""
         self._shutdown()
         if self.socket_dir:
             shutil.rmtree(self.socket_dir, ignore_errors=True)
@@ -1260,6 +1270,21 @@ class Browser:
             if not os.path.exists(self._tmp):
                 break
             time.sleep(0.3)
+        with _OPEN_LOCK:
+            _OPEN.discard(self)
+
+
+_OPEN = set()  # every Browser started in this process whose close() has not finished
+_OPEN_LOCK = threading.Lock()
+
+
+def close_open():
+    """Close every browser still open (atexit): the site tool's, or any whose close a second signal cut short."""
+    with _OPEN_LOCK:
+        left = list(_OPEN)
+    for b in left:
+        with contextlib.suppress(Exception):
+            b.close()
 
 
 class Client:
@@ -1329,18 +1354,20 @@ class Client:
             params["browserContextId"] = ctx
         if plain:
             params["newWindow"] = True
-        with self.browser.lock:
-            tid = self.conn.call("Target.createTarget", params)["targetId"]
-            self.mine.add(tid)
-            self.browser.created[tid] = self
-        page.target_id = tid
-        if not self.conn.wait(lambda: tid in self.attached, 30):
-            raise CDPError("the new page did not attach")
-        page._attach(self.attached.pop(tid))
         try:
+            with self.browser.lock:
+                tid = self.conn.call("Target.createTarget", params)["targetId"]
+                self.mine.add(tid)
+                self.browser.created[tid] = self
+            page.target_id = tid
+            if not self.conn.wait(lambda: tid in self.attached, 30):
+                raise CDPError("the new page did not attach")
+            page._attach(self.attached.pop(tid))
             page._initialize()
-        except TargetCrashed:  # no caller gets this page to close: close its target and context here
-            page.close()
+        except Exception:  # a crash, an error reply, a time-out: no caller gets this page to close, so close it here
+            with contextlib.suppress(Exception):
+                page.close()
+            tid = getattr(page, "target_id", None)
             self.mine.discard(tid)
             with self.browser.lock:
                 self.browser.created.pop(tid, None)
@@ -1562,6 +1589,7 @@ def close_sessions():
         _CANCEL.clear()
 
 
+atexit.register(close_open)  # registered first, so it runs after close_sessions (atexit is last-in, first-out)
 atexit.register(close_sessions)
 
 
