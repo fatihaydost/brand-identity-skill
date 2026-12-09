@@ -1059,11 +1059,13 @@ class Crash(unittest.TestCase):
 
     def test_crashed_target_raises_within_two_seconds(self):
         page = self.site_browser().new_page()
+        crashed_at = []  # the clock starts when Chrome reports the crash: Page.crash itself took 4.3 s on a macOS runner
+        page.conn.on("Inspector.targetCrashed", lambda _p, _s: crashed_at.append(time.monotonic()), page.session)
         page.conn.send("Page.crash", session=page.session)
-        t0 = time.monotonic()
         with self.assertRaises(browserlib.TargetCrashed):
             page.evaluate("() => 1")
-        self.assertLessEqual(time.monotonic() - t0, 2)
+        self.assertEqual(len(crashed_at), 1)
+        self.assertLessEqual(time.monotonic() - crashed_at[0], 2)
         t0 = time.monotonic()
         with self.assertRaises(browserlib.TargetCrashed):  # every later call too, without waiting
             page.evaluate("() => 2")
