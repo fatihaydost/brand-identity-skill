@@ -1185,7 +1185,12 @@ class Browser:
         cmd = [self.executable, *self._switches(), *extra, f"--user-data-dir={profile}", "--remote-debugging-pipe",
                "--no-startup-window"]
         try:
-            self.proc = spawn(cmd, profile, preexec_fn=fds, close_fds=False, env=browser_env(self.socket_dir))
+            # POSIX, its own session: a signal to our process group (systemd, a harness killing the tree, Ctrl+C in a
+            # terminal) does not stop the browser behind close(), whose helpers would still be writing the profile
+            # after close() removed it. It still ends with us: Chrome exits when its pipe closes, even on SIGKILL.
+            # (The websocket transport stays in our group: nothing would end it if we were killed.)
+            self.proc = spawn(cmd, profile, preexec_fn=fds, close_fds=False, env=browser_env(self.socket_dir),
+                              start_new_session=os.name == "posix")
         except BaseException:
             for fd in (to_chrome_w, from_chrome_r):
                 os.close(fd)

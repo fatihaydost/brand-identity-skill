@@ -496,7 +496,9 @@ differences between them are of the same kind.
   a failed start goes into the error. On POSIX each browser gets a short `TMPDIR` of its own (`bi-sock-*`, 0700, in
   the temp folder or, when that is too long for the 104-byte socket path of macOS, `/tmp`, `/var/tmp` or the user
   cache), removed with its profile when the browser closes. DevTools runs over a pipe on Linux and macOS and on a
-  random local port on Windows (`BRAND_IDENTITY_CDP=websocket` takes the port anywhere, for diagnosis), without
+  random local port on Windows (`BRAND_IDENTITY_CDP=websocket` takes the port anywhere, for diagnosis); a pipe-driven
+  browser runs in its own process session, so a signal to the skill's process group does not stop it behind the
+  skill's own close, and it still exits when its pipe closes (even when the skill is killed); without
   `--remote-allow-origins`; localhost DevTools requests bypass any proxy; the socket path comes from
   `DevToolsActivePort` and no HTTP request is made. `brand.py check` really starts the browser on `about:blank`,
   reports every candidate it tried with its reason, and says when it needed `--no-sandbox` or when no folder is

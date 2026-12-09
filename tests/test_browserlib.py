@@ -860,6 +860,39 @@ class Relay(unittest.TestCase):
         self.assertTrue(wait_for(lambda: pid not in processes(), 5), "site_palette.py's stand-in is still running")
 
 
+HOLD = """import sys, time
+sys.path.insert(0, {scripts!r})
+import browserlib
+b = browserlib.session().browser if sys.argv[1] == "render" else browserlib.launch()[0]
+print(b.proc.pid, flush=True)
+time.sleep(120)
+"""
+
+
+@needs_browser
+@posix_signals
+class KilledWithItsGroup(unittest.TestCase):
+    """The pipe-driven browser runs in its own session (a signal to our group does not cut close() short), yet it
+    does not outlive us: when our whole process group is SIGKILLed, its pipe closes and it exits."""
+
+    def test_no_browser_outlives_a_sigkill_to_the_group(self):
+        for profile in ("site", "render"):
+            with self.subTest(profile=profile):
+                tmp = tempfile.mkdtemp(prefix="bi-t-", dir="/tmp" if os.path.isdir("/tmp") else None)
+                self.addCleanup(shutil.rmtree, tmp, True)  # a SIGKILL leaves the folders (it cannot be caught)
+                env = {k: v for k, v in os.environ.items() if k not in ("BRAND_IDENTITY_CDP", "BRAND_IDENTITY_SESSION")}
+                env["TMPDIR"] = tmp
+                proc = subprocess.Popen([sys.executable, "-c", HOLD.format(scripts=SCRIPTS), profile], env=env,
+                                        stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
+                                        start_new_session=True)
+                pid = int(proc.stdout.readline())
+                self.addCleanup(lambda p=pid: p in processes() and os.kill(p, signal.SIGKILL))
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                proc.stdout.close()
+                self.assertTrue(wait_for(lambda p=pid: p not in processes(), 10), f"{profile} browser {pid} outlived us")
+
+
 @needs_browser
 @posix_signals
 class Interrupt(unittest.TestCase):
@@ -897,7 +930,7 @@ class Interrupt(unittest.TestCase):
         """Processes whose command line names our TMPDIR (the browsers: --user-data-dir=<TMPDIR>/bi-...)."""
         return {pid: cmd for pid, (_pp, cmd) in processes().items() if self.tmpdir in cmd}
 
-    def interrupt(self, sig, wait_for_site=False, before_cards=False, group=False, env=None):
+    def interrupt(self, sig, wait_for_site=False, before_cards=False, group=False, env=None, folders=True):
         """Signal `brand.py build` (with group=True: the build runs in its own session and the whole process group
         gets the signal, as systemd and tree-killing harnesses send it). (exit code, stderr)."""
         proc = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "brand.py"), "build", self.work],
@@ -929,7 +962,8 @@ class Interrupt(unittest.TestCase):
             proc.kill()
             self.fail(f"brand.py build did not exit after {sig!r}")
         def clean():
-            return not self.ours() and not os.listdir(self.tmpdir) and not set(seen) & set(processes())
+            return (not self.ours() and not (folders and os.listdir(self.tmpdir))
+                    and not set(seen) & set(processes()))
         self.assertTrue(wait_for(clean, 5), f"left behind: {self.ours()} {os.listdir(self.tmpdir)} "
                         f"{set(seen) & set(processes())}")
         return proc.returncode, err.decode("utf-8", "replace")
@@ -966,10 +1000,12 @@ class Interrupt(unittest.TestCase):
         self.interrupt(signal.SIGINT, wait_for_site=True, group=True)
 
     def test_sigterm_to_the_group_over_the_websocket_leaves_no_browser(self):
-        # the websocket transport: a cut close would leave the browser itself running, not only its folders
+        # the websocket transport (Windows'; on POSIX a diagnosis switch): a cut close would leave the browser itself
+        # running. Its browser stays in our process group (nothing else would end it if we were killed), so the
+        # group's SIGTERM reaches it too and a helper may still write its profile after close(): processes only
         self.with_site()
         code, err = self.interrupt(signal.SIGTERM, wait_for_site=True, group=True,
-                                   env={"BRAND_IDENTITY_CDP": "websocket"})
+                                   env={"BRAND_IDENTITY_CDP": "websocket"}, folders=False)
         self.assertEqual(code, 143, err)
 
 
