@@ -275,7 +275,7 @@ docs/                    architecture, testing, images
 
 ## Translations
 
-[한국어 (Korean)](translations/ko/SKILL.md). The English `skills/brand-identity/SKILL.md` is canonical.
+[한국어 (Korean)](translations/ko/SKILL.md) · [Português do Brasil (Brazilian Portuguese)](translations/pt-BR/SKILL.md). The English `skills/brand-identity/SKILL.md` is canonical.
 
 ## Licence
 
