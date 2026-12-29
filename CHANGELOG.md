@@ -106,7 +106,7 @@
   dependencies of `requirements-ci.lock`, all from a copy of the repo on a path with spaces and non-ASCII characters,
   with the temp and cache folders there too. A single `ci-gate` job summarises the required checks for branch
   protection. A first-time contributor's PR runs once a maintainer approves it. A weekly watch (also runnable on demand
-  via `workflow_dispatch`) on the same three systems with Python 3.10 and 3.14 runs the full browser unit suite in
+  via `workflow_dispatch`) on Ubuntu and Windows (Python 3.10 and 3.14) and macOS (Python 3.14) runs the full browser unit suite in
   parallel (with the network tests), the smoke test and the end-to-end flow on the newest dependencies in the `>=`
   ranges, starting from a clean venv so the scripts install their own packages through uv; it keeps one `ci-nightly`
   issue open while it is not green.

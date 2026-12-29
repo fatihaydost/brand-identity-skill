@@ -101,9 +101,18 @@ class Runner(unittest.TestCase):
 
 
 class BrowserVersion(unittest.TestCase):
-    def test_windows_reads_the_file_version(self):
+    def test_windows_uses_file_version_api_without_powershell(self):
+        with mock.patch.object(e2e.os, "name", "nt"), \
+                mock.patch.object(e2e, "_windows_file_version", return_value="Google Chrome 131.0.6778.86"), \
+                mock.patch.object(e2e.subprocess, "run") as run:
+            self.assertEqual(e2e.browser_version(r"C:\Program Files\Google\chrome.exe"),
+                             "Google Chrome 131.0.6778.86")
+        run.assert_not_called()
+
+    def test_windows_falls_back_to_powershell_when_api_returns_none(self):
         done = subprocess.CompletedProcess([], 0, stdout="Google Chrome 131.0.6778.86\r\n", stderr="")
         with mock.patch.object(e2e.os, "name", "nt"), \
+                mock.patch.object(e2e, "_windows_file_version", return_value=None), \
                 mock.patch.object(e2e.subprocess, "run", return_value=done) as run:
             self.assertEqual(e2e.browser_version(r"C:\Program Files\Google\it's\chrome.exe"),
                              "Google Chrome 131.0.6778.86")
@@ -113,11 +122,20 @@ class BrowserVersion(unittest.TestCase):
 
     def test_windows_failure_is_none(self):
         with mock.patch.object(e2e.os, "name", "nt"), \
+                mock.patch.object(e2e, "_windows_file_version", return_value=None), \
                 mock.patch.object(e2e.subprocess, "run", side_effect=OSError("no powershell")):
             self.assertIsNone(e2e.browser_version(r"C:\chrome.exe"))
         empty = subprocess.CompletedProcess([], 1, stdout="", stderr="boom")
-        with mock.patch.object(e2e.os, "name", "nt"), mock.patch.object(e2e.subprocess, "run", return_value=empty):
+        with mock.patch.object(e2e.os, "name", "nt"), \
+                mock.patch.object(e2e, "_windows_file_version", return_value=None), \
+                mock.patch.object(e2e.subprocess, "run", return_value=empty):
             self.assertIsNone(e2e.browser_version(r"C:\chrome.exe"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows version.dll check")
+    def test_windows_api_reads_python_executable_version(self):
+        ver = e2e._windows_file_version(sys.executable)
+        self.assertTrue(ver)
+        self.assertRegex(ver, r"\d+\.\d+")
 
     def test_elsewhere_asks_the_browser(self):
         done = subprocess.CompletedProcess([], 0, stdout="Google Chrome 158.0.8127.88\n", stderr="")

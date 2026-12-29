@@ -119,22 +119,86 @@ def run_step(cmd, args, cwd=None, env=None, timeout=STEP_TIMEOUT):
     return code
 
 
+def _windows_file_version(path):
+    """ProductName + ProductVersion via Windows version.dll (no PowerShell subprocess), or None."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        ver = ctypes.WinDLL("version", use_last_error=True)
+    except OSError:
+        return None
+    ver.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    ver.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    ver.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
+    ver.GetFileVersionInfoW.restype = wintypes.BOOL
+    ver.VerQueryValueW.argtypes = [wintypes.LPCVOID, wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPVOID),
+                                   ctypes.POINTER(wintypes.UINT)]
+    ver.VerQueryValueW.restype = wintypes.BOOL
+
+    dummy = wintypes.DWORD(0)
+    size = ver.GetFileVersionInfoSizeW(path, ctypes.byref(dummy))
+    if not size:
+        return None
+    buf = ctypes.create_string_buffer(size)
+    if not ver.GetFileVersionInfoW(path, 0, size, buf):
+        return None
+
+    def query_str(subblock):
+        ptr = wintypes.LPVOID()
+        length = wintypes.UINT(0)
+        ok = ver.VerQueryValueW(buf, subblock, ctypes.byref(ptr), ctypes.byref(length))
+        if not ok or not ptr.value or not length.value:
+            return ""
+        return ctypes.wstring_at(ptr.value, length.value).rstrip("\x00").strip()
+
+    ptr = wintypes.LPVOID()
+    length = wintypes.UINT(0)
+    lang_cp = "040904b0"
+    if (ver.VerQueryValueW(buf, r"\VarFileInfo\Translation", ctypes.byref(ptr), ctypes.byref(length))
+            and ptr.value and length.value >= 4):
+        pair = (wintypes.WORD * 2).from_address(ptr.value)
+        lang_cp = f"{pair[0]:04x}{pair[1]:04x}"
+
+    name = query_str(rf"\StringFileInfo\{lang_cp}\ProductName")
+    version = query_str(rf"\StringFileInfo\{lang_cp}\ProductVersion")
+    out = f"{name} {version}".strip()
+    if out:
+        return out
+
+    ptr = wintypes.LPVOID()
+    length = wintypes.UINT(0)
+    if ver.VerQueryValueW(buf, "\\", ctypes.byref(ptr), ctypes.byref(length)) and ptr.value and length.value >= 24:
+        dwords = (wintypes.DWORD * 6).from_address(ptr.value)
+        ms, ls = dwords[2], dwords[3]
+        return f"{ms >> 16}.{ms & 0xffff}.{ls >> 16}.{ls & 0xffff}"
+    return None
+
+
 def browser_version(browser):
     """Name and version of the browser at `browser`, or None.
 
-    Windows Chrome/Edge print nothing for --version (GUI binaries), so there it is the executable's file version.
+    Windows Chrome/Edge print nothing for --version (GUI binaries), so there it reads the executable's file version
+    through version.dll first (fast, no subprocess) and falls back to PowerShell.
     """
     if not browser:
         return None
     if os.name == "nt":
+        ver = _windows_file_version(browser)
+        if ver:
+            return ver
         path = browser.replace("'", "''")
         script = (f"$v = (Get-Item -LiteralPath '{path}').VersionInfo; "
                   '"$($v.ProductName) $($v.ProductVersion)"')
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+        timeout = 60
     else:
         cmd = [browser, "--version"]
+        timeout = 20
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:

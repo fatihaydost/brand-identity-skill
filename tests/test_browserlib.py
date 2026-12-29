@@ -1214,7 +1214,7 @@ class Crash(unittest.TestCase):
         with self.crash_event(page, "Runtime.evaluate", with_reply=False) as ids:
             with self.assertRaises(browserlib.TargetCrashed):
                 page.evaluate("() => new Promise(r => setTimeout(() => r(1), 300))")
-            page.conn.sleep(1.0)  # the reply arrives meanwhile
+            page.conn.wait(lambda: ids[0] not in page.conn.abandoned, 5.0)  # wait for the reply to arrive and be dropped
         self.assertEqual(len(ids), 1)
         self.assertNotIn(ids[0], page.conn.replies)
         self.assertNotIn(ids[0], page.conn.abandoned)  # it arrived and was dropped
