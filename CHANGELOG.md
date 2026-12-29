@@ -98,16 +98,18 @@
   instead of being hidden.
 - **Broken `brief.json`:** a brief that is not valid JSON is a gate on each set with the file, line and column,
   instead of a traceback.
-- **CI:** every PR runs a fast gate (Ubuntu, Python 3.13: unit tests without a browser, the smoke test with
-  `claude plugin validate --strict`, the eval case check), then a platform proof in four cells (Ubuntu with Python
-  3.10 and 3.13, macOS and Windows with 3.13): all unit tests with Chrome, run in parallel with pytest-xdist, and an
-  end-to-end user flow (init, draft, logos, build, kit, site extract) on the locked dependencies of
-  `requirements-ci.lock`, all from a copy of the repo on a path with spaces and non-ASCII characters, with the temp
-  and cache folders there too. A first-time contributor's PR runs once a
-  maintainer approves it. A weekly watch on the same three systems with Python 3.10 and 3.14 runs the unit tests (with
-  the network tests), the smoke test and the end-to-end flow on the newest dependencies in the `>=` ranges, starting
-  from a clean venv so the scripts install their own packages through uv; it keeps one `ci-nightly` issue open while
-  it is not green.
+- **CI:** a `changes` job classifies docs-only changes (`README.md`, `CHANGELOG.md`, `LICENSE`, notices, `docs/`,
+  `translations/`) so they skip heavy runs and finish in under a minute. Every code PR runs `fast-gate` (Ubuntu,
+  Python 3.13: browserless unit tests in parallel with pytest-xdist, the smoke test with `claude plugin validate --strict`,
+  the eval case check) in parallel with three `platform` cells (Ubuntu, macOS, Windows with Python 3.13): the smoke
+  test with Chrome and an end-to-end user flow (init, draft, logos, build, kit, site extract) on the locked
+  dependencies of `requirements-ci.lock`, all from a copy of the repo on a path with spaces and non-ASCII characters,
+  with the temp and cache folders there too. A single `ci-gate` job summarises the required checks for branch
+  protection. A first-time contributor's PR runs once a maintainer approves it. A weekly watch (also runnable on demand
+  via `workflow_dispatch`) on the same three systems with Python 3.10 and 3.14 runs the full browser unit suite in
+  parallel (with the network tests), the smoke test and the end-to-end flow on the newest dependencies in the `>=`
+  ranges, starting from a clean venv so the scripts install their own packages through uv; it keeps one `ci-nightly`
+  issue open while it is not green.
 - **uv install hint:** when uv is missing, the scripts print the address of uv's installation page instead of a
   command that pipes a download into a shell.
 - **Logo download:** the TLS certificate is verified. On a certificate error the logo is skipped with a warning and

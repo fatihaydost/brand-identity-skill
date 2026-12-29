@@ -46,18 +46,21 @@
 
 ## CI
 
-Three layers, in `.github/workflows/`:
+Two workflows, in `.github/workflows/`:
 
 | Layer | When | Runners | Python | Dependencies | What runs |
 |---|---|---|---|---|---|
-| `fast-gate` (`ci.yml`) | every PR (a first-time contributor's after a maintainer approves the run), push to `main`, by hand | Ubuntu | 3.13 | locked | unit tests with the browser hidden (`BRAND_IDENTITY_BROWSER=none`, the browser tests skip), the smoke test with `claude plugin validate --strict`, the eval case check (`tools/check_eval_cases.py --scaffold`) |
-| `platform (<os>, <python>)` (`ci.yml`, after the fast gate) | same | Ubuntu, macOS, Windows (four cells) | Ubuntu 3.10, 3.13; macOS and Windows 3.13 (3.10 there only in the nightly) | locked | from a copy of the repo on a hard path (below): all unit tests with the runner's Chrome, in parallel (`python -m pytest -n auto --dist worksteal -rs tests`, skip reasons in the log), the smoke test, the end-to-end user flow (`tools/e2e_user_flow.py`: init, draft, logos, build, kit, site extract, each `brand.py` command through `uv run --no-project --with-requirements requirements-ci.lock`, the environment the scripts build for themselves when their packages are missing); the Chrome version is logged and the flow's JSON goes into the job summary |
-| `nightly` (`nightly.yml`) | Mondays 06:00 UTC, by hand | Ubuntu, macOS, Windows | 3.10, 3.14 | newest in the `>=` ranges | all unit tests with the network tests (`BI_NETWORK_TESTS=1`), the smoke test, the end-to-end flow started from a clean venv (`--runner hop`), so `brand.py` installs its own packages through uv from `requirements.txt` the way it does for a user on first use |
+| `changes` (`ci.yml`) | every PR (a first-time contributor's after a maintainer approves the run), push to `main`, by hand | Ubuntu | system `python3` | none | `tools/ci_changes.py` classifies changed files; docs-only changes (`README.md`, `CHANGELOG.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `TRADEMARKS.md`, `docs/**`, `translations/**`) skip unit tests and heavy platform jobs; anything else fails safe to `code=true` |
+| `fast-gate` (`ci.yml`, after `changes`) | same | Ubuntu | 3.13 | locked | on code changes: unit tests with the browser hidden (`BRAND_IDENTITY_BROWSER=none`, `python -m pytest -n auto --dist worksteal -rs tests`) and `claude plugin validate --strict`; always: `tools/smoke_test.py` (without a browser) and `tools/check_eval_cases.py --scaffold` |
+| `platform (<os>, <python>)` (`ci.yml`, in parallel with `fast-gate` on code changes) | same (skipped on docs-only changes) | Ubuntu, macOS, Windows (three cells) | 3.13 | locked | from a copy of the repo on a hard path (below): `tools/smoke_test.py` with the runner's Chrome and the end-to-end user flow (`tools/e2e_user_flow.py`: init, draft, logos, build, kit, site extract, each `brand.py` command through `uv run --no-project --with-requirements requirements-ci.lock`, the environment the scripts build for themselves when their packages are missing); the Chrome version is logged and the flow's JSON goes into the job summary |
+| `ci-gate` (`ci.yml`, after `changes`, `fast-gate`, `platform`) | same | Ubuntu | none | none | single required check for branch protection: passes when `changes` and `fast-gate` succeed and `platform` succeeds on code changes (or skips on docs-only changes) |
+| `nightly` (`nightly.yml`) | Mondays 06:00 UTC, by hand (`workflow_dispatch`) | Ubuntu, macOS, Windows (six cells) | 3.10, 3.14 | newest in the `>=` ranges | full unit test suite in parallel (`python -m pytest -n auto --dist worksteal -rs tests`) with the runner's Chrome and the network tests (`BI_NETWORK_TESTS=1`), the smoke test, and the end-to-end flow started from a clean venv (`--runner hop`), so `brand.py` installs its own packages through uv from `requirements.txt` the way it does for a user on first use |
 
-The platform job runs the unit tests with pytest and pytest-xdist (both only in `requirements-dev.txt` and the
-lock), one worker per CPU, idle workers taking tests from busy ones. The tests stay `unittest` tests and the local
-command stays `python -m unittest discover -s tests`; for the parallel run locally, `pip install pytest pytest-xdist`
-and `python -m pytest -n auto tests`. The fast gate and the nightly keep `unittest`.
+CI runs the unit tests with pytest and pytest-xdist (both only in `requirements-dev.txt` and the lock), one worker
+per CPU, idle workers taking tests from busy ones. The tests stay `unittest` tests and the local command stays
+`python -m unittest discover -s tests`; for the parallel run locally, `pip install pytest pytest-xdist` and
+`python -m pytest -n auto tests`. To run the full 3-OS browser unit test suite on demand in GitHub Actions (for
+example before a release or after a browser-layer change), trigger `nightly.yml` via `workflow_dispatch`.
 
 Before the tests the platform job copies the repo with `tools/hard_path.py` to `Çalışma Klasörü/bi` under the
 runner's temp folder, a path with spaces and non-ASCII characters, and points `TMP`, `TEMP`, `TMPDIR` and
@@ -76,9 +79,11 @@ Windows 20–25 min, macOS 28–33 min (plus queue time; macOS runners can wait 
 start at all, which shows as a cancelled job). Measured on PR #11 (2026-12-03, four parallel cells from the hard
 path): `fast-gate` 1–2 min; `platform` Ubuntu 8–11 min, Windows 12–17 min, macOS 15–28 min. The macOS time depends
 mostly on the runner GitHub hands out: the same commit took 15 min in one attempt and 28 in the next. Measured on
-PR #12 and its merge (2026-12-03, 763 tests): `platform` Ubuntu 8–14 min, Windows 16–22 min, macOS 34–37 min. Job
-limits: 15 min for the fast gate, 60 min for a platform cell (a guard against a hung job, set above the slowest
-macOS run seen; it was 45 min until the macOS cell reached 37).
+PR #12 and its merge (2026-12-03, 763 tests): `platform` Ubuntu 8–14 min, Windows 16–22 min, macOS 34–37 min. With
+1,079 tests by 2026-12-29, PR platform cells reached Ubuntu 16–17 min, Windows 24–27 min and macOS 28–29 min, so the
+PR platform cells were trimmed to the smoke test and end-to-end user flow while the full parallel browser suite stays
+in `nightly.yml` (weekly and on demand via `workflow_dispatch`). Job limits: 5 min for `changes` and `ci-gate`, 15 min
+for `fast-gate`, 20 min for a PR `platform` cell, and 60 min for a `nightly` cell.
 
 The self-install hop (`pydeps.ensure()` re-running a script through uv when its packages are missing) runs for real
 only in the nightly flow; on PRs it is covered by `tests/test_pydeps.py` with a stand-in uv (not on Windows). After
