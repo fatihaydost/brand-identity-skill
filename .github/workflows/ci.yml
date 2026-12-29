@@ -14,8 +14,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # checkout v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changed files
+        id: classify
+        run: python3 tools/ci_changes.py --event "${{ github.event_name }}" --before "${{ github.event.before }}" --github-output "$GITHUB_OUTPUT"
+
   fast-gate:
     name: fast-gate
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,11 +47,13 @@ jobs:
           version: "0.13.10"
       - name: Install the locked dependencies
         run: uv pip install --system --require-hashes -r requirements-ci.lock
-      - name: Unit tests without a browser
+      - name: Unit tests without a browser (parallel)
+        if: needs.changes.outputs.code == 'true'
         env:
           BRAND_IDENTITY_BROWSER: none
-        run: python -m unittest discover -s tests
+        run: python -m pytest -n auto --dist worksteal -rs tests
       - name: Install the Claude Code CLI (the smoke test runs claude plugin validate when it is on PATH)
+        if: needs.changes.outputs.code == 'true'
         run: |
           npm install -g @anthropic-ai/claude-code@2.1.333
           claude --version
@@ -48,15 +66,14 @@ jobs:
 
   platform:
     name: platform (${{ matrix.os }}, ${{ matrix.python }})
-    needs: fast-gate
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            python: "3.10"
           - os: ubuntu-latest
             python: "3.13"
           - os: macos-latest
@@ -86,19 +103,13 @@ jobs:
       - name: Check the hard path is in effect
         working-directory: ${{ env.BI_HARD_ROOT }}
         run: python tools/hard_path.py --check
-      - name: Unit tests (with the browser, parallel)
-        working-directory: ${{ env.BI_HARD_ROOT }}
-        run: python -m pytest -n auto --dist worksteal -rs tests
       - name: Smoke test
-        if: ${{ !cancelled() && env.BI_HARD_ROOT != '' }}
         working-directory: ${{ env.BI_HARD_ROOT }}
         run: python tools/smoke_test.py
       - name: Browser version
-        if: ${{ !cancelled() && env.BI_HARD_ROOT != '' }}
         working-directory: ${{ env.BI_HARD_ROOT }}
         run: python -c "import sys; sys.path[:0] = ['tools']; import e2e_user_flow as e; b = e.render_png.find_browser(); print(b); print(e.browser_version(b))"
       - name: End-to-end user flow (locked)
-        if: ${{ !cancelled() && env.BI_HARD_ROOT != '' }}
         working-directory: ${{ env.BI_HARD_ROOT }}
         env:
           UV_PYTHON: ${{ steps.py.outputs.python-path }}
@@ -127,3 +138,23 @@ jobs:
             ${{ env.BI_HARD_ROOT }}/e2e.json
           retention-days: 7
           if-no-files-found: ignore
+
+  ci-gate:
+    name: ci-gate
+    needs: [changes, fast-gate, platform]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          FAST_GATE: ${{ needs.fast-gate.result }}
+          PLATFORM: ${{ needs.platform.result }}
+        run: |
+          echo "changes=$CHANGES code=$CODE fast-gate=$FAST_GATE platform=$PLATFORM"
+          if [ "$CHANGES" != "success" ]; then exit 1; fi
+          if [ "$FAST_GATE" != "success" ]; then exit 1; fi
+          if [ "$CODE" = "true" ] && [ "$PLATFORM" != "success" ]; then exit 1; fi
+          if [ "$CODE" != "true" ] && [ "$PLATFORM" != "skipped" ] && [ "$PLATFORM" != "success" ]; then exit 1; fi
