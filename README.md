@@ -157,8 +157,7 @@ skia-pathops) into a cached environment on first use; nothing to `pip install`. 
 **Where it has been tested.** End to end in Claude Code on Linux, including a clean container. Tested on GitHub's
 runners on every code PR, from a path with spaces and non-ASCII characters: Ubuntu, macOS and Windows with Python 3.13
 (browserless unit tests on Ubuntu, plus the smoke test and an end-to-end user flow on all three; on Windows the flow's
-site extract is reported, not required, see issue #8). A weekly run executes the full browser test suite on Python 3.10
-and 3.14 across all three. Agent behaviour is checked with evals in Claude Code.
+site extract is reported, not required, see issue #8). A weekly run executes the full browser test suite on Ubuntu and Windows (Python 3.10 and 3.14) and macOS (Python 3.14). Agent behaviour is checked with evals in Claude Code.
 The other agents load the same skill folder but have not been tested end to end yet.
 
 **Not supported: hosted chat sandboxes** such as claude.ai and ChatGPT. They give the skill no local browser and no
