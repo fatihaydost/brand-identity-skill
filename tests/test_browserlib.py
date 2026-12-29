@@ -1384,18 +1384,42 @@ class CaptureRetry(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
 
 
+class _FakeClock:
+    """Monotonic clock driven by _ScriptedTransport.poll so CrashAfter never depends on OS scheduling."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, to):
+        if to > self.now:
+            self.now = to
+
+
 class _ScriptedTransport:
     """A transport whose replies come from answer(message) -> [(delay in s, message dict)], each arriving `delay`
     seconds after the call was sent."""
 
-    def __init__(self, answer):
+    def __init__(self, answer, clock=None):
         self.answer, self.due, self.closed = answer, [], False
+        self.clock = clock
 
     def send(self, raw):
-        now = time.monotonic()
+        now = self.clock() if self.clock is not None else time.monotonic()
         self.due += [(now + d, json.dumps(m)) for d, m in self.answer(json.loads(raw))]
 
     def poll(self, timeout):
+        if self.clock is not None:
+            end = self.clock() + max(0.0, timeout)
+            ready = sorted(x for x in self.due if x[0] <= self.clock())
+            if not ready:
+                earliest = min((t for t, _ in self.due if t <= end), default=None)
+                self.clock.advance(earliest if earliest is not None else end)
+                ready = sorted(x for x in self.due if x[0] <= self.clock())
+            self.due = [x for x in self.due if x[0] > self.clock()]
+            return [raw for _t, raw in ready]
         end = time.monotonic() + timeout
         while True:
             now = time.monotonic()
@@ -1410,23 +1434,28 @@ class CrashAfter(unittest.TestCase):
     """Connection.call on an error reply: only 'Unable to capture screenshot' waits (CRASH_AFTER_CAPTURE) for the
     page's crash event; without one it is a CDPError, and any other error reply raises at once."""
 
-    @staticmethod
-    def conn(error, crash_after=None):
+    def setUp(self):
+        self.clock = _FakeClock()
+        patcher = mock.patch.object(browserlib.time, "monotonic", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def conn(self, error, crash_after=None):
         def answer(msg):
             out = [(0.0, {"id": msg["id"], "error": {"message": error}})]
             if crash_after is not None:
                 out.append((crash_after, {"method": "Inspector.targetCrashed", "params": {}, "sessionId": "S"}))
             return out
-        conn = browserlib.Connection(_ScriptedTransport(answer))
+        conn = browserlib.Connection(_ScriptedTransport(answer, clock=self.clock))
         conn.on("Inspector.targetCrashed", lambda _p, s: conn.crashed.add(s), "S")
         return conn
 
     def test_an_unable_reply_without_a_crash_is_a_cdp_error_after_the_wait(self):
         conn = self.conn(browserlib.UNABLE_TO_CAPTURE)
-        t0 = time.monotonic()
+        t0 = self.clock()
         with self.assertRaises(browserlib.CDPError) as cm:
             conn.call("Page.captureScreenshot", {}, "S", 10)
-        took = time.monotonic() - t0
+        took = self.clock() - t0
         self.assertNotIsInstance(cm.exception, browserlib.TargetCrashed)
         self.assertGreaterEqual(took, browserlib.CRASH_AFTER_CAPTURE - 0.05)
         self.assertLess(took, browserlib.CRASH_AFTER_CAPTURE + 1)
@@ -1438,10 +1467,10 @@ class CrashAfter(unittest.TestCase):
 
     def test_another_error_reply_does_not_wait(self):
         conn = self.conn("Cannot find context with specified id", crash_after=0.5)
-        t0 = time.monotonic()
+        t0 = self.clock()
         with self.assertRaises(browserlib.CDPError) as cm:
             conn.call("Runtime.evaluate", {}, "S", 10)
-        self.assertLess(time.monotonic() - t0, 0.3)
+        self.assertLess(self.clock() - t0, 0.3)
         self.assertNotIsInstance(cm.exception, browserlib.TargetCrashed)
 
     def test_a_crash_after_the_wait_is_a_retry_then_target_crashed(self):
