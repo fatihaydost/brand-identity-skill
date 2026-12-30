@@ -24,6 +24,7 @@ import components  # noqa: E402
 import draft_sync  # noqa: E402
 import identitylib  # noqa: E402
 import sigterm  # noqa: E402
+import workflow  # noqa: E402
 from identitylib import finding  # noqa: E402
 
 SKILL = os.path.dirname(HERE)
@@ -850,6 +851,7 @@ def cli_mix(args):
     base = mix_entry(by_id, parts, new_id)
     draft["sets"].append(base)
     _write_json(path, draft)
+    workflow.clear_selection(work)
     try:
         states, board, site_line = run_build(work, [new_id], site=False)
     except draft_sync.DraftError as e:

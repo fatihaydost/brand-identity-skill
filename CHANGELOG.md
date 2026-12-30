@@ -17,7 +17,7 @@
 - **Long temp folders:** each browser gets a short temp folder of its own for its socket, removed when it closes, so
   a long `TMPDIR` (common on macOS and in sandboxes) no longer stops the browser with "Socket path too long", and no
   `com.google.Chrome.*` folders are left in `/tmp`.
-- **A crashed page is tried again (issue #8 stays open):** a page that crashes is seen at once instead of after a
+- **A crashed page is tried again (issue #8):** a page that crashes is seen at once instead of after a
   time-out. A site command then runs once more with the next browser of the list that reports another version
   (a second install of the same Chrome is skipped) and says so; the render path draws the page again once with the
   same browser. A screenshot that fails with "Unable to capture screenshot" is retried once, with a note.

@@ -11,7 +11,7 @@ build; gates in a set's audit -> build --sets; no pick -> STOP; kit older than i
 
 Standard library and stdlib-only siblings only: importing this module loads no font, outline or browser package.
 
-Public API: SELECTION_SCHEMA, read_selection, write_selection, kit_target, Step, next_step, next_line, cli_next.
+Public API: SELECTION_SCHEMA, read_selection, write_selection, clear_selection, kit_target, Step, next_step, next_line, cli_next.
 """
 import json
 import os
@@ -28,8 +28,8 @@ if HERE not in sys.path:
 import freshness  # noqa: E402
 import identitylib  # noqa: E402
 
-__all__ = ["SELECTION_SCHEMA", "read_selection", "write_selection", "kit_target", "Step", "next_step", "next_line",
-           "cli_next"]
+__all__ = ["SELECTION_SCHEMA", "read_selection", "write_selection", "clear_selection", "kit_target", "Step",
+           "next_step", "next_line", "cli_next"]
 
 SELECTION_SCHEMA = "brand-identity/selection@1"
 SELECTION_FILE = "selection.json"
@@ -65,6 +65,16 @@ def write_selection(work, set_id) -> bool:
     """Record set_id as the user's pick in WORK/selection.json; True when the file was (re)written."""
     return freshness.write_if_changed(os.path.join(work, SELECTION_FILE),
                                       {"schema": SELECTION_SCHEMA, "set": set_id})
+
+
+def clear_selection(work) -> bool:
+    """Remove WORK/selection.json when present (e.g. after `mix` adds a new candidate); True when removed."""
+    path = os.path.join(work, SELECTION_FILE)
+    try:
+        os.remove(path)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def kit_target(target, set_id):
@@ -208,12 +218,14 @@ def _mixed_without_differs_by(sets):
 
 
 def _built_kit(work):
-    """The set id of the newest non-empty WORK/kit/<X>/ folder, or None."""
+    """The set id of the newest non-empty legacy (pre-manifest) WORK/kit/<X>/ folder, or None. Kits built with
+    v1.2+ write both KIT_MANIFEST and selection.json, so removing selection.json returns the workflow to picking."""
     root = os.path.join(work, "kit")
     found = []
     for sid in os.listdir(root) if os.path.isdir(root) else []:
         d = os.path.join(root, sid)
-        if re.fullmatch(r"[A-Z]", sid) and os.path.isdir(d) and os.listdir(d):
+        if (re.fullmatch(r"[A-Z]", sid) and os.path.isdir(d) and os.listdir(d)
+                and not os.path.isfile(os.path.join(d, KIT_MANIFEST))):
             found.append((_mtime(d) or 0, sid))
     return max(found)[1] if found else None
 

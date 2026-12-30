@@ -92,13 +92,15 @@ def venv_dir():
 
 
 def ready_marker():
-    """Empty file that says uv already built the environment for this requirements.txt (None without one)."""
+    """Empty file that says uv already built the environment for this requirements.txt and Python minor version
+    (None without one)."""
     req = requirements()
     if not req:
         return None
     with open(req, "rb") as fh:
         digest = hashlib.sha256(fh.read()).hexdigest()[:12]
-    return os.path.join(cache_dir(), f"uv-ready-{digest}")
+    ver = f"py{sys.version_info[0]}{sys.version_info[1]}"
+    return os.path.join(cache_dir(), f"uv-ready-{digest}-{ver}")
 
 
 def _mark_ready(ok):
@@ -128,7 +130,7 @@ def uv_command(uv, *command):
     req = requirements()
     deps = ["--with-requirements", req] if req else [x for _, r, _ in MODULES for x in ("--with", r)]
     py = sys.executable if sys.version_info >= (3, 10) and sys.executable else ">=3.10"
-    return [uv, "run", "--no-project", "--quiet", "--python", py, *deps, *command]
+    return [uv, "run", "--no-config", "--no-project", "--quiet", "--python", py, *deps, *command]
 
 
 def uv_ready(uv):
