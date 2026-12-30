@@ -2,7 +2,7 @@
 
 ## Code
 
-- **1069 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
+- **1095 unit tests** (`python -m unittest discover -s tests`, run in CI as described under [CI](#ci)). They include
   the live-site tool (`tests/test_site_palette.py`, ported from the former Node tests) on the fixture pages in
   `tests/site/fixtures/`, the bundled language data against gflanguages (`tests/test_languages_data.py`, needs
   `requirements-dev.txt`) and the uv re-run of the entry scripts (`tests/test_pydeps.py`).
@@ -236,6 +236,11 @@ issues: Chromium needing `--no-sandbox` in such a container (now a fallback, and
 real), dark-first palettes taking the night ground as their seed, the card strip showing the light mode on a dark
 card, logo parts too faint on one ground, small symbols used for large avatars, and unlabelled sample details on the
 business card. Each fix has a test that fails without it; both runs were rebuilt with the fixed code.
+
+For v1.2.0, the skill was also run end to end in Antigravity (`agy`, Gemini) on Linux from skill discovery through
+`check`, `init`, `fonts`, `validate`, `logos`, `build`, visual review, checkpoint stop (no `kit/` created before user
+selection), and full guidelines kit generation (a two-set Turkish/English brief with `--numbers`: both sets passed
+with 0 gates and 0 warnings, and the 8-page PDF kit passed with 0 findings).
 
 ## AI defaults
 

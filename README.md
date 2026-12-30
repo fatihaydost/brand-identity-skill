@@ -16,7 +16,7 @@
 An Agent Skill that designs a brand identity as one system: **logo, typography and colour palette built together
 from one idea**, measured, shown side by side as identity cards, and handed over as a brand guidelines kit for the
 set you pick. It is built for coding agents that can run Python and a local browser, such as Claude Code, Codex,
-Gemini CLI, Antigravity and Cursor; it is tested end to end in Claude Code.
+Gemini CLI, Antigravity and Cursor; it is tested end to end in Claude Code and Antigravity (Gemini).
 
 ![24 logos for 24 different brands, all made by the skill](docs/images/hero.jpg)
 
@@ -154,11 +154,13 @@ ln -s "$PWD/brand-identity-skill/skills/brand-identity" ~/.agents/skills/brand-i
 skia-pathops) into a cached environment on first use; nothing to `pip install`. Run
 `python3 skills/brand-identity/scripts/brand.py check` to see what is missing.
 
-**Where it has been tested.** End to end in Claude Code on Linux, including a clean container. Tested on GitHub's
+**Where it has been tested.** End to end in Claude Code on Linux (including a clean container) and in Antigravity
+(Gemini) on Linux. Tested on GitHub's
 runners on every code PR, from a path with spaces and non-ASCII characters: Ubuntu, macOS and Windows with Python 3.13
 (browserless unit tests on Ubuntu, plus the smoke test and an end-to-end user flow on all three; on Windows the flow's
-site extract is reported, not required, see issue #8). A weekly run executes the full browser test suite on Ubuntu and Windows (Python 3.10 and 3.14) and macOS (Python 3.14). Agent behaviour is checked with evals in Claude Code.
-The other agents load the same skill folder but have not been tested end to end yet.
+site extract is reported, not required, see issue #8). A weekly run executes the full browser test suite on Ubuntu and Windows (Python 3.10 and 3.14) and macOS (Python 3.14). Agent behaviour is checked with evals in Claude Code and an
+end-to-end Create and guidelines kit run in Antigravity (Gemini). Codex, Gemini CLI and Cursor load the same skill
+folder but have not been tested end to end yet.
 
 **Not supported: hosted chat sandboxes** such as claude.ai and ChatGPT. They give the skill no local browser and no
 open network, and it needs both to download fonts and render the sets.

@@ -173,7 +173,7 @@ class TestManifestVersions(unittest.TestCase):
                     ".claude-plugin/marketplace.json#/plugins/0/version", ".codex-plugin/plugin.json",
                     ".antigravity-plugin/plugin.json", ".cursor-plugin/plugin.json", "gemini-extension.json"}
         self.assertTrue(expected <= set(versions), sorted(versions))
-        self.assertEqual(set(versions.values()), {"1.1.1"})
+        self.assertEqual(set(versions.values()), {"1.2.0"})
 
     def test_manifest_versions_report_a_mismatch_and_a_missing_file(self):
         with tempfile.TemporaryDirectory() as d:

@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-30)
+
+- **Isolated `uv run` config and versioned ready marker:** `pydeps` now passes `--no-config` to `uv run` so a
+  user's local `uv.toml` cannot interfere with the skill's cached environment, and keys the ready marker on the
+  Python minor version as well as `requirements.txt`.
+- **Stale selection cleared on `mix`:** creating a mixed set now removes any earlier `WORK/selection.json`, so
+  `next` returns to asking the user to pick instead of pointing to a previous v1.2 kit.
 
 - **One browser layer:** the cards, board, kit, mock screens and the live-site tool now find, start and drive the
   browser through one module (`browserlib.py`). Behaviour changes:
