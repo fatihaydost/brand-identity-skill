@@ -7,6 +7,8 @@
   Python minor version as well as `requirements.txt`.
 - **Stale selection cleared on `mix`:** creating a mixed set now removes any earlier `WORK/selection.json`, so
   `next` returns to asking the user to pick instead of pointing to a previous v1.2 kit.
+- **Turkish skill guide:** added `translations/tr/SKILL.md` and a four-language guide bar (`English`, `Türkçe`,
+  `한국어`, `Português do Brasil`) at the top of `README.md`.
 
 - **One browser layer:** the cards, board, kit, mock screens and the live-site tool now find, start and drive the
   browser through one module (`browserlib.py`). Behaviour changes:
