@@ -108,6 +108,13 @@ class TestSelectionRecord(unittest.TestCase):
                     fh.write(content)
                 self.assertIsNone(workflow.read_selection(self.work))
 
+    def test_clear_removes_selection(self):
+        self.assertFalse(workflow.clear_selection(self.work))
+        workflow.write_selection(self.work, "A")
+        self.assertTrue(workflow.clear_selection(self.work))
+        self.assertIsNone(workflow.read_selection(self.work))
+        self.assertFalse(workflow.clear_selection(self.work))
+
 
 class TestKitTarget(unittest.TestCase):
     def setUp(self):
@@ -409,6 +416,16 @@ class NextStep(unittest.TestCase):
         self.assertStep(step, "", stop=True)
         self.assertEqual(step.why, f"the kit is in {shlex.quote(kit)}")
 
+    def test_cleared_selection_after_v12_kit_asks_user_to_pick_again(self):
+        work = self.built()
+        workflow.write_selection(work, "A")
+        self.kit(work, "A", self.T0 + 40)
+        workflow.clear_selection(work)
+        step = workflow.next_step(work)
+        self.assertStep(step, "", stop=True)
+        self.assertEqual(step.why, "show the board and wait: the user picks a set or asks for a mix; "
+                                   f"then kit {shlex.quote(work)} X")
+
     # --- paths, the line, the fixed rows
 
     def test_path_with_spaces_and_letters_round_trips(self):
@@ -638,6 +655,12 @@ class NextAfterRealCommands(unittest.TestCase):
         step = workflow.next_step(self.work)
         self.assertEqual((step.command, step.stop), ("", True), step)
         self.assertEqual(step.why, f"the kit is in {shlex.quote(os.path.join(self.work, 'kit', 'A'))}")
+
+    def test_mix_clears_older_selection(self):
+        self.run_ok("kit", self.work, "A", "--only", "tokens")
+        self.assertEqual(workflow.read_selection(self.work), "A")
+        self.run_ok("mix", self.work, "A:logo", "A:type", "A:palette", "--as", "B")
+        self.assertIsNone(workflow.read_selection(self.work))
 
 
 @unittest.skipUnless(BROWSER and HAS_FT, "needs a Chromium-based browser and fontTools")

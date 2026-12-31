@@ -65,10 +65,19 @@ class Lines(unittest.TestCase):
     def test_uv_command_is_outside_any_project_and_uses_the_requirements(self):
         cmd = pydeps.uv_command("uv", "python", "x.py", "--flag")
         self.assertEqual(cmd[:2], ["uv", "run"])
+        self.assertIn("--no-config", cmd)
         self.assertIn("--no-project", cmd)
         self.assertEqual(cmd[cmd.index("--with-requirements") + 1], pydeps.requirements())
         self.assertEqual(cmd[-3:], ["python", "x.py", "--flag"])
         self.assertEqual(cmd[cmd.index("--python") + 1], sys.executable)
+
+    def test_ready_marker_changes_with_python_version(self):
+        with mock.patch.object(pydeps.sys, "version_info", (3, 13, 0)):
+            m313 = pydeps.ready_marker()
+        with mock.patch.object(pydeps.sys, "version_info", (3, 14, 0)):
+            m314 = pydeps.ready_marker()
+        self.assertIsNotNone(m313)
+        self.assertNotEqual(m313, m314)
 
     def test_requirements_carry_every_module(self):
         with open(pydeps.requirements(), encoding="utf-8") as fh:

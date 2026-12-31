@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-30)
+
+- **Isolated `uv run` config and versioned ready marker:** `pydeps` now passes `--no-config` to `uv run` so a
+  user's local `uv.toml` cannot interfere with the skill's cached environment, and keys the ready marker on the
+  Python minor version as well as `requirements.txt`.
+- **Stale selection cleared on `mix`:** creating a mixed set now removes any earlier `WORK/selection.json`, so
+  `next` returns to asking the user to pick instead of pointing to a previous v1.2 kit.
+- **Turkish skill guide:** added `translations/tr/SKILL.md` and a four-language guide bar (`English`, `Türkçe`,
+  `한국어`, `Português do Brasil`) at the top of `README.md`.
 
 - **One browser layer:** the cards, board, kit, mock screens and the live-site tool now find, start and drive the
   browser through one module (`browserlib.py`). Behaviour changes:
@@ -17,7 +25,7 @@
 - **Long temp folders:** each browser gets a short temp folder of its own for its socket, removed when it closes, so
   a long `TMPDIR` (common on macOS and in sandboxes) no longer stops the browser with "Socket path too long", and no
   `com.google.Chrome.*` folders are left in `/tmp`.
-- **A crashed page is tried again (issue #8 stays open):** a page that crashes is seen at once instead of after a
+- **A crashed page is tried again (issue #8):** a page that crashes is seen at once instead of after a
   time-out. A site command then runs once more with the next browser of the list that reports another version
   (a second install of the same Chrome is skipped) and says so; the render path draws the page again once with the
   same browser. A screenshot that fails with "Unable to capture screenshot" is retried once, with a note.
